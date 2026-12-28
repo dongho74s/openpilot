@@ -9,7 +9,7 @@ import * as M from './pretty_model.js';
 import { drawBeams, drawEgo, egoModel, egoState, loadEgo } from './pretty_ego.js';
 import { createMapFeed, createMusicFeed } from './pretty_feeds.js';
 import { LINE_NEAR_M, PLAN_FRESH_S, RoadPaint, comes, leaves, markFade, naviSignal } from './pretty_marks.js';
-import { PATH_ENDS_M, pathLeft } from './pretty_sides.js';
+import { PATH_ENDS_M, pathLeft, pathStop } from './pretty_sides.js';
 import { drawCrossing } from './pretty_crossing.js';
 
 export const PRETTY_STYLE_ID = 'carrot-traverse-pretty-style';
@@ -21,6 +21,7 @@ const FAMILY = '"Wanted Sans Variable","Pretendard","Noto Sans KR","Apple SD Got
 const DIGITS = `"CarrotPrettyDigits",${FAMILY}`;
 const WEIGHTS = { extralight: 200, light: 400, regular: 400, medium: 500, semibold: 600, bold: 700 };
 const TAIL_LIGHT = [255, 59, 59];
+const SPEED_FADE_S = 0.4, SPEED_JUMP = 60;   // the speed of a car in the blind spot: as fast as the car itself (bsm_cars.js); px it moves at most between two frames
 const SIGNAL_LAMP = [255, 170, 40];   // our car's rear turn lamp, amber
 const LIMIT_TEXT = [17, 17, 17, 1];
 const WHITE = [255, 255, 255, 1];
@@ -567,7 +568,7 @@ export class PrettyRenderer {
     const ctx = this.lctx, end = view.pathEnd ?? M.PATH_FAR_M, near = vp.pathNear ?? M.PATH_NEAR_M, path = M.pathRibbon(vp, view.path, end, this.shape.path), turn = this.shape.turn;
     const y0 = path.length ? path[0].l[1] : 0, y1 = path.length ? path[path.length - 1].l[1] : 0;
     if (!(y0 - y1 > 1)) return;
-    const g = ctx.createLinearGradient(0, y0, 0, y1), long = end - near, stop = view.road?.lines?.end || null;
+    const g = ctx.createLinearGradient(0, y0, 0, y1), long = end - near, stop = pathStop(view);
     const stops = stop ? [0, 0.25, 0.5, 0.75, 1].map((x) => stop.x - PATH_ENDS_M * (1 - x)).filter((f) => f > near) : [];
     for (const f of [0, 0.5, 1].map((x) => near + x).concat([0.2, 0.35, 0.5, 0.62, 0.68, 0.74, 0.81, 0.88, 0.94, 1].map((x) => near + long * x), stops, turn ? [near + 3, near + 5.5, near + 8, near + turn[1]] : []).filter((f) => f <= end).sort((a, b) => a - b)) {
       const far = turn ? M.smooth(f - near, ...turn) : M.smooth((f - near) / long, 0.1, 0.9), color = look.path.map((v, i) => (i < 3 ? Math.round(v + (look.pathFar[i] - v) * far) : v));
@@ -977,15 +978,24 @@ export class PrettyRenderer {
     if (fade <= 0) return null;
     const top = this.carTop(car, box);
     const at = { x, y: top - 21 * u, fade, aside: 0 }, light = view.road?.signal;
-    if (light) {    // the light hangs where this is written: it moves over to the car's right side
+    if (light) {    // the light hangs where this is written: it moves over beside the car
       const { cx, cy, w } = this.signalBox(light), wide = this.p.measure(`${view.lead.forward.toFixed(1)} m`, 24 * u, 'semibold');
       const free = Math.max(Math.abs(cx - x) - (w + wide) / 2, Math.abs(cy - at.y) - w * 0.185 - 13 * u);
       at.aside = light.show * Math.max(0, Math.min(1, 1 - free / (12 * u)));
       const beside = ground - box.h * 0.45, seconds = light.seconds > 0 ? light.secondsShow : 0;      // clear of its seconds too
       const y = beside + Math.max(0, cy + 25 * Math.max(u, vp.scale) - beside) * seconds;
-      at.x += (x + box.w / 2 + 10 * u + wide / 2 - at.x) * at.aside; at.y += (y - at.y) * at.aside;
+      const far = box.w / 2 + 10 * u + wide / 2, side = at.aside > 0 ? this.labelSide(view, car, { x, y, far, wide, high: 24 * u }) : 0;
+      at.x += far * side * at.aside; at.y += (y - at.y) * Math.abs(side) * at.aside;
     }
     return at;
+  }
+  /** On which side of the car ahead that goes: 1 right, -1 left, 0 over it (FFSD mode looks where there is room). */
+  labelSide() { return 1; }
+  /** Seconds since `name` was drawn last; Infinity where that is not known or long ago: then it is at once what it goes over to. */
+  since(name, now) {
+    const times = this.times ||= {}, dt = now - times[name];
+    times[name] = now;
+    return dt >= 0 && dt < 1 ? dt : Infinity;
   }
   drawLeadLabel(view, pal) {
     const at = this.leadLabel(view), u = this.layout.ui || 1;
@@ -993,31 +1003,43 @@ export class PrettyRenderer {
   }
 
   // How much faster a car beside / behind us goes (blind spot message): over it, or on its side at the road's near end
-  // while it is still behind the view.
+  // while it is still behind the view. It comes and goes as softly as the car does, where it was seen last.
   drawBsmLabels(view, data, pal) {
-    const vp = this.layout.scene, u = this.layout.ui || 1, p = this.p;
+    const u = this.layout.ui || 1, p = this.p, dt = this.since('speeds', view.now), list = this.speeds ||= [];
+    for (const o of list) o.on = false;
     for (const b of data.bsmCars || []) {
       if (b.kph === null || b.kph === undefined) continue;
-      const car = view.cars.find((c) => c.key === b.key);
-      let x, y = Infinity, alpha = 1;
-      if (car && car.opacity > 0.3) {
-        const at = this.carSpot(car);
-        x = at.x; y = at.ground - at.h - 22 * u; alpha = Math.max(0.6, at.fade) * car.opacity;
-      }
-      const floor = vp.floor ?? vp.y + vp.h;
-      if (!(y < floor - 40 * u)) {   // the car (or its top) not in view yet
-        x = M.projectDepth(vp, b.lateral, M.sceneDepth(M.ROAD_NEAR_M))[0];
-        y = floor - 34 * u; alpha = 1;
-      }
-      x = Math.min(vp.x + vp.w * 0.78, Math.max(vp.x + vp.w * 0.22, x));
-      if (!(alpha > 0)) continue;
-      const text = `${b.kph > 0 ? '+' : ''}${b.kph} km/h`;
-      const h = 34 * u, w = p.measure(text, 20 * u, 'semibold') + 24 * u;
+      const at = this.speedSpot(view, b), same = (o) => !o.on && o.side === b.side && Math.hypot(o.x - at.x, o.y - at.y) < SPEED_JUMP * u;
+      let o = list.find((k) => k.key === b.key && same(k)) || list.find(same);
+      if (!o) { o = { side: b.side, vis: 0 }; list.push(o); }
+      Object.assign(o, at, { on: true, key: b.key, lateral: b.lateral, text: `${b.kph > 0 ? '+' : ''}${b.kph} km/h` });
+    }
+    for (const o of list) {
+      o.vis = M.approach(o.vis, o.on ? 1 : 0, dt, SPEED_FADE_S);
+      if (!o.on && o.vis > 0) { const at = this.speedSpot(view, o); if (Math.hypot(o.x - at.x, o.y - at.y) < SPEED_JUMP * u) { o.x = at.x; o.y = at.y; } }     // with its car while that is there
+      const alpha = o.alpha * M.smooth(o.vis, 0, 1);
+      if (!(alpha > 0.004)) continue;
+      const h = 34 * u, w = p.measure(o.text, 20 * u, 'semibold') + 24 * u;
       this.ctx.globalAlpha = alpha;
-      p.pill(x - w / 2, y - h / 2, w, h, M.css(pal.bsm, 0.92));
-      p.text(text, x, y, 20 * u, [255, 255, 255, 1], 'semibold', 'center');
+      p.pill(o.x - w / 2, o.y - h / 2, w, h, M.css(pal.bsm, 0.92));
+      p.text(o.text, o.x, o.y, 20 * u, [255, 255, 255, 1], 'semibold', 'center');
       this.ctx.globalAlpha = 1;
     }
+    this.speeds = list.filter((o) => o.on || o.vis > 0);
+  }
+  /** Where the speed of the car `key` is written, and how strong. */
+  speedSpot(view, { key, lateral }) {
+    const vp = this.layout.scene, u = this.layout.ui || 1, car = view.cars.find((c) => c.key === key), floor = vp.floor ?? vp.y + vp.h;
+    let x, y = Infinity, alpha = 1;
+    if (car && car.opacity > 0.3) {
+      const at = this.carSpot(car);
+      x = at.x; y = at.ground - at.h - 22 * u; alpha = Math.max(0.6, at.fade) * car.opacity;
+    }
+    if (!(y < floor - 40 * u)) {   // the car (or its top) not in view yet
+      x = M.projectDepth(vp, lateral, M.sceneDepth(M.ROAD_NEAR_M))[0];
+      y = floor - 34 * u; alpha = 1;
+    }
+    return { x: Math.min(vp.x + vp.w * 0.78, Math.max(vp.x + vp.w * 0.22, x)), y, alpha };
   }
 
   // --- turn signals: the cluster's green arrows either side of our car, flashing; hazards add the hazard sign ---

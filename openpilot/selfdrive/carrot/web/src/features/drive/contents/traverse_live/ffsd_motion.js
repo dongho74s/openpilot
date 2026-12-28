@@ -6,7 +6,7 @@ import { FRONT_M, PATH_FAR_M, PATH_MIN_END_M, PrettySmoother, ROAD_NEAR_M, SCENE
 import { MARKS_FRESH_S, PICTURE_MAX_S, RoadPaint, marksFresh } from './pretty_marks.js';
 import { JOIN_LONG_M, JOIN_M, SideRoads } from './pretty_sides.js';
 import { CommaTime, EgoClock, Follow, Shape, onGround, settle } from './ffsd_clock.js';
-import { ModelRoad, SteadyLines, toldRoad } from './ffsd_lines.js';
+import { ModelRoad, PASSED_M, SteadyLines, toldRoad } from './ffsd_lines.js';
 import { Tracks } from './ffsd_tracks.js';
 import { NOSE_M } from './ffsd_look.js';
 import { RADAR_STALE_S } from './state.js';
@@ -15,6 +15,7 @@ const CS_LATE_S = 0.015, MODEL_LATE_S = 0.09;       // how old they are when the
 const MODEL_AFTER_S = 0.45, SURE_S = 1.5;
 const FADE_S = 0.4, GAIN = 0.25, MOVE_ON = 0.35, MOVE_SIDE = 0.25, TIE_ON = 0.25, TIE_SIDE = 0.4, LATE_M = 2.5, LATE_FOR = 5, GLIDE = 5, AWAY_M = 1.6;
 const PATH_AT = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 23, 26, 30, 36, 43, 51, 60, 70, 81, 95], PATH_GLIDE = 4, PATH_FADE_S = 0.35, ANCHOR_M = 14, WAY_ON_M = 6, WAY_LEAST_M = 8, WAY_FAR_M = 130, WAY_STEEP = 1.7;
+const STOP_S = 0.3, STOP_GLIDE = 15, TURNED_OFF = [0.5, 0.8];       // the cosine of how far our way has turned from the road that ends: 60 to 37 degrees
 const ARROW_AHEAD_M = 3, ARROW_BESIDE_M = 1;
 const BACKWARD_MPS = -0.3, CREEP_MPS = 0.2;
 const finite = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback), clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -202,6 +203,35 @@ class Way {
   }
 }
 
+/** Where our own way ends because the road does: at the line across its end (SteadyLines.barAt), if it goes on over that line. A way that has
+ * turned off to the side by then goes on, and so does ours once we are over the line. Neither how far it is nor how much is ever changed in
+ * one go, also when the road itself is lost while we turn. */
+class WayStop {
+  constructor() { this.at = new Follow(); this.w = 0; this.fresh = true; }
+  /** turns: how far ahead the way turns off, Infinity where it does not. Returns { x: metres ahead, w: how much of the way is gone there }
+   * or null. */
+  step(bar, path, turns, dt, speed) {
+    let to = null, w = 0; const { fresh } = this;
+    this.fresh = !path.length;
+    if (this.fresh) { this.w = 0; return null; }
+    if (bar) {
+      const over = ([x, y]) => (x - bar.x) * bar.fx + (y - bar.y) * bar.fy, here = over([0, 0]);
+      for (let k = 1, was = over(path[0]); k < path.length && to === null; k++) {
+        const now = over(path[k]);
+        if (now >= 0) {
+          const [x0, y0] = path[k - 1], [x1, y1] = path[k], long = Math.hypot(x1 - x0, y1 - y0);
+          to = was < 0 ? x0 + (x1 - x0) * was / (was - now) : -here;
+          w = to > turns ? 0 : bar.w * smooth(-here, ...PASSED_M) * smooth(((x1 - x0) * bar.fx + (y1 - y0) * bar.fy) / long, ...TURNED_OFF);
+        }
+        was = now;
+      }
+    }
+    if (to !== null && this.w <= 0) this.at.jump(to); else if (this.at.value !== null) this.at.to(to ?? this.at.value - speed * dt, STOP_GLIDE, dt, Infinity, -speed);
+    this.w = fresh ? w : approach(this.w, w, dt, STOP_S);
+    return this.w > 0 ? { x: this.at.value, w: this.w } : null;
+  }
+}
+
 /** RoadPaint's light and lane strip, with everything else on the one ground. */
 class SteadyPaint extends RoadPaint {
   constructor(clock) {
@@ -308,11 +338,11 @@ class SteadyPaint extends RoadPaint {
 
 export class FfsdMotion {
   constructor() {
-    this.time = new CommaTime(); this.clock = new EgoClock(); this.paint = new SteadyPaint(this.clock); this.tracks = new Tracks(); this.way = new Way(); this.quiet = new PrettySmoother();
+    this.time = new CommaTime(); this.clock = new EgoClock(); this.paint = new SteadyPaint(this.clock); this.tracks = new Tracks(); this.way = new Way(); this.stop = new WayStop(); this.quiet = new PrettySmoother();
     this.t = null; this.heard = { cs: 0, md: 0, rs: 0 }; this.leadAt = -99; this.signed = false; this.marks = null; this.takenAt = 0;
   }
   reach(near) { this.paint.reach(near); }
-  reset() { this.clock.reset(); this.paint.reset(); this.tracks.reset(); this.way = new Way(); this.heard = { cs: 0, md: 0, rs: 0 }; }
+  reset() { this.clock.reset(); this.paint.reset(); this.tracks.reset(); this.way = new Way(); this.stop = new WayStop(); this.heard = { cs: 0, md: 0, rs: 0 }; }
 
   /** The roadMarks that count now, or null. This is the one place where that is decided: what is not drawn does not tell how we go either. */
   marksNow({ marks, marksAt } = {}, t) {
@@ -369,7 +399,7 @@ export class FfsdMotion {
     // our way ends behind the car we follow
     const ahead = lead && Math.abs(lead.lateral - (lateralAt(view.path, Math.max(0, lead.forward)) ?? 0)) < 2 ? { forward: lead.forward, speed: lead.speed - clock.v } : null;
     const way = this.way.step(clock, dt, input.engaged && along.length > 1, input.pathEnd, ahead);
-    view.path = way.path; view.pathOpacity = way.opacity; view.pathEnd = way.end; view.travel = clock.s; view.speed = clock.v; view.turning = clock.w; view.lanes = []; view.edges = []; view.leftEdge = []; view.rightEdge = [];
+    view.path = way.path; view.pathOpacity = way.opacity; view.pathEnd = way.end; view.pathStop = this.stop.step(lines?.bar || null, way.path, this.way.turns, dt, clock.v); view.travel = clock.s; view.speed = clock.v; view.turning = clock.w; view.lanes = []; view.edges = []; view.leftEdge = []; view.rightEdge = [];
     return view;
   }
   /** Whom we follow: what radarState says, or the model where that says nothing (told at `at`). One that is only kept for a moment is

@@ -4,7 +4,7 @@ import * as M from './pretty_model.js';
 import { PrettyRenderer, SIGNAL_MAX_PX, SIGNAL_MIN_PX, SIGNAL_UP_M, SIGNAL_W_M, createPrettyView } from './pretty_view.js';
 import { LINE_NEAR_M } from './pretty_marks.js';
 import { WARN_FROM_M, WARN_TO_M, warnAt, warnLines } from './ffsd_bsm.js';
-import { PATH_ENDS_M, pathLeft } from './pretty_sides.js';
+import { PATH_ENDS_M, pathLeft, pathStop } from './pretty_sides.js';
 import { FFSD_CARD, ffsdLayout, ffsdPalette, pathChevrons } from './ffsd_layout.js';
 import { ffsdFeeds, ffsdWords, stateWord, timeParts, turnWord } from './ffsd_data.js';
 import { Camera, HAND, bendAhead, junctionAhead, roadWidth } from './ffsd_camera.js';
@@ -18,6 +18,7 @@ const WAY_SPAN_M = 700;              // how much of the way ahead the line shows
 const TRAFFIC = { slow: [255, 181, 71, 1], jam: [240, 68, 56, 1] };
 const TRIP_SHOWN_M = 100;
 const plainWords = ffsdWords(null);
+const BESIDE_S = 0.3, CORNER_S = 0.2;  // the distance over to another side of the car ahead; the clock out of the buttons' way and back
 
 export class FfsdRenderer extends PrettyRenderer {
   constructor(canvas, options) { super(canvas, options); this.road3d = null; this.camera = new Camera(); this.sight = null; }
@@ -52,7 +53,7 @@ export class FfsdRenderer extends PrettyRenderer {
     const map = L.map && (data.map || data.route) ? L.map : null;
     if (map) this.drawWay(map, data, pal);
     const beside = this.drawInstruments(data, map, pal);
-    this.drawClock(data, pal);
+    this.drawClock(data, pal, view.now);
     if (g) this.drawTurn(beside, g, map, pal);
     const slots = alert ? [] : L.cards.slice();   // an alert takes the cards' place
     if (data.music && slots.length) this.drawPlaying(slots.shift(), data.music, pal);
@@ -139,9 +140,24 @@ export class FfsdRenderer extends PrettyRenderer {
     return { ...box, fade: box.seen && box.x > left && box.x < right ? M.sideFade(this.layout.scene, box.x) : 0 };
   }
   carTop(car, box) { return this.sight ? box.top : super.carTop(car, box); }
+  /** Beside the car ahead, where the distance to it goes when the light hangs over it, on the right if there is room, else on the left: not
+   * over another car, nor over what is written on the screen. Without room on either side it stays over the car. */
+  labelSide(view, car, { x, y, far, wide, high }) {
+    const { left, right } = this.layout.scene, u = this.layout.ui || 1, dt = this.since('beside', view.now), taken = [];
+    for (const c of view.cars) if (c !== car && c.opacity > 0.1) { const b = this.carSpot(c); if (b.seen !== false) taken.push([b.x - b.w / 2, b.ground - b.h, b.x + b.w / 2, b.ground]); }
+    for (const [name, b] of Object.entries(this.before || {})) if (b && name !== 'strip') taken.push([b.x, b.y, b.x + b.w, b.y + b.h]);
+    const free = (side, more) => {
+      const x0 = x + side * far - wide / 2 - more, x1 = x0 + wide + 2 * more, y0 = y - high / 2 - more, y1 = y + high / 2 + more;
+      return x0 > left && x1 < right && taken.every(([a, b, c, d]) => c < x0 || a > x1 || d < y0 || b > y1);
+    };
+    const { side = 0, k = null } = this.beside || {}, to = side && free(side, 2 * u) ? side : free(1, 6 * u) ? 1 : free(-1, 6 * u) ? -1 : 0, now = k === null ? to : M.approach(k, to, dt, BESIDE_S);
+    this.beside = { side: to, k: now };
+    return Math.sign(now) * M.smooth(Math.abs(now), 0, 1);
+  }
   /** The distance to the car ahead makes way for what is written on the screen. */
   leadLabel(view) {
     const at = super.leadLabel(view);
+    if (!at?.aside) this.beside = null;
     if (!at || !this.sight) return at;
     const L = this.layout, w = 44, h = 16;
     let free = Math.min(at.y - h, L.info.y - h - at.y);
@@ -187,7 +203,7 @@ export class FfsdRenderer extends PrettyRenderer {
     if (!color) return;
     const ctx = this.lctx, end = view.pathEnd ?? M.PATH_FAR_M, y0 = M.project(vp, 0, M.PATH_NEAR_M)[1], y1 = M.project(vp, 0, end)[1];
     if (!(y0 - y1 > 1)) return;
-    const g = ctx.createLinearGradient(0, y0, 0, y1), long = end - M.PATH_NEAR_M, stop = view.road?.lines?.end || null;
+    const g = ctx.createLinearGradient(0, y0, 0, y1), long = end - M.PATH_NEAR_M, stop = pathStop(view);
     for (const f of [0, 0.35, 0.62, 0.74, 0.88, 1].map((t) => M.PATH_NEAR_M + long * t).concat(stop ? [stop.x - PATH_ENDS_M, stop.x - PATH_ENDS_M / 2, stop.x].filter((x) => x > M.PATH_NEAR_M && x < end) : []).sort((a, b) => a - b)) {
       g.addColorStop(Math.max(0, Math.min(1, (y0 - M.project(vp, 0, f)[1]) / (y0 - y1))), M.css(color, view.pathOpacity * M.pathAlpha(f, end) * pathLeft(stop, f)));
     }
@@ -305,15 +321,18 @@ export class FfsdRenderer extends PrettyRenderer {
     p.text(road, x + tile, y + h * 0.72, T.road, pal.fg2, 'medium');
     this.boxes.turn = { x, y, w, h };
   }
-  /** Top right: the outside temperature and the time, clear of the host's buttons; in a narrow slot only what there is room for. */
-  drawClock(data, pal) {
-    const p = this.p, L = this.layout, s = L.column.gears, y = L.top + s * 0.55, right = L.right - this.insetTopRight / L.scale;
-    const from = this.boxes.gears.x + this.boxes.gears.w + s;
+  /** Top right: the outside temperature and the time; in a narrow slot only what there is room for. While the page's buttons are there
+   * (corner: px they take from the view's right edge on) it is written on their left: it goes before they are seen and comes back after. */
+  drawClock(data, pal, now) {
+    const p = this.p, L = this.layout, s = L.column.gears, y = L.top + s * 0.55, dt = this.since('clock', now), aside = this.asideNow ||= { k: 0, by: 0, wait: 0 };
+    if (this.corner > 0) { aside.by = Math.max(0, (this.corner + 10 - (this.cssW - L.W * L.scale) / 2) / L.scale - (L.W - L.right)); aside.wait = CORNER_S; } else aside.wait -= dt;
+    const k = aside.k = M.approach(aside.k, this.corner > 0 || aside.wait > 0 ? 1 : 0, dt, CORNER_S), alpha = k < 1 / 3 ? 1 - 3 * k : 1.5 * k - 0.5;
+    const from = this.boxes.gears.x + this.boxes.gears.w + s, right = L.right - this.insetTopRight / L.scale - (k < 1 / 3 ? 0 : aside.by);
     let x = right;
     const put = (text, size, color, gap) => {
       const w = text ? p.measure(text, size, 'medium') : 0;
       if (!w || x - gap - w < from) return;
-      p.text(text, x - gap, y, size, color, 'medium', 'right');
+      p.text(text, x - gap, y, size, color, 'medium', 'right', 0, alpha);
       x -= gap + w;
     };
     put(data.clock, s * 1.15, pal.fg, 0);
@@ -500,6 +519,7 @@ const FFSD = {
       },
       /** The theme button and the connection line stand over the cards where these leave them no room. */
       drawn() {
+        renderer.corner = Number(options?.buttonsTake?.()) || 0;
         const L = renderer.layout, card = L.cards[0], up = card && card.x * L.scale < 200 ? Math.round((L.H - card.y) * L.scale) : 0;
         if (up !== lift) { lift = up; view.style.setProperty('--ctp-lift', `${up}px`); }
         const right = Math.round((L.W - L.right) * L.scale), touched = active() && camera.touched;

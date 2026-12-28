@@ -258,6 +258,58 @@ const drawn = (view, data, size = [1170, 540], pal = FFSD_DARK) => {
   r.resize(...size, 1); r.draw(view, data, pal);
   return { r, texts };
 };
+// ---------- what makes way for something else ----------
+const apart = (a, b) => a[2] <= b[0] || a[0] >= b[2] || a[3] <= b[1] || a[1] >= b[3];
+test("the distance to the car ahead makes way for the light to the side where no other car is, else it stays over its car", () => {
+  const r = Object.create(FfsdRenderer.prototype), size = 24, car = (lateral, more = {}) => ({ lead: false, key: `c${lateral}`, lateral, depth: M.carDepth(30, 0), opacity: 1, kind: "car", ...more }), lead = car(0, { lead: true });
+  r.layout = ffsdLayout(932, 430, { cards: 2 }); r.p = { measure: () => 70 }; r.boxes = r.before = {};
+  const u = r.layout.ui || 1, view = (others, now, signal = { forward: 8, lateral: 0, show: 1 }) => ({ cars: [lead, ...others], lead: { forward: 30 }, road: signal ? { signal } : null, now });
+  const at = (others, now) => { const l = r.leadLabel(view(others, now)); return [l.x - 35, l.y - size * u / 2, l.x + 35, l.y + size * u / 2]; };
+  const box = (c) => { const b = r.carSpot(c); return [b.x - b.w / 2, b.ground - b.h, b.x + b.w / 2, b.ground]; }, own = box(lead), spot = r.carSpot(lead), right = car(3.4), left = car(-3.4);
+  const fresh = (others) => { r.leadLabel(view([], NaN, null)); return at(others); };
+  assert.ok(fresh([])[0] > own[2], "on the right as in pretty mode");
+  const aside = fresh([right]); assert.ok(aside[2] < own[0] && apart(aside, box(right)), "not over the car on the right");
+  assert.ok(fresh([left])[0] > own[2]);
+  const over = r.leadLabel(view([], NaN, null)), held = r.leadLabel(view([left, right])); assert.deepEqual([held.x, held.y], [over.x, over.y], "no room beside it");
+  r.before = { speed: { x: 0, y: 0, w: spot.x - spot.w / 2, h: r.layout.H } }; const words = fresh([right]); assert.ok(near((words[0] + words[2]) / 2, spot.x, 0.01), "nor over what is written there"); r.before = {};
+  // it goes over to the other side in a moment, not from one picture to the next
+  fresh([]); let last = at([], 10), step = 0, i = 1; for (; i <= 60; i++) { const now = at([right], 10 + i / 60); step = Math.max(step, Math.abs(now[0] - last[0])); last = now; if (now[2] < own[0]) break; }
+  assert.ok(i > 12 && i < 45 && step < 0.12 * (own[2] - own[0] + 180), `${i} pictures, ${step} px`);
+});
+
+test("how much faster the car beside us goes fades away as it came, in its place, and never from one picture to the next", () => {
+  for (const Renderer of [FfsdRenderer, PrettyRenderer]) {
+    const r = Object.create(Renderer.prototype); let log = []; r.layout = Renderer === FfsdRenderer ? ffsdLayout(932, 430, { cards: 2 }) : M.prettyLayout(1280, 720);
+    r.ctx = { globalAlpha: 1 }; r.p = { measure: () => 70, pill() {}, text: (text, x, y) => log.push([text, r.ctx.globalAlpha, x, y]) };
+    const car = { key: "b", lateral: 3.4, depth: M.carDepth(12, 0), opacity: 1, kind: "car" }, one = { key: "b", side: 1, kph: 12, forward: 12, lateral: 3.4 }, pal = { bsm: [1, 2, 3] };
+    const draw = (now, list, cars = [car]) => { log = []; r.drawBsmLabels({ cars, now }, { bsmCars: list }, pal); return log[0] || ["", 0]; };
+    assert.equal(draw(5, [])[1], 0);
+    const came = [], went = []; let place = null;
+    for (let i = 1; i <= 40; i++) { const l = draw(5 + i / 60, [one]); came.push(l[1]); place = l; }
+    for (let i = 1; i <= 40; i++) { const l = draw(5 + (40 + i) / 60, [], i < 5 ? [car] : []); went.push(l[1]); if (l[1]) assert.deepEqual([l[0], l[2], l[3]], ["+12 km/h", place[2], place[3]]); }
+    const steps = [0, ...came, ...went].map((v, i, all) => (i ? Math.abs(v - all[i - 1]) : 0)), lasts = (list) => list.filter((v) => v > 0.004 && v < 0.996).length / 60;
+    assert.ok(near(came.at(-1), 1, 1e-6) && went.at(-1) === 0 && Math.max(...steps) < 0.1, `${Math.max(...steps)}`);
+    assert.ok(Math.abs(lasts(came) - lasts(went)) < 0.04 && lasts(went) > 0.3, `came in ${lasts(came)} s, went in ${lasts(went)} s`);
+  }
+});
+
+test("the time and the temperature are written beside the page's buttons while those are there, and come back once they have gone", () => {
+  const view = roadView(), px = 176, STEP = 1 / 60;
+  for (const [w, h] of SCREENS) {
+    const r = new FfsdRenderer(screen().canvas, {}), what = `${w}x${h}`; let said = []; r.insets = {}; r.resize(w, h, 1);
+    const { text } = r.p; r.p.text = (...all) => { if (all[0] === "12:58" || all[0] === "12.0°C") said.push([all[0], (w - r.layout.W * r.layout.scale) / 2 + all[1] * r.layout.scale, all[8] ?? 1, all[3]]); return text.apply(r.p, all); };
+    const draw = (corner, now) => { r.corner = corner; said = []; r.draw({ ...view, now }, frame({ map: { width: 640, height: 640 } }), FFSD_DARK); return said; };
+    const rest = draw(0, 100), sizes = rest.map((o) => o[3]), under = (list) => Math.max(0, ...list.filter((o) => o[1] > w - px).map((o) => o[2])); assert.ok(rest.length && under(rest) === 1, what);
+    let i = 1, was = 1; for (; i <= 30; i++) { const now = under(draw(px, 100 + i * STEP)); assert.ok(was - now < 0.3 && (i < 5 || now < 0.01), `${what}: ${now} of it under the buttons after ${i} pictures`); was = now; }
+    assert.ok(said.every(([, x, alpha]) => near(alpha, 1, 1e-6) && x <= w - px && x > w - px - 130), `${what}: ${said}`); if (w >= 844) assert.deepEqual(said.map((o) => o[3]), sizes, `${what}: room for both`);
+    const { clock } = r.boxes, edges = (a) => [a.x, a.y, a.x + a.w, a.y + a.h];
+    if (said.length) for (const [name, a] of Object.entries(r.boxes)) if (a && name !== "clock") assert.ok(apart(edges(a), edges(clock)), `${what}: ${name}`);
+    for (; i <= 41; i++) assert.equal(under(draw(0, 100 + i * STEP)), 0, `${what}: they are still fading`);
+    for (; i <= 70; i++) draw(0, 100 + i * STEP);
+    assert.deepEqual(said, rest, `${what}: back again`);
+  }
+});
+
 test("a car without a Jetson (no roadMarks) still has the road, the way and the cars, only without the lane numbers", () => {
   const without = roadView({ marks: false }), { r, texts } = drawn(without, frame());
   assert.equal(r.boxes.strip, undefined);
@@ -443,8 +495,9 @@ function page() {
 }
 test("its buttons start it: the pretty bundle with mode ffsd, the buttons at the top only after a tap", async () => {
   const { doc, made, element } = page(), asked = [], live = { start() {}, destroy() { asked.push("gone"); }, status: () => ({}), resize() {} };
+  let options = null;
   const target = { document: doc, addEventListener() {}, removeEventListener() {}, getUIText: (_key, fallback) => fallback, setTimeout: () => 0, clearTimeout() {}, CarrotRawCapnp: {},
-    CarrotTraversePretty: { createView: (options) => { asked.push(options.mode, options.createRoad); return live; } }, CarrotTraverseFfsd3d: { createRoad: "3D" }, fetch: () => { throw new Error("no models for FFSD mode"); } };
+    CarrotTraversePretty: { createView: (given) => { options = given; asked.push(options.mode, options.createRoad); return live; } }, CarrotTraverseFfsd3d: { createRoad: "3D" }, fetch: () => { throw new Error("no models for FFSD mode"); } };
   const content = createTraverseLiveContent({ target, driveContentApi: { create: (_id, spec) => spec } });
   content.mount(element("div")); content.activate();
   const labels = made.filter((el) => el.tag === "button" && /^▶/.test(el.textContent)).map((el) => el.textContent);
@@ -454,6 +507,9 @@ test("its buttons start it: the pretty bundle with mode ffsd, the buttons at the
   await new Promise((ok) => setTimeout(ok, 0));
   assert.deepEqual([asked, content.status().mode, content.status().error], [["ffsd", "3D"], "ffsd", ""]);
   assert.ok(actions.classList.contains("ctl-actions--auto") && !actions.hidden);
+  // it is told how much of its corner the buttons take: nothing until a tap brings them
+  const root = made.find((el) => el.className === "ctl-content"), take = options.buttonsTake; actions.getBoundingClientRect = () => ({ left: 700 });
+  assert.equal(take(), 0); root.listeners.pointerdown[0]({}); assert.equal(take(), 844 - 700);
   content.deactivate();
   assert.deepEqual(asked, ["ffsd", "3D", "gone"]);
 });

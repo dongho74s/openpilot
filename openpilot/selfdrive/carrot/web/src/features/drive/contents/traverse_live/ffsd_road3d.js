@@ -13,7 +13,7 @@ import { CAR_SCALE, CLEAR_M, EDGE_RISE, EDGE_WIDE_M, EGO_LENGTH_M, FFSD_SHAPE, K
 import { DASH_GLSL, SHUTTER_S, dashSoft, edgeSoft, sweep, tailOf } from './ffsd_blur.js';
 import { rounded } from './ffsd_lines.js';
 import { readMesh } from './ffsd_mesh.js';
-import { PATH_ENDS_M, mouth, softly } from './pretty_sides.js';
+import { PATH_ENDS_M, mouth, pathStop, softly } from './pretty_sides.js';
 
 export const BEHIND_M = -46;                                // how far behind us the road is drawn
 const KINDS = ['car', 'truck', 'moto', 'ped'], CHEVRON_MPS = 3.2, POST_MAX = 80;
@@ -626,7 +626,7 @@ export class Road3d {
     if (!(view.pathOpacity > 0) || view.path.length < 2 || end - near < 1) return;
     set3(U.uPath, look.path); set3(U.uPathFar, look.pathFar);
     if (pal.chevron) set4(U.uChevron, pal.chevron); else U.uChevron.value.w = 0;
-    const stop = view.road?.lines?.end; U.uStop.value.set(stop ? stop.x : 1000, stop ? stop.w : 0);
+    const stop = pathStop(view); U.uStop.value.set(stop ? stop.x : 1000, stop ? stop.w : 0);
     U.uWay.value.set(near, end, view.pathOpacity, ((view.now || 0) * CHEVRON_MPS) % CHEVRON_STEP_M);
     this.line(this.path, rounded(view.path, near, end), () => 0, PATH_HALF_M, [0, 0, 0, 1], () => 1);
   }

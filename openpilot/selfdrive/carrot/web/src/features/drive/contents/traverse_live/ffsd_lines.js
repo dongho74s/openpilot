@@ -17,7 +17,8 @@ const WAVER_S = 0.3, CALM_S = 0.8, SWING = [1, 2.4], SURE_M = 25, TAIL_M = 12, A
 const ALONE = 1e4;                                // metres to the next dash, where each is drawn by itself
 const GLIDE = 4, WIDTH_RATE = 3, JOIN = 0.16;
 const LOOK_M = 60;                                // so far on we are past what a message saw of a line
-const MESSAGE_S = 0.1, OPENS_MPS = 30, CLOSED_M = 6, ENDLESS_M = 1000, PASSED_M = [-2, 4], CORNER_M = 1.5, OVER = 10;
+export const PASSED_M = [-2, 4];                  // metres to the end of our road: over them our own way goes on beyond it
+const MESSAGE_S = 0.1, OPENS_MPS = 30, CLOSED_M = 6, ENDLESS_M = 1000, CORNER_M = 1.5, OVER = 10;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const finite = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
 /** How far off a message's road is x metres ahead (m), and how much a place may have moved by the next one (m²): a place takes over the more of
@@ -369,6 +370,7 @@ export class SteadyLines extends RoadLines {
   carry(ego, dt = 0) {
     const { bx, by, nx, ny, left_, going, gx, gy, total, along, n, rims, sigma, waver } = this, { cos: c, sin: s, x: ex, y: ey } = ego;
     if (total < 4) return false;
+    this.turn = [c, s];
     let from = 0, best = Infinity;
     for (let i = 0; i < total; i++) {
       const x0 = (bx[i] - ex) * c - (by[i] - ey) * s;
@@ -432,6 +434,14 @@ export class SteadyLines extends RoadLines {
     for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (this.sigmaOn(i, mid) < mark) lo = mid; else hi = mid; }
     return kx[i] + (lo + hi) / 2 * (kx[i + 1] - kx[i]);
   }
+  /** The line across the road where it ends, on the ground as our car sees it now however far that has turned: a point of it (x, y), the way
+   * the road runs there (fx, fy) and how much of it there is. */
+  barAt({ a, w }) {
+    const { gx, gy, nx, ny, total, turn: [c, s] } = this, at = a / STEP_M - this.first, i = clamp(Math.floor(at), 0, total - 2), u = clamp(at - i, 0, 1);
+    const mix = (list) => list[i] + (list[i + 1] - list[i]) * u, across = mix(nx), along = mix(ny), long = Math.hypot(across, along) || 1;
+    const fx = (across * s + along * c) / long, fy = (along * s - across * c) / long, on = (at - i - u) * STEP_M;       // (beyond the last place it goes straight on)
+    return { x: mix(gx) + fx * on, y: mix(gy) + fy * on, fx, fy, w };
+  }
   sigmaAt(x) {
     const { along, sigma, n } = this;
     let i = 1;
@@ -441,13 +451,13 @@ export class SteadyLines extends RoadLines {
 
   update(ego, dt) {
     if (!this.on) this.silent += dt;
-    if (!this.total) return false;
+    if (!this.total) { this.bar = null; return false; }
     if (this.anew) {      // it comes as one: nothing of it by itself on top of that
       this.anew = false;
       for (const rim of this.rims) { rim.here.set(rim.sure); rim.show = rim.on ? 1 : 0; }
       for (const o of this.tracks) { o.alpha = o.target; for (const look of o.looks) look.w = 1; }
     }
-    if ((!this.on && this.show <= 0 && this.silent > GONE_S) || !this.carry(ego, dt)) { this.total = 0; this.count = 0; this.show = 0; this.tracks = []; this.strokes.length = 0; return false; }
+    if ((!this.on && this.show <= 0 && this.silent > GONE_S) || !this.carry(ego, dt)) { this.total = 0; this.count = 0; this.show = 0; this.tracks = []; this.strokes.length = 0; this.bar = null; return false; }
     for (let j = 0; j < this.n; j++) { this.cos[j] = 1 / Math.sqrt(1 + this.slope[j] * this.slope[j]); this.sin[j] = this.slope[j] * this.cos[j]; }
     this.width = this.wideNow.to(this.wide, WIDTH_RATE, dt, 0.4);
     for (const o of this.tracks) {
@@ -467,6 +477,7 @@ export class SteadyLines extends RoadLines {
     for (const rim of this.rims) { rim.most = 0; for (let j = 0; j < this.n; j++) { rim.glow[j] *= this.trust[j]; if (rim.glow[j] > rim.most) rim.most = rim.glow[j]; } }
     this.whole = !ends.length && this.rims[0].whole && this.rims[1].whole;
     const end = ends.length ? ends.reduce((p, o) => (o.w > p.w ? o : p)) : null;
+    this.bar = ends.length ? this.barAt(this.finish.list[ends.indexOf(end)]) : null;
     this.end = end && end.a > PASSED_M[0] ? { x: end.a, w: end.w * smooth(end.a, ...PASSED_M) } : null;       // (once we are over it our way goes on)
     for (const o of this.tracks) if (o.ends) { o.beyond = false; o.past = approach(o.past ?? 0, 0, dt, FADE_S); } else this.within(o, dt);      // (the line told as the road's own end belongs there)
     return this.show > 0;

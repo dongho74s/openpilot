@@ -566,3 +566,45 @@ test("the steering wheel is kept for a moment only, also where nothing tells of 
   for (let i = 0; i < 2000; i++) clock.hearWheel(i * 0.05, i % 7);
   assert.ok(clock.wheel.length <= 30, `${clock.wheel.length}`);
 });
+
+// ---------- our own way at the end of our road ----------
+/** Where the band of our way is cut, and how many metres of it are left within 40 m. */
+const cutOf = (view) => (view.pathStop === undefined ? view.road?.lines?.end : view.pathStop) || null;
+const wayLeft = (view) => { const cut = cutOf(view); let sum = 0; for (let x = 2; x < Math.min(40, view.pathEnd); x += 0.25) { const u = cut ? Math.min(1, Math.max(0, (x - cut.x) / 6 + 1)) : 0; sum += 0.25 * view.pathOpacity * (1 - (cut?.w || 0) * u * u * (3 - 2 * u)); } return sum; };
+test("our own way stays whole while we turn off into the road that crosses ours, also when our road is lost meanwhile", () => {
+  // our road ends 30 m ahead, at the far kerb of one 12 m wide whose middle we turn into, 7 m round
+  const V = 5, END = 30, R = 7, FROM = END - 6 - R, seen = [];
+  for (const side of [1, -1]) {
+    const place = (s) => { const a = Math.min(Math.PI / 2, Math.max(0, (s - FROM) / R)), on = Math.max(0, s - FROM - R * Math.PI / 2); return { x: Math.min(s, FROM) + R * Math.sin(a), y: side * (R * (1 - Math.cos(a)) + on), h: a * side }; };
+    const from = ({ x, y, h }, X, Y) => { const dx = X - x, dy = Y - y; return [dx * Math.cos(h) + dy * Math.sin(h), dy * Math.cos(h) - dx * Math.sin(h)]; };      // h: to the right
+    const rate = (s) => (s > FROM && s < FROM + R * Math.PI / 2 ? side * V / R : 0);
+    let last = null, least = Infinity, step = 0, turned = 0;
+    drive(9, { v: V, told: (t) => {
+      const p = place(V * t); if (Math.abs(p.h) > 1) return { center: [], yawRate: -rate(V * t), roadEnd: 0 };
+      const center = [-25, -15, 0, 15, 30].map((far) => from(p, p.x + far, 0)); return { center: center.flat(), yawRate: -rate(V * t), roadEnd: from(p, END, 0)[0] };
+    }, model: (t) => {
+      const p = place(V * t), way = XS.map((x) => { const q = place(V * t + x / 2.5); return from(p, q.x, q.y); }), times = [0, 0.25, 0.5, 1, 1.5, 2];
+      return { timestampEof: (49.91 + t) * 1e9, position: { x: way.map((q) => q[0]), y: way.map((q) => q[1]) }, laneLineProbs: [0, 0, 0, 0], roadEdges: [], orientationRate: { t: times, z: times.map((k) => rate(V * (t + k))) } };
+    }, each: (view, t, { clock }) => {
+      if (t < 1) return; const now = wayLeft(view);
+      if (last !== null) step = Math.max(step, Math.abs(now - last)); last = now; least = Math.min(least, now - Math.min(40, view.pathEnd)); turned = clock.h;
+    } });
+    assert.ok(Math.abs(Math.abs(turned) - Math.PI / 2) < 0.1, `we turned ${turned}`); seen.push([least, step]);
+  }
+  for (const [least, step] of seen) assert.ok(least > -4 && step < 1.5, `${-least.toFixed(1)} m of it were missing, ${step.toFixed(1)} m came or went from one picture to the next`);
+});
+
+test("a way that goes straight on ends with our road; one that turns off instead is cut no more, over 0.3 s", () => {
+  const V = 10, out = []; let miss = 0;
+  drive(5, { v: V, told: (t) => { const end = 45 - V * t; return { roadEnd: Math.abs(end) < 0.01 ? 0.01 : end, open: [end, 1000], leftOpen: [end, 1000], rightOpen: [end, 1000] }; }, each: (view, t) => {
+    const cut = cutOf(view), end = view.road?.lines?.end; if (t < 1) return;
+    if (t < 4) { miss = Math.max(miss, Math.abs(cut.x - (45 - V * t))); assert.ok(near(cut.w, 1, 1e-3), `whole at ${t}`); } else if (end) assert.ok(Math.abs((cut?.w || 0) - end.w) < 0.15);
+    out.push(cut?.w || 0);
+  } });
+  assert.ok(miss < 0.4 && out.at(-1) === 0, `${miss} m from the end`);
+  const way = corner(9, 90), w = [];
+  drive(5, { v: 3, told: (t) => ({ roadEnd: 30 - 3 * t }), model: (t) => ({ timestampEof: (49.91 + t) * 1e9, position: t < 2 ? line(0) : way }), each: (view, t) => { if (t > 1) w.push(cutOf(view)?.w || 0); } });
+  const going = w.filter((v) => v > 0.001 && v < 0.999).length / FPS;
+  assert.ok(near(w[0], 1, 1e-3) && w.at(-1) === 0, `${w[0]} to ${w.at(-1)}`); assert.ok(going > 0.25 && going < 0.6, `${going} s`);
+  assert.ok(w.every((v, i) => !i || Math.abs(v - w[i - 1]) < 0.06), "never in one go");
+});

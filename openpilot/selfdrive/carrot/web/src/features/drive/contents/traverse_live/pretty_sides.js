@@ -48,6 +48,8 @@ export function runsWithout(out, gaps, s, near) {
   }
   return n;
 }
+/** Where the band of our way ends with our road: { x, w } or null. FFSD mode works it out by itself (ffsd_motion.js). */
+export const pathStop = (view) => (view.pathStop === undefined ? view.road?.lines?.end : view.pathStop) || null;
 /** How much of the band of our way is left `forward` metres ahead where our road ends: end: { x, w } or null. */
 export const pathLeft = (end, forward) => (end ? 1 - end.w * smooth(forward, end.x - PATH_ENDS_M, end.x) : 1);
 

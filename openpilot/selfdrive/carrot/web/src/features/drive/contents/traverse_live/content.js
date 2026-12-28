@@ -241,6 +241,12 @@ export function createTraverseLiveContent(options = {}) {
     actionsTimer = (target.setTimeout || setTimeout)(() => { actionsTimer = 0; actions.classList.remove("is-shown"); }, 3500);
   }, true);
 
+  /** How much of the view's top right corner the buttons take now, in px from its right edge: FFSD mode moves its clock out of their way. */
+  const buttonsTake = () => {
+    if (actions.hidden || !(actions.classList.contains("is-shown") || actions.contains?.(doc.activeElement))) return 0;
+    return Math.max(0, host.getBoundingClientRect().right - actions.getBoundingClientRect().left);
+  };
+
   let active = false;
   let mode = "3d";
   let loading = false;
@@ -288,7 +294,7 @@ export function createTraverseLiveContent(options = {}) {
       // Same origin by default; CarrotTraverseLiveSocketBase (e.g. "ws://127.0.0.1:8790") is for a local preview / mock comma.
       const socketBase = typeof target.CarrotTraverseLiveSocketBase === "string" ? target.CarrotTraverseLiveSocketBase : undefined;
       // pretty and FFSD mode's clock sits in the top-right corner; the buttons there show only after a tap (ctl-actions--auto)
-      view = mine = runtime.createView({ mode, root: host, models, target, socketBase, insetTopRight: 0, createRoad });
+      view = mine = runtime.createView({ mode, root: host, models, target, socketBase, insetTopRight: 0, createRoad, buttonsTake });
       view.start();
       return true;
     } catch (caught) {
