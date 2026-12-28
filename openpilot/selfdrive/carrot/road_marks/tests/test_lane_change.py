@@ -113,18 +113,18 @@ def test_a_change_that_is_given_up_counts_nothing_whenever_we_look(to, told, spe
   assert not said[:, 2].any() and abs(said[-1, 0]) < .15 and np.abs(np.diff(said[:, 0])).max() < 1.2
 
 
-@pytest.mark.parametrize('speed', [5., 25.])
-def test_lines_that_nobody_sees_are_let_go_after_some_seconds_however_slowly_we_drive(speed):
+@pytest.mark.parametrize('speed, every', [(5., STEP), (25., STEP), (5., .75), (5., 1.)])
+def test_lines_that_nobody_sees_are_let_go_after_some_seconds_however_slowly_we_drive_and_seldom_we_look(speed, every):
   drive, last = Drive(1, speed=speed), None
   far = np.full(33, 40.)
-  for n in range(80):
-    drive.stand(n * STEP - 100.)
-    drive.time, drive.signal = n * STEP, 1
-    lines, probs = [np.full(33, (1.5 - k) * WIDTH) for k in range(4)], [.1, .9, .9, .1] if n < 20 else [.05] * 4
-    drive.tidy.follow(drive, X, lines, probs, [far, -far], [2., 2.], speed * STEP)
+  for n in range(round(14. / every)):
+    drive.stand(n * every - 100.)
+    drive.time, drive.signal = n * every, 1
+    lines, probs = [np.full(33, (1.5 - k) * WIDTH) for k in range(4)], [.1, .9, .9, .1] if n * every < 4. else [.05] * 4
+    drive.tidy.follow(drive, X, lines, probs, [far, -far], [2., 2.], speed * every)
     if drive.tidy.tell(drive)['lines']:
-      last = n * STEP - 4.
-  assert 4.5 < last < 7.
+      last = n * every - 4.
+  assert 3.9 < last < 7.
 
 
 @pytest.mark.parametrize('to', [1, -1])

@@ -82,7 +82,7 @@ class Tidy:
     self.want, self.span, self.stand, self.first, self.last, self.more = set(), (0, 1), [], 0, 1, 0
     self.over, self.other, self.when = 0., 0., None      # s: we may still be changing lanes; the model has had the lanes elsewhere for so long then
     self.still = self.quiet = False               # nobody but the signal says that we go there; and we do not
-    self.unseen = 0.                              # s for which nothing told of the lines
+    self.unseen = self.since = 0.                 # s for which nothing told of the lines, and since the look before this one
     self.gone = 0.                                # how far to the left the middle was beside the car at the last look
     self.way, self.crossed = 0, False             # and to which side we go, once it is known: 1 left, -1 right; and whether we went over the line
 
@@ -108,7 +108,8 @@ class Tidy:
     """Whether we may be on the way into the next lane. The model is not sure of the lines then, and has them more where they are for a
     car in the middle of a lane: they run along beside it, and back when it is over. What the car did itself is known better."""
     now, changes = getattr(marks, 'time', None) or 0., getattr(marks, 'changes', 0)
-    step, self.when, self.way = min(max(now - self.when, 0.), .5) if self.when is not None else 0., now, 0
+    self.since, self.when, self.way = max(now - self.when, 0.) if self.when is not None else 0., now, 0
+    step = min(self.since, .5)
     if self.middle is None:
       self.over = 0.
       return step
@@ -184,7 +185,7 @@ class Tidy:
     if min(p1, p2) > .5:
       self.width += .06 * (min(max(here[1] - here[2], 2.8), 3.9) - self.width)
     if max(p1, p2) < (.35 if self.middle is None or self.blind else .22):
-      self.unseen += step
+      self.unseen += self.since
       self.blind += min(moved * .3, DIM[0] * step) if self.over and self.unseen < DIM[1] else moved * 1.2
       self.odd = []
       return done
