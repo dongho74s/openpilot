@@ -121,7 +121,7 @@ class Finder:
     self.marks = RoadMarks(lib)
     self.way = deque(maxlen=40)  # s, m/s, rad/s (left positive), not used yet
     self.model = self.meant = self.angles = self.view = None
-    self.others, self.standing, self.height, self.signal = [], False, HEIGHT, 0
+    self.others, self.standing, self.height, self.signal, self.changes = [], False, HEIGHT, 0, 0
     self.heard = self.modelled = None  # s, the newest of either
     self.pace, self.wheels = Pace(), deque(maxlen=20)  # s, m/s
     self.stood = self.tracked = self.read = -1e9  # s, when the last word of the car, the radar and the map came
@@ -148,7 +148,7 @@ class Finder:
       if abs(speed) < 100:                        # it is no NaN
         self.wheels.append((at, speed))
     if now - self.stood >= FRESH:
-      self.standing, self.signal = False, 0
+      self.standing, self.signal, self.changes = False, 0, 0
     if self.standing:
       self.pace.stand()
     if now - self.tracked > FRESH:
@@ -189,6 +189,8 @@ class Finder:
           way = way if way is not None and (np.abs(way) < 1e3).all() else None      # none is NaN
           self.model = *model, way, [lead for lead in leads if abs(lead[0]) < FAR and abs(lead[1]) < FAR]
           self.modelled = m.timestampEof * 1e-9
+          on = str(m.meta.laneChangeState) in ('laneChangeStarting', 'laneChangeFinishing')
+          self.changes = {'left': 1, 'right': -1}.get(str(m.meta.laneChangeDirection), 0) if on else 0
 
   def speed(self, seen):
     """seen: by the camera, at self.heard; made as even as the wheels are"""
@@ -261,7 +263,7 @@ class Finder:
     if self.meant is not self.model:  # it goes on from where the car was then
       self.meant = self.model
       self.marks.means(self.model[-2])
-    self.marks.signal = self.signal
+    self.marks.signal, self.marks.changes = self.signal, self.changes
     return dict(frameId=picture.frame_id, timestampEof=round(picture.t * 1e9), valid=True, **self.marks.message())
 
   def _look(self, picture):

@@ -8,6 +8,7 @@ import numpy as np
 
 REACH, STEP = 19., .1
 AT = np.arange(-REACH, REACH + .01, STEP).astype(np.float32)       # metres to the left of the way
+AHEAD = 1 / np.linspace(1 / 11, 1 / 62, 46)      # m, where the picture is combed
 YELLOW = .2
 floats = np.ctypeslib.ndpointer(np.float32, flags='C')
 
@@ -27,18 +28,18 @@ class Road:
     self.paint, self.tint, self.known, self.before = np.zeros(len(AT)), np.zeros(len(AT)), np.zeros(len(AT)), None
     self.outer, self.shown, self.votes = [], {}, (np.zeros(8), np.zeros(8))      # lines beyond the model's; lanes to the left and to the right of ours
     self.count = self.index = 0
-    self.last, self.still, self.white, self.found = None, 0., True, []
+    self.still, self.white, self.found = 0., True, []
 
-  def see(self, picture, uv_offset, stride, uv_stride, view, limits, x, lines, probs, edges, stds, light, gray, own_lines, posts, way, turn):
-    """view: 3 x 4, from the road (x ahead, y left, z up) to pixels; way, turn: metres driven and radians turned since the last look"""
+  def see(self, picture, uv_offset, stride, uv_stride, view, limits, x, lines, probs, edges, stds, light, gray, own_lines, posts, way, turn, going=None):
+    """view: 3 x 4, from the road (x ahead, y left, z up) to pixels; way, turn: metres driven and radians turned since the last look; going: while
+    it may be changing lanes, m to the left that the road went beside the car since then, and its way at AHEAD from there (y left)"""
     # the way: the shape of the lines the model is sure of
     w = np.array(probs) ** 2
-    if w.max() < .15:
+    if w.max() < .15 and going is None:
       self.reset()
       return
-    here = np.array([np.interp(0., x, y) for y in lines])
-    ahead = 1 / np.linspace(1 / 11, 1 / 62, 46)
-    shape = sum(k * (np.interp(ahead, x, y) - h) for k, y, h in zip(w, lines, here, strict=True)) / w.sum()
+    here, ahead = np.array([np.interp(0., x, y) for y in lines]), AHEAD
+    shape = going[1] if going else sum(k * (np.interp(ahead, x, y) - h) for k, y, h in zip(w, lines, here, strict=True)) / w.sum()
     slope = np.gradient(shape, ahead)
     n = 1 / np.sqrt(1 + slope * slope)
     near, far = np.stack([ahead, shape, 0 * ahead, 0 * ahead + 1]), np.stack([ahead - slope * n, shape + n, 0 * ahead, 0 * ahead + 1])
@@ -49,11 +50,12 @@ class Road:
     at = picture.ctypes.data
     self.lib.rm_comb(at, at + uv_offset, limits[0], int(limits[1]), stride, uv_stride, rows, len(rows), AT, len(AT), float(light), float(gray), out)
     # what was seen before, moved with the car
-    if self.before is not None:
+    if going:
+      self.move(going[0])
+    elif self.before is not None:
       moves = [h - g for h, p in zip(here, probs, strict=True) if p > .4 for g, q in self.before if q > .4 and abs(h - g) < .8]
       if moves:
-        by = float(np.median(moves))
-        self.paint, self.tint, self.known = (np.interp(AT - by, AT, v) for v in (self.paint, self.tint, self.known))
+        self.move(float(np.median(moves)))
     self.before = [(h, p) for h, p in zip(here, probs, strict=True)]
     f = np.where(out[:, 1] > 6, .14, 0.)
     self.paint += f * (out[:, 0] / np.maximum(out[:, 1], 1) - self.paint)
@@ -62,6 +64,22 @@ class Road:
     self.shape, self.ahead, self.here, self.light = shape, ahead, here, light
     self.count_lanes(x, probs, [float(np.interp(12., x, e) - np.interp(12., ahead, shape)) for e in edges], stds, own_lines, posts, light, way, turn)
     self.show(probs, way)
+
+  def move(self, by):
+    self.paint, self.tint, self.known = (np.interp(AT - by, AT, v) for v in (self.paint, self.tint, self.known))
+
+  def changed(self, n):
+    """the car is n lanes further to the left: the same road, another place in it"""
+    if not n:
+      return
+    for side, v in enumerate(self.votes):
+      k = -n if side == 0 else n
+      v[:] = np.roll(v, k)
+      v[slice(0, k) if k > 0 else slice(k, None)] = 0
+    if self.count:
+      self.index -= n
+      if not 0 < self.index <= self.count:
+        self.count = self.index = 0
 
   def peaks(self):
     """lines across the road: where, how much of it is painted, yellow or not"""
@@ -92,17 +110,6 @@ class Road:
         self.count = self.index = 0
       return
     own = self.here[1], self.here[2]
-    if self.last is not None:                     # changed lanes: the same road, another place in it
-      moved = own[0] - self.last[0], own[1] - self.last[1]
-      for over in (1, -1):
-        if min(moved[0] * over, moved[1] * over) > 1.8:
-          for side, v in enumerate(self.votes):
-            k = over if side else -over
-            v[:] = np.roll(v, k)
-            v[0 if k > 0 else -1] = 0
-          if self.count and 0 < self.index - over <= self.count:
-            self.index -= over
-    self.last = own
     wide = min(max(own[0] - own[1], 2.7), 3.8)
     fenced = [y - float(np.interp(px, self.ahead, self.shape)) for px, y in posts if 4 < px < 35]
     for side, sign in ((0, 1), (1, -1)):

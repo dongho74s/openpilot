@@ -106,6 +106,7 @@ class Car(dict):
       cameraOdometry=SimpleNamespace(trans=[speed, 0., 0.], rot=[0., 0., 0.], timestampEof=round(t * 1e9)), liveTracks=SimpleNamespace(points=[]),
       modelV2=SimpleNamespace(laneLines=lines((1.5 * LANE, LANE / 2, -LANE / 2, -1.5 * LANE)), roadEdges=lines((edge, -1.5 * LANE - .5)),
                               laneLineProbs=[.3, .95, .95, .9], roadEdgeStds=[.3, .3], leadsV3=[], timestampEof=round(t * 1e9),
+                              meta=SimpleNamespace(laneChangeState='off', laneChangeDirection='none'),
                               position=SimpleNamespace(x=x, y=np.zeros(33))))
     self.updated, self.valid, self.alive = (dict.fromkeys(self, True) for _ in range(3))
     self.generations = dict.fromkeys(self, round(t * 1e9))
@@ -219,7 +220,7 @@ def test_a_line_stays_for_a_moment_without_a_sign_of_it(moved):
   from openpilot.selfdrive.carrot.road_marks.tidy import ALONG, KEEP, Tidy
   tidy, x = Tidy(), np.linspace(0, 100, 33)
   lines = [np.full(33, v) for v in (5.1, 1.7, -1.7, -5.1)]
-  road = SimpleNamespace(shown={}, count=0, index=0)
+  road = SimpleNamespace(shown={}, count=0, index=0, found=())
   this = SimpleNamespace(lines=[None] * 4, lane=lambda line: None, pose=np.zeros(3), road=road, time=0., plan=None, signal=0,
                          ahead=lambda p: np.asarray(p, float),
                          posts=SimpleNamespace(posts=[]))
@@ -543,7 +544,7 @@ class Straight:
   def __init__(self):
     from openpilot.selfdrive.carrot.road_marks.tidy import Tidy
     self.tidy, self.x, self.time, self.pose, self.light, self.things = Tidy(), np.linspace(0, 100, 33), 0., np.zeros(3), 100., []
-    self.road, self.posts, self.plan, self.signal = SimpleNamespace(shown={}, count=0, index=0), SimpleNamespace(posts=[]), None, 0
+    self.road, self.posts, self.plan, self.signal = SimpleNamespace(shown={}, count=0, index=0, found=()), SimpleNamespace(posts=[]), None, 0
 
   def ahead(self, p):
     return np.asarray(p, float) - self.pose[:2]
@@ -575,7 +576,7 @@ def test_standing_all_lines_stay_as_they_were_seen(core):
 
 def test_standing_an_edge_that_was_seen_is_not_guessed_anew(core):
   road = Straight()
-  road.road = SimpleNamespace(shown={}, count=1, index=1)
+  road.road = SimpleNamespace(shown={}, count=1, index=1, found=())
   before = road.go(6., [.9] * 4, LOOKS, edge=3.8, doubt=.3)
   after = road.go(20., [.9] * 4, LOOKS, edge=3.8, doubt=2.)
   assert before['leftEdge'][4] == pytest.approx(3.8, abs=.1) == pytest.approx(after['leftEdge'][4], abs=.1)
@@ -665,7 +666,7 @@ def test_a_crosswalk_does_not_go_with_the_lines(row):
   """Nobody sees a line any more where the crosswalk begins."""
   from openpilot.selfdrive.carrot.road_marks.tidy import Row, Tidy
   tidy, x = Tidy(), np.linspace(0, 100, 33)
-  this = SimpleNamespace(lines=[None] * 4, lane=lambda line: None, pose=np.zeros(3), road=SimpleNamespace(shown={}, count=0, index=0), time=0.,
+  this = SimpleNamespace(lines=[None] * 4, lane=lambda line: None, pose=np.zeros(3), road=SimpleNamespace(shown={}, count=0, index=0, found=()), time=0.,
                          ahead=lambda p: np.asarray(p, float), posts=SimpleNamespace(posts=[]), plan=None, signal=0)
   for n in range(300):
     this.time = n * .1
@@ -707,7 +708,7 @@ def test_a_crosswalk_that_is_still_seen_stays_however_long_the_lines_are_gone(co
 
 def test_an_edge_that_was_measured_a_little_is_not_guessed_anew(core):
   road = Straight()
-  road.road = SimpleNamespace(shown={}, count=1, index=1)
+  road.road = SimpleNamespace(shown={}, count=1, index=1, found=())
   before = road.go(1., [.9] * 4, LOOKS, edge=3.8, doubt=.7)
   after = road.go(20., [.9] * 4, LOOKS, edge=3.8, doubt=2.)
   assert before['leftEdge'][4] == pytest.approx(3.8, abs=.1) and after['leftEdge'][4] == pytest.approx(3.8, abs=.2)      # not 2.15
@@ -730,3 +731,14 @@ def test_an_invalid_calibration_and_a_dead_standstill_are_not_used(core, kind):
   setattr(car, kind, dict.fromkeys(car, False))
   finder.car(car)
   assert not finder.standing and finder.modelled is None and (kind == 'alive' or finder.angles is None)
+
+
+def test_the_change_of_lanes_is_the_models(core):
+  finder, said = hud_marks.Finder(core), []
+  told = [('off', 'none'), ('preLaneChange', 'left'), ('laneChangeStarting', 'left'), ('laneChangeFinishing', 'right'), ('off', 'none')]
+  for n, (state, side) in enumerate(told):
+    car = Car(100. + n * .05)
+    car['modelV2'].meta = SimpleNamespace(laneChangeState=state, laneChangeDirection=side)
+    finder.car(car)
+    said.append(finder.changes)
+  assert said == [0, 0, 1, -1, 0]

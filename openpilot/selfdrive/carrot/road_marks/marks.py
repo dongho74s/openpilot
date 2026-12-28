@@ -85,6 +85,7 @@ class RoadMarks:
     self.rows, self.cols = round((X1 - X0) / CELL), round(2 * SIDE / CELL)
     self.pose = np.zeros(3)
     self.time, self.speed, self.turn = None, 0., 0.
+    self.changes = 0                              # to which side the model says that we change lanes: 1 left, -1 right
     self.plan, self.signal = None, 0             # since when and where the model is going to go, in the world; what the driver signals: 1 left, -1 right
     self.scale, self.way, self.looked = .95, 0., 0.
     self.gray = [np.array([-.03, -.015])] * 12      # what color the road had lately
@@ -191,8 +192,9 @@ class RoadMarks:
     own = [(line.full, line.close > 3 and line.color[0] > .5, line.close < 4 or line.tint > .08) for line in self.lines]
     standing = [tuple(self.ahead(b.p)) for b in self.posts.posts if b.alpha > 0]
     moved = min(abs(way), 10.)
+    going = self.tidy.going(self, road.AHEAD)
     self.road.see(picture, uv_offset, self.stride, self.uv_stride, self.view, self.limits, x, lines, probs, edges, stds, self.light, usual[0], own,
-                  standing, moved, turn)
+                  standing, moved, turn, going)
     for line, here, prob in zip(self.lines, self.road.here, probs, strict=True) if self.road.found else ():
       for d, _, yellow in self.road.found:            # beside a pale curb the comb sees the color better
         if yellow and prob > .4 and line.tint > .08 and abs(d - here) < .3:
@@ -200,7 +202,7 @@ class RoadMarks:
     slow = self.speed < 24                          # nobody paints crosswalks and stop lines where it goes faster
     if slow:
       self.parts(x, lines, probs, edges)
-    self.tidy.follow(self, x, lines, probs, edges, stds, moved)
+    self.road.changed(self.tidy.follow(self, x, lines, probs, edges, stds, moved))
     if slow:
       self.stop_lines(x, lines, probs)
     self.tidy.look(self)
