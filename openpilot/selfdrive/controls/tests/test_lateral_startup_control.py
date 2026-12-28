@@ -1,5 +1,6 @@
 import ast
 import math
+import time
 from functools import partial
 from numbers import Number
 from pathlib import Path
@@ -17,6 +18,7 @@ from opendbc.car.interfaces import CarInterfaceBase
 from openpilot.selfdrive.controls.lib.drive_helpers import MAX_LATERAL_JERK, clip_curvature, get_lag_adjusted_curvature
 from openpilot.selfdrive.controls.lib.min_distance_clamp import ClampSettings, ClampSteerCorrector
 from openpilot.selfdrive.controls.lib.gm_curve_hold import CameraCurve, GmCurveHold, camera_curve, model_lane_prob
+from openpilot.selfdrive.controls.lib.laneless_center import LanelessCenter, combine as combine_center
 from openpilot.selfdrive.car.stock_lane_markings import lane_boottime_ns
 from openpilot.selfdrive.controls.lib.latcontrol import MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
@@ -41,7 +43,7 @@ def control_fixture():
         'read_live_vehicle_dynamics': read_live_vehicle_dynamics,
         'lateral_vehicle_parameters': lateral_vehicle_parameters,
         'camera_curve': camera_curve, 'model_lane_prob': model_lane_prob, 'CameraCurve': CameraCurve,
-        'lane_boottime_ns': lane_boottime_ns,
+        'lane_boottime_ns': lane_boottime_ns, 'combine_center': combine_center, 'time': time,
         'cloudlog': NS(error=lambda msg: pytest.fail(msg))}
   exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), 'exec'), ns)
   cp = car.CarParams.new_message(brand='hyundai', steerRatio=12.81, wheelbase=2.84, mass=1600,
@@ -78,6 +80,7 @@ def control_fixture():
   control.lat_jerk_limit = MAX_LATERAL_JERK   # LatJerkMax default
   control.clamp_steer, control.clamp_settings, control.clamp_steer_ran = ClampSteerCorrector(), ClampSettings(), False
   control.gm_curve_hold, control.gm_curve_hold_enabled = GmCurveHold(), True   # GmCurveHold default, as Controls.__init__
+  control.laneless_center, control.laneless_center_gain = LanelessCenter(), 0.0   # LanelessCenterGain default
   sm.logMonoTime = dict.fromkeys(sm, 0)
   return control, lambda: ns['state_control'](control)
 
@@ -175,3 +178,16 @@ def test_lane_tuning_reads_only_when_used_and_remains_live(active, lane, points,
     for key in ('LatSmoothSec', 'SteerActuatorDelay'):
       assert reads.count(key) == int(active and lane and points)
     assert 'SteerRatioRate' in reads and 'CustomSR' in reads
+
+
+def test_laneless_center_reaches_the_request_only_when_switched_on():
+  def curvature(gain):
+    control, step = control_fixture()
+    control.lateral_startup.ready = True
+    control.laneless_center_gain = gain
+    control.laneless_center.update = lambda md, v, g, paused, now, usable=True: 1e-4 if g > 0 and usable else 0.0
+    for _ in range(200):
+      cc, _ = step()
+    assert cc.latActive
+    return cc.actuators.curvature
+  assert curvature(0.2) - curvature(0.0) == pytest.approx(1e-4, rel=0.05)   # + right, as the model's

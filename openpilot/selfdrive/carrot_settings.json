@@ -309,7 +309,8 @@
                 "ClampMinDistLane",
                 "ClampMinDistEdge",
                 "ClampSteerGain",
-                "ClampSteerAlert"
+                "ClampSteerAlert",
+                "LanelessCenterGain"
               ]
             },
             {
@@ -1738,6 +1739,22 @@
           "zh": "修正强度（ClampSteerGain）为 0，没有需要提醒的修正。"
         }
       ]
+    },
+    {
+      "group": "조향일반",
+      "name": "LanelessCenterGain",
+      "title": "레인리스 중앙 보정x0.01(0)",
+      "descr": "레인리스로 달릴 때 차를 차로 한가운데 쪽으로 약하게 당깁니다. 0이면 끄고, 20부터 써 보세요. 양쪽 차선이 또렷하고 차로 폭이 정상일 때만, 시속 30km부터 서서히 켜져 40km부터 다 듣습니다. 보정으로 생기는 옆으로 쏠리는 힘(횡가속도)은 0.2m/s²를 넘지 않습니다. 차선변경 중과 끝난 뒤 2초, 깜빡이를 켠 동안, 운전자가 핸들을 돌리는 동안에는 쉽니다. 핸들이 좌우로 천천히 흔들리면 낮추거나 끄세요. 실차 검증 전입니다. 저장하면 약 1초 안에 적용됩니다.",
+      "egroup": "LAT",
+      "etitle": "Laneless Centering x0.01 (0)",
+      "edescr": "In laneless driving, pulls the car weakly toward the middle of the lane. 0 = off; start with 20. It works only while both lane lines are clear and the lane has a normal width, fading in from 30 to 40 km/h. The sideways push (lateral acceleration) from it never goes above 0.2 m/s². It rests during a lane change and 2 s after, with a turn signal on, and while you turn the wheel. If the car sways slowly from side to side, lower it or turn it off. Not yet checked on the road. Applies about 1 s after saving.",
+      "cgroup": "转向",
+      "ctitle": "无车道线居中修正x0.01(0)",
+      "cdescr": "在无车道线模式下，把车轻轻拉向车道中间。0 为关闭，建议从 20 开始。仅在两侧车道线清晰且车道宽度正常时工作，时速 30km 开始逐渐生效，40km 起完全生效。修正产生的侧向力（横向加速度）不超过 0.2m/s²。变道中及结束后 2 秒、打转向灯时、驾驶员转动方向盘时不工作。如果车辆左右缓慢摇摆，请调低或关闭。尚未实车验证。保存后约 1 秒生效。",
+      "min": 0,
+      "max": 30,
+      "default": 0,
+      "unit": 5
     },
     {
       "group": "조향토크",
