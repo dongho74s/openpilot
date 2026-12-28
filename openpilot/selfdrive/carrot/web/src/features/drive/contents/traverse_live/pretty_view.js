@@ -2042,8 +2042,9 @@ export function createPrettyView(options = {}) {
     const d3fc = st.frame(0, 0x3FC, t, 2.0), tripNow = trip.snapshot();
     const carInfo = M.vehicleInfo(t - st.rx.raw < 1.5 ? st.cs : null, d3fc ? d3fc[4] * 0.5 - 40 : null);
     const live = t - st.rx.model < 1.5, car = t - st.rx.raw < STALE_S, says = t - st.rx.selfdrive < STALE_S;
+    const late = live || t - st.rx.raw < CAR_ON_S;      // a short gap: it did not stop for that
     const data = {
-      speedKph: live ? input.speedKph : 0, gear: live ? st.cs.gear : '', limitKph: input.limitKph ?? null,
+      speedKph: late ? input.speedKph : 0, gear: late ? st.cs.gear : '', limitKph: input.limitKph ?? null,
       camLimitKph: input.camLimitKph ?? null,
       cruiseOn: live && ((car && !!st.cs.cen) || (says && !!st.sd.en)), cruiseKph: live && car && st.cs.cspdKph > 0 && st.cs.cspdKph < 250 ? st.cs.cspdKph : null,
       gap: (car && st.cs.gap) || (says && Number.isFinite(st.sd.personality) ? st.sd.personality + 1 : 0),

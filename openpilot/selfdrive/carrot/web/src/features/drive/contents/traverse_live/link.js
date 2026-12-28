@@ -113,7 +113,9 @@ export class TraverseLiveLink {
     return this.legacy ? (this.stat.raw === 'open' && this.stat.can === 'open') : this.stat.viz === 'open';
   }
   onRaw(u8, t) {
-    const n = u8[0]; const svc = td.decode(u8.subarray(1, 1 + n)); const payload = u8.subarray(1 + n);
+    const n = u8[0]; let svc = td.decode(u8.subarray(1, 1 + n)); const payload = u8.subarray(1 + n);
+    const same = svc === 'carrotNavi=';      // the comma left the points of the route away: they are those of the one before
+    if (same) svc = 'carrotNavi';
     if (svc === 'vizCan') { this.onCan(payload, t); return; }
     const C = this.decoder();
     if (!C) return;
@@ -124,6 +126,7 @@ export class TraverseLiveLink {
         if (!event) return;
         // An explicitly invalid instruction must clear the last maneuver immediately.
         d = event.valid === false ? null : event.decoded;
+        if (svc === 'carrotNavi' && d?.route) { if (!same) this.way = d.route.polyline; else if (this.way) d.route.polyline = this.way; }
       } else if (PRETTY_SERVICES.includes(svc)) {      // one the comma itself calls invalid says nothing (roadMarks has a valid of its own besides)
         const event = C.decodeReplayEvent?.(payload, svc);
         d = event?.decoded && event.valid !== false ? event.decoded : null;

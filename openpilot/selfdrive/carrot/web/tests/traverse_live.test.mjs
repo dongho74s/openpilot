@@ -263,3 +263,17 @@ test("the page says how much has come, at once or soon after, and only to a comm
     older.link.stop();
   }
 });
+
+test("a route whose points the comma left away has those of the one before", () => {
+  const got = [], points = [{ latitude: 37, longitude: 127 }, { latitude: 37.1, longitude: 127 }];
+  const said = { full: { valid: true, decoded: { route: { present: true, remainingDistanceM: 900, polyline: points } } },
+    lean: { valid: true, decoded: { route: { present: true, remainingDistanceM: 800, polyline: [] } } }, none: { valid: false, decoded: {} } };
+  const decoder = { decodeReplayEvent: (payload, svc) => (svc === "carrotNavi" ? structuredClone(said[new TextDecoder().decode(payload)]) : null) };
+  const link = new TraverseLiveLink({ raw: (svc, d) => got.push([svc, d?.route.remainingDistanceM, d?.route.polyline]) }, { decoder: () => decoder, navi: true });
+  const come = (name, what) => {
+    const a = new TextEncoder().encode(name), b = new TextEncoder().encode(what);
+    link.onRaw(new Uint8Array([a.length, ...a, ...b]), 1);
+  };
+  come("carrotNavi=", "lean"); come("carrotNavi", "full"); come("carrotNavi=", "lean"); come("carrotNavi", "none"); come("carrotNavi=", "lean");
+  assert.deepEqual(got, [["carrotNavi", 800, []], ["carrotNavi", 900, points], ["carrotNavi", 800, points], ["carrotNavi", undefined, undefined], ["carrotNavi", 800, points]]);
+});

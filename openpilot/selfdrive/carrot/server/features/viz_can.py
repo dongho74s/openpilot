@@ -35,6 +35,7 @@ Everything runs only while a client is connected. Read-only: never publishes cer
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import struct
 import time
@@ -73,9 +74,11 @@ MARKS_WANTED = Path('/dev/shm/road-marks-wanted')
 MARKS_WANTED_S = 1.0
 MAX_FRAMES = 4000
 # How much may be on its way to a page that says what it has got, in bytes: more while it gets there as fast as ever, less when it has to wait
-ROOM_LEAST, ROOM_FIRST, ROOM_MOST, ROOM_STEP = 6_000, 24_000, 200_000, 1_000
+ROOM_LEAST, ROOM_FIRST, ROOM_MOST, ROOM_STEP = 6_000, 24_000, 60_000, 1_000
 WAITS_S = 0.15                   # longer than the fastest way there and back: it waits somewhere
 SLOW_S, BIG = 30., 1000          # so long after that, messages of so many bytes are compressed
+SILENT_S = 15.                   # a page that says nothing for so long while something is on its way is let go of: it comes back if it can
+NAVI, SAME_WAY = 'carrotNavi', 'carrotNavi='     # the second: without the points of the route, which are those of the one before
 WANTED: dict[int, frozenset[int]] = {
   # bus 1 (object/camera): lane info 0x350-0x356, camera objects 0x420-0x42C / 0x440-0x44C, radar 0x460-0x47F, LHT 0x135
   1: frozenset(set(range(0x350, 0x357)) | set(range(0x420, 0x42D)) | set(range(0x440, 0x44D)) | set(range(0x460, 0x480)) | {0x135}),
@@ -269,10 +272,25 @@ def _older(data: bytes, ms: int) -> bytes:
   return bytes(out)
 
 
+@functools.lru_cache(maxsize=2)
+def _without_way(payload: bytes, log: Any) -> tuple[Any, bytes] | None:
+  """Of a carrotNavi event: which route it has, and the event without the points of it. None: there are none, or few"""
+  with log.Event.from_bytes(payload) as event:
+    route = event.carrotNavi.route
+    points, n = route.polyline, len(route.polyline)
+    if n < 64 or not event.valid:
+      return None
+    some = tuple((points[i].latitude, points[i].longitude) for i in (j * (n - 1) // 63 for j in range(64)))
+    lean = event.as_builder()
+    lean.carrotNavi.route.init('polyline', 0)
+    return (n, route.totalDistanceM, some), lean.as_reader().as_builder().to_bytes()      # copied once more: without the hole they leave
+
+
 class _Outbox:
   """What waits for one web client. Its connection may be slow: then it gets the newest of each service, and nobody else waits for it."""
 
-  def __init__(self, ws: Any, failed: Any, squeeze: int = 0) -> None:
+  def __init__(self, ws: Any, failed: Any, squeeze: int = 0, log: Any = None) -> None:
+    self.log, self.way = log, None                                # the route it has
     self.ws, self.failed, self.squeeze = ws, failed, squeeze      # squeeze: as deflate's window was agreed upon, 0: it cannot
     self.waiting: dict[str, tuple[bytes, float]] = {}      # and since when
     self.ready = asyncio.Event()
@@ -285,7 +303,7 @@ class _Outbox:
 
   def got(self, count: int) -> None:
     """The page has got so many of them."""
-    self.told, took, now = True, None, time.monotonic()
+    self.told, took, now, away = True, None, time.monotonic(), self.away
     while self.sent and self.sent[0][0] <= count:
       number, when, size = self.sent.popleft()
       self.away -= size
@@ -293,7 +311,8 @@ class _Outbox:
     if took is not None:
       self.fastest = min(took, self.fastest * 1.002)         # it may get slower for good
       if took < self.fastest + WAITS_S:
-        self.room = min(self.room + ROOM_STEP, ROOM_MOST)
+        if away > self.room * .5:                            # as much as that is of use
+          self.room = min(self.room + ROOM_STEP, ROOM_MOST)
       elif number > self.less:                               # once for all that is on its way now
         self.room, self.less, self.slow = max(self.room * .6, ROOM_LEAST), self.count, now
     self.free.set()
@@ -302,16 +321,31 @@ class _Outbox:
     self.waiting[name] = data, time.monotonic()      # one that still waits keeps its place in the queue
     self.ready.set()
 
+  def _lean(self, name: str, data: bytes) -> tuple[bytes, Any]:
+    """What is sent for it: of a route it has already not the points again. And which route it has then"""
+    if name != NAVI or not self.told or self.log is None:
+      return data, self.way
+    try:
+      found = _without_way(data[1 + len(name):], self.log)
+    except Exception:                                # one it cannot read goes as it is
+      return data, self.way
+    if found is None or found[0] != self.way:
+      return data, found and found[0]
+    return mux(SAME_WAY, found[1]), self.way
+
   async def _run(self) -> None:
     try:
       while True:
         await self.ready.wait()
         while self.waiting:
           name = next(iter(self.waiting))
-          while self.told and self.away and self.away + len(self.waiting[name][0]) > self.room:
+          while self.told and self.away and self.away + len(self._lean(name, self.waiting[name][0])[0]) > self.room:
             self.free.clear()
-            await self.free.wait()
+            await asyncio.wait_for(self.free.wait(), SILENT_S)
           data, since = self.waiting.pop(name)
+          if name == 'roadMarks' and not self.told:  # a page from before lanes began and ended would draw them all along: it has the model's
+            continue
+          data, self.way = self._lean(name, data)
           if name == CAN_NAME:                       # the other services carry the time they were made; here only the age tells it
             data = _older(data, int((time.monotonic() - since) * 1000))
           self.count += 1
@@ -324,8 +358,16 @@ class _Outbox:
           else:
             await self.ws.send_bytes(data)
         self.ready.clear()
+    except TimeoutError:
+      closing = asyncio.create_task(self.ws.close())
+      _closing.add(closing)
+      closing.add_done_callback(_closing.discard)
+      self.failed(self.ws)
     except Exception:
       self.failed(self.ws)
+
+
+_closing: set[asyncio.Task] = set()                  # held until they are done
 
 
 class VizHub:
@@ -338,11 +380,20 @@ class VizHub:
     self.task: asyncio.Task | None = None
     self._messaging, self._log = messaging, log_module
 
+  def _log_module(self) -> Any:
+    if self._log is None:
+      try:
+        from openpilot.cereal import log
+        self._log = log
+      except Exception:                              # the loop says so
+        return None
+    return self._log
+
   async def register(self, ws: Any, kind: str, squeeze: int = 0) -> None:
     self.unregister(ws)
     self.clients[ws] = kind
     if kind == 'viz+navi':
-      self.outboxes[ws] = _Outbox(ws, self.unregister, squeeze)
+      self.outboxes[ws] = _Outbox(ws, self.unregister, squeeze, self._log_module())
     if self.task is None or self.task.done():
       self.task = asyncio.create_task(self._loop())
 
