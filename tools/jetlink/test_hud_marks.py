@@ -254,7 +254,7 @@ def test_a_long_answer_is_taken_whole():
     link.send_frame(jetson(b'4' + link.SIZE.pack(50) + b'half'), b'x')
 
 
-@pytest.mark.parametrize('mode, roads', [(3, False), (4, True), (5, False)])
+@pytest.mark.parametrize('mode, roads', [(3, False), (4, True), (5, True)])
 def test_the_pictures_are_sent_and_what_comes_back_is_published(monkeypatch, mode, roads):
   said, on, published = [], iter([True] * 3 + [False] * 2), []
   answers = iter([b'2', b'4' + message(), b'5'])
@@ -267,7 +267,7 @@ def test_the_pictures_are_sent_and_what_comes_back_is_published(monkeypatch, mod
   monkeypatch.setattr(link, 'send_frame', lambda proc, data, limit=0: next(answers))
   monkeypatch.setattr(link, 'say_off', lambda proc, vehicle: None)
   monkeypatch.setattr(link, 'publish_marks', published.append)
-  monkeypatch.setattr(link, 'Road', lambda with_roads: said.append(with_roads) or SimpleNamespace(
+  monkeypatch.setattr(link, 'Road', lambda with_roads, pictures: said.append(with_roads) or pictures and SimpleNamespace(
     ready=lambda wait, way: [b'picture'], send=lambda pipe, ready: said.append(ready[0]), close=lambda: said.append('close')))
   answers = iter([b'2', b'2', b'4' + message(), b'5'])
   on = iter([True] * 3 + [False] * 2)

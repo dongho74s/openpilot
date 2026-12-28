@@ -56,7 +56,7 @@ CLOSE_ON_S, CLOSE_OFF_S = 0.15, 0.6
 FOCAL = {(1344, 760): 1141.5, (1928, 1208): 2648.0}
 
 # The Jetson's display program puts its receiver of the camera's recording here (tools/jetlink/hud_road.py). A comma has
-# none: drawing over the camera takes more than it can spare beside the driving model.
+# none: drawing over the camera takes more than it can spare beside the driving model. Called with False it reads only the map.
 open_video = None
 
 

@@ -72,7 +72,7 @@ def until(condition, seconds=3.):
 @pytest.fixture(params=['RoadReader'])
 def road(tmp_path, request):
   address = f'/tmp/hud-road-{time.monotonic_ns()}'   # a Mac has no nameless ones, and tmp_path is too long for it
-  video = getattr(hud_road, request.param)(tmp_path / 'road', address)
+  video = getattr(hud_road, request.param.split()[0])(tmp_path / 'road', address, pictures='map' not in request.param)
   assert until((tmp_path / 'road').exists, 15.)       # the comma sends none before
   hud_protocol.clock.__init__()
   hud_protocol.clock.heard(time.monotonic() - 100.)      # the comma's clock shows 100 now
@@ -339,6 +339,26 @@ def test_the_other_program_hands_on_the_pictures_and_the_map(road, recording):
   assert float(frames[9].planes[0][:320].mean()) > 90          # the panel may still draw the last one
 
 
+@pytest.mark.parametrize('road', ['RoadReader map', 'RoadVideo map'], indirect=True)
+def test_the_map_alone_leaves_the_pictures_to_others(road, recording, capfd):
+  place, video = hud_map.tile_place(*SEOUL), road.video
+  tile, latest = (int(place[0]), int(place[1])), getattr(video, 'latest', lambda: video.frame)
+  for n in range(12):
+    road.picture(recording, n)
+    if n == 5:
+      road.send(hud_map.TILE + b'no tile')
+  road.send(hud_map.HERE + hud_map.HERE_BODY.pack(100., *SEOUL, 90., 10.))
+  road.send(hud_map.WAY + np.array([[126.978, 37.566], [126.978, 37.567]]).tobytes())
+  road.send(hud_map.TILE + hud_map.TILE_HEAD.pack(*tile) + gzip.compress(road_tile()))
+  assert until(lambda: video.map.known(place) and latest() is None) and len(video.map.route) == 2 and video.map.at.bearing == 90.
+  time.sleep(.2)
+  assert latest() is None and not video.failed
+  if hasattr(video, 'latest'):
+    assert video.shift == pytest.approx(hud_protocol.clock.shift)
+  else:                                            # the other program had its output before capfd did
+    assert capfd.readouterr().out.count('Road map') == 1
+
+
 def test_a_tile_and_a_picture_at_once_do_not_mix():
   """They come from two threads, and what is longer than the pipe holds goes in parts."""
   ours, theirs = os.pipe()
@@ -462,7 +482,7 @@ def test_the_place_that_the_panel_draws_from_is_left_alone(tmp_path, monkeypatch
   class Reader:
     failed = True
 
-    def __init__(self, *_):
+    def __init__(self, *_, **__):
       given['reader'] = self
 
     def close(self):

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cluster_ar as AR
 import cluster_map as MAP
-from cluster_models import ClusterAlert, HudRouteGuidance
+from cluster_models import ClusterAlert, HudRouteGuidance, PhoneMediaInfo
 from test_cluster_layout3 import base_state, renderer_class  # noqa: F401  (the fixture)
 
 RENDER = pytest.mark.skipif(os.environ.get("CLUSTER_RENDER_TESTS") != "1", reason="needs a GL window; set CLUSTER_RENDER_TESTS=1")
@@ -321,7 +321,7 @@ def test_the_messages_are_read_only_in_that_mode(monkeypatch):
   assert live._with_ar(state).ar is None
   live.ar_mode = True
   assert live._with_ar(state).ar is None            # on the comma
-  monkeypatch.setattr(AR, "open_video", lambda: None)
+  monkeypatch.setattr(AR, "open_video", lambda pictures: None)
   assert live._with_ar(state).ar.frame_id == 7
   assert live._with_ar(state).ar is live._with_ar(state).ar   # read once per frame of the model
   alive["modelV2"] = False
@@ -376,7 +376,8 @@ def test_less_than_a_second_of_video_is_not_enough_because_its_last_one_was_held
 
 # --- drawn --------------------------------------------------------------------------------------------------------------------
 class Video:
-  def __init__(self, now=time.monotonic):
+  def __init__(self, now=time.monotonic, pictures=True):
+    self.pictures = pictures
     self.frame, self.closed, self.map, self.shift, self.now = None, False, MAP.RoadMap(), None, now
     self.flow = AR.Flow()
 
@@ -407,7 +408,7 @@ def screen(renderer_class, monkeypatch):  # noqa: F811
     if timed:
       import cluster_ar_draw as D
       monkeypatch.setattr(D, "time", SimpleNamespace(monotonic=now))
-    monkeypatch.setattr(AR, "open_video", (lambda: videos.append(Video(now)) or videos[-1]) if video else None)
+    monkeypatch.setattr(AR, "open_video", (lambda pictures: videos.append(Video(now, pictures)) or videos[-1]) if video else None)
     renderer = renderer_class(1920, 480)
     renderer.set_display_layout(3)
     renderer._l2_now, renderer._l3_epoch = lambda: clock[0], lambda: 1766685600.0
@@ -639,7 +640,7 @@ def test_after_a_gap_without_a_position_it_does_not_go_back_to_the_last():
 def test_a_reader_that_has_ended_is_made_anew(monkeypatch):
   import cluster_ar_draw as D
   made, now = [], [500.0]
-  monkeypatch.setattr(AR, "open_video", lambda: made.append(Video()) or made[-1])
+  monkeypatch.setattr(AR, "open_video", lambda pictures: made.append(Video(pictures=pictures)) or made[-1])
   monkeypatch.setattr(D.time, "monotonic", lambda: now[0])
   view, state = D.ArView(), base_state()
   view.update(state, 1.0, True)
@@ -1025,6 +1026,78 @@ def test_the_map_stays_without_pictures_and_without_a_position():
   view.last = 0.0
   view.update(driving(), 0.05, True)
   assert view.video is None and view.map_shown == 1.0 and view.ground is road
+
+
+def test_only_the_map_is_read_when_only_the_map_is_shown(monkeypatch):
+  import cluster_ar_draw as D
+  made, now = [], [500.0]
+  monkeypatch.setattr(AR, "open_video", lambda pictures: made.append(Video(lambda: now[0], pictures)) or made[-1])
+  monkeypatch.setattr(D.time, "monotonic", lambda: now[0])
+  view, state = D.ArView(), driving()
+
+  def draw(frames, *modes, show=False):
+    for _ in range(frames):
+      now[0] += 0.05
+      put_map(video := made[-1].map) if made else None
+      if made:
+        video.here(now[0], tuple(PLACE), LATITUDE, 0.0, 10.0, now[0])
+        video.way(video.route, now[0])
+        made[-1].shift = 0.0
+      view.update(state, now[0], *modes)
+  draw(20, False, False)
+  assert not made and view.map_shown == 0.0        # another mode
+  draw(20, False, True)
+  assert [video.pictures for video in made] == [False] and view.map_shown == 1.0 and view.dark == 0.0 and view.amount == 0.0
+  draw(20, True, False)                            # over to the mode with the pictures: the map stays
+  assert [video.pictures for video in made] == [False, True] and made[0].closed and view.map_shown == 1.0 and view.dark == 1.0
+  view.shown = 1.0
+  draw(1, False, True)                             # and back: the picture fades out first
+  assert len(made) == 2 and 0.0 < view.shown < 1.0
+  least = 1.0
+  for _ in range(30):
+    draw(1, False, True)
+    least = min(least, view.map_shown)
+  assert [video.pictures for video in made] == [False, True, False] and made[1].closed and least == 1.0
+  draw(30, False, False)
+  assert view.video is None and view.ground is None and all(video.closed for video in made)
+
+
+@pytest.mark.parametrize("car, turn, goes", [
+  ((99.9, 12.0, 0.0), (99.9, 0.2), (12.0, -0.2)),
+  ((99.9, -1.5, 0.0), (99.9, 0.2), (-1.5, -0.2)),            # back, by whatever says so
+  ((99.9, 12.0, 0.0), (98.0, 0.2), (12.0, None)),            # its turning is not told any more
+  ((99.9, 12.0, 0.0), None, (12.0, None)),
+  ((98.0, 12.0, 0.0), (99.9, 0.2), (10.0, None)),            # what the panel shows is all that is known
+  (None, None, (10.0, None))])
+def test_the_ffsd_cluster_tells_the_map_how_the_car_goes(car, turn, goes):
+  import cluster_ar_draw as D
+  from cluster_ffsd_world import Told
+  assert D.ArView._goes(base_state(speed_kph=36.0, ffsd=Told(car=car, turn=turn)), 100.0) == pytest.approx(goes)
+  assert D.ArView._goes(base_state(speed_kph=36.0), 100.0) == (10.0, None)
+
+
+@RENDER
+def test_the_ffsd_cluster_has_the_map_at_its_right_and_all_else_as_it_was(screen):
+  from cluster_ffsd_world import Told
+  state = base_state(speed_kph=0.0, route_guidance=GUIDING, ffsd=Told(car=(0.0, 0.0, 0.0), turn=(0.0, 0.0)),
+                     phone_media=PhoneMediaInfo(title="Song", artist="Singer", is_playing=True))
+  renderer, draw, videos = screen()
+  renderer.set_ffsd_mode(True)
+  alone = draw(state, 60)
+  assert [video.pictures for video in videos] == [False] and renderer._ar_map_amount() == 0.0
+  put_map(videos[0].map)
+  videos[0].shift = time.monotonic() - 100.0
+  withit = draw(state, 30)
+  assert renderer._ar_map_amount() == 1.0
+  change = np.abs(withit - alone).max(axis=2)
+  assert change[:, :1320].max() <= 2               # nothing darkens the road beside it
+  assert (withit[100:390, 1420:1880].max(axis=2) > 90).sum() > 1500
+  blue = withit[330, 1640:1660].astype(int)
+  assert blue.max() > 150
+  assert (change[:78] <= 2).all()                  # the row over it
+  renderer.set_ffsd_mode(False)
+  draw(state, 30)
+  assert videos[0].closed and renderer._ar_map_amount() == 0.0
 
 
 # --- the car on the map ----------------------------------------------------------------------------------------------------------

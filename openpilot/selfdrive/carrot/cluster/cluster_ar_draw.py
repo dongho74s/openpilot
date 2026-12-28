@@ -36,6 +36,7 @@ MAX_VERTICES = 30000
 FADE_S = 0.5             # the picture coming over the drawn scene, and going
 FADE_STALE_S = 0.2       # and going because it stands still
 ROUTE_STALE_S = 7.0      # the way on comes every 2 s (tools/jetlink/hud_map.py)
+TOLD_S = 1.0             # what the car does is taken from mode 5's words for no longer than this
 GUIDED_S, THERE_S = 3.0, 2.0       # the map does not go for less than this without guidance, or without a known place
 TURN_FROM_M = 120.0      # the arrows at a turn
 MAP_CX, MAP_CY = 1650.0, 340.0     # the car on the map
@@ -587,6 +588,8 @@ class ArView:
     self.car, self.near = MAP.CarOnMap(), MAP.Nearby()
     self.ground: MAP.RoadMap | None = None       # what is known of the roads: longer than a video, which may have to be opened anew
     self.shift: float | None = None              # of this computer's clock from the comma's
+    self.pictures = True                     # what the video was opened for: the map alone in mode 5
+    self.dark = 1.0                          # the dark ground under the map, which mode 5's screen is by itself
     self.map_shown = 0.0
     self.guided = self.there = -math.inf         # when it last was so
     self.route = NO_ROUTE
@@ -600,16 +603,22 @@ class ArView:
     """How much of what is drawn on the road is there."""
     return self.ease["road"] if self.road is not None else 0.0
 
-  def update(self, state, now: float, wanted: bool) -> None:
+  def update(self, state, now: float, wanted: bool, around: bool = False) -> None:
+    """wanted: the camera's picture and the map; around: the map alone."""
     dt = 0.0 if self.last is None else max(0.0, min(0.2, now - self.last))
     self.last, self.over = now, 1.0
     clock = time.monotonic()
     if self.video is not None and getattr(self.video, "failed", False):
       self.video.close()
       self.video, self.retry = None, clock + 10.0
-    if wanted and self.video is None and AR.open_video is not None and clock >= self.retry:
+    alone = around and not wanted and self.shown < 1e-6        # the last picture goes first
+    if self.video is not None and self.pictures != wanted and (wanted or alone):
+      self.video.close()
+      self.video = None
+    if (wanted or alone) and self.video is None and AR.open_video is not None and clock >= self.retry:
       try:
-        self.video = AR.open_video()
+        self.pictures = wanted
+        self.video = AR.open_video(wanted)
         if self.ground is not None:
           self.video.map = self.ground
       except OSError as exc:
@@ -635,10 +644,11 @@ class ArView:
     if road is not None:
       self.rpy = road.rpy
     self._turn(state, dt)
-    self._map(state, wanted, clock, dt)
+    self._map(state, wanted or around, clock, dt)
+    self.dark = float(self.pictures) if self.map_shown <= 0.0 else max(0.0, min(1.0, self.dark + (dt if self.pictures else -dt) / FADE_S))
     if not wanted and self.shown < 1e-6:               # the mode begins anew with new pictures
       self.frame, self.road, self.until, self.shown = None, None, 0.0, 0.0
-      if self.map_shown <= 0.0:
+      if self.map_shown <= 0.0 and not around:
         if self.video is not None:
           self.video.close()
         self.video = self.ground = None
@@ -680,13 +690,22 @@ class ArView:
       shift = self.frame.taken - self.frame.t
     self.shift = self.shift if shift is None else shift
     if roads is not None and self.shift is not None:
-      speed, yaw = (state.ar.speed, state.ar.yaw_rate if state.ar.yaw_known else None) if state.ar is not None else (state.speed_kph / 3.6, None)
+      speed, yaw = self._goes(state, clock - self.shift)
       self.route = roads.route if clock - roads.route_at < ROUTE_STALE_S else NO_ROUTE
-      if (self.car.update(roads.at, clock - self.shift, clock, -speed if RV.reversing(state) else speed, yaw, self.route)
+      if (self.car.update(roads.at, clock - self.shift, clock, speed, yaw, self.route)
           and roads.known(self.car.place)):
         self.there = clock
     shown = wanted and clock - self.guided < GUIDED_S and clock - self.there < THERE_S
     self.map_shown = min(1.0, self.map_shown + dt / FADE_S) if shown else max(0.0, self.map_shown - dt / FADE_S)
+
+  @staticmethod
+  def _goes(state, t: float) -> tuple[float, float | None]:
+    """m/s, less than 0 in reverse, and rad/s to the right, None: nobody tells. t: now by the comma's clock."""
+    told = state.ffsd
+    if state.ar is None and told is not None and told.car is not None and t - told.car[0] < TOLD_S:
+      return told.car[1], -told.turn[1] if told.turn is not None and t - told.turn[0] < TOLD_S else None
+    speed, yaw = (state.ar.speed, state.ar.yaw_rate if state.ar.yaw_known else None) if state.ar is not None else (state.speed_kph / 3.6, None)
+    return -speed if RV.reversing(state) else speed, yaw
 
   def _turn(self, state, dt: float) -> None:
     """Navigation tells the distance in steps; the arrows stand still on the road in between."""
@@ -721,10 +740,10 @@ class ArDrawMixin:
   def _ar_begin(self, state) -> None:
     ar = self.__dict__.get("_ar")
     if ar is None:
-      if not self.ar_possible:
+      if AR.open_video is None or not (self.ar_mode or self.ffsd_mode):
         return
       ar = self.__dict__["_ar"] = ArView()
-    ar.update(state, self._l2_now(), self.ar_mode)
+    ar.update(state, self._l2_now(), self.ar_mode, self.ffsd_mode)
 
   def _ar_close(self) -> None:
     ar = self.__dict__.pop("_ar", None)
@@ -831,7 +850,10 @@ class ArDrawMixin:
     ar, dark = self.__dict__["_ar"], L3.BG[:3]
     canvas = ar.canvas
     canvas.at(alpha)
-    canvas.glow(MAP_CX, MAP_CY - 50.0, 430.0, 340.0, [(0.0, (*dark, 225)), (0.5, (*dark, 190)), (1.0, (*dark, 0))])
+    if ar.dark > 0.0:
+      canvas.at(alpha * float(smoothstep(ar.dark)))
+      canvas.glow(MAP_CX, MAP_CY - 50.0, 430.0, 340.0, [(0.0, (*dark, 225)), (0.5, (*dark, 190)), (1.0, (*dark, 0))])
+      canvas.at(alpha)
     if ar.ground is not None:
       map_roads(canvas, ar.car, ar.near.find(ar.car, ar.ground.roads))
     map_route(canvas, ar.car, ar.route)

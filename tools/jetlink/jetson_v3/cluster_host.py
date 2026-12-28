@@ -178,7 +178,7 @@ def configure():
   from openpilot.common import usbgpu_bus_lock as bus
   bus.USBGPU_BUS_LOCK_PATH = str(RUN / 'usb.lock')
   (RUN / 'road').unlink(missing_ok=True)
-  cluster_ar.open_video = lambda: hud_road.RoadVideo(RUN / 'road')
+  cluster_ar.open_video = lambda pictures=True: hud_road.RoadVideo(RUN / 'road', pictures=pictures)
   usb._usbgpu_reset_protected = lambda: True
   cluster.usbgpu_startup_expected = lambda: False
   cluster.read_door = lambda: current().get('door')

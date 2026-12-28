@@ -209,8 +209,8 @@ def take(pipe, size, end):
 
 
 def send_frame(proc, data, limit=1.5):
-  """b'0': no display wanted, b'1': not connected, b'2': connected, b'3': and it shows the road camera. b'4' and b'5' are b'2' and b'1' with
-  what is on the road, if there is something new: the road camera's pictures are looked at."""
+  """b'0': no display wanted, b'1': not connected, b'2': connected, b'3': and it shows the road camera, or in mode 5 the roads
+  around. b'4' and b'5' are b'2' and b'1' with what is on the road, if there is something new: the road camera's pictures are looked at."""
   end = time.monotonic() + limit
   put(proc.stdin, SIZE.pack(len(data)) + data, limit)
   response = take(proc.stdout, 1, end)
@@ -226,17 +226,19 @@ def send_frame(proc, data, limit=1.5):
 
 class Road:
   """The road camera's recording, sent on as encoderd makes it for the drive: no more work here than to pass it on. And the
-  roads around the car (hud_map.py), which only the AR view shows."""
-  def __init__(self, roads=True):
-    from openpilot.cereal import messaging
-    self.poller = messaging.Poller()
-    self.sock = messaging.sub_sock('roadEncodeData', self.poller, conflate=False)
+  roads around the car (hud_map.py), which only the AR view and the FFSD cluster show."""
+  def __init__(self, roads=True, pictures=True):
+    self.poller = self.sock = None
+    if pictures:
+      from openpilot.cereal import messaging
+      self.poller = messaging.Poller()
+      self.sock = messaging.sub_sock('roadEncodeData', self.poller, conflate=False)
     self.epoch, self.seq = time.monotonic_ns(), 0
     self.map = hud_map.MapSource() if roads else None
 
   def ready(self, wait=0., way=0.):
     """What is there, or the first that comes within wait s. way: s that it takes to the panel at present."""
-    seen = self.poller.poll(int(wait * 1000))
+    seen = self.poller.poll(int(wait * 1000)) if self.poller is not None else ()
     ready = [raw for _ in range(8 if seen else 0) if (raw := self.sock.receive(non_blocking=True)) is not None and not self.old(raw, way)]
     if self.map is not None and (raw := self.map.take()) is not None:
       ready.append(raw)
@@ -261,24 +263,26 @@ class Road:
 class RoadLink:
   """Road while the Jetson shows it or looks at it. It is an extra: when it fails, the rest of the cluster goes on without it."""
   def __init__(self):
-    self.road, self.retry, self.roads = None, 0., True
+    self.road, self.retry = None, 0.
+    self.pictures = self.roads = True
     self.way = 0.  # s that the last snapshot and its answer took
 
-  def want(self, wanted, roads=True):
-    if not wanted or roads != self.roads:
+  def want(self, pictures, roads=True):
+    if (pictures, roads) != (self.pictures, self.roads):
       self.close()
-      self.roads = roads
-    if wanted and self.road is None and time.monotonic() >= self.retry:
+      self.pictures, self.roads = pictures, roads
+    if (pictures or roads) and self.road is None and time.monotonic() >= self.retry:
       self._try(self._open)
 
   def pump(self, proc, wait=0.):
+    """Whether it has waited for wait s, or until a picture came."""
     ready = self._try(lambda: self.road.ready(wait, self.way)) if self.road is not None else None
     if ready:
       self.road.send(proc.stdin, ready)  # An error here is one of the link itself.
-    return ready is not None
+    return ready is not None and self.pictures
 
   def _open(self):
-    self.road = Road(self.roads)
+    self.road = Road(self.roads, self.pictures)
 
   def _try(self, action):
     try:
@@ -377,8 +381,9 @@ def session(command, params):
       if stop.asked:
         continue
       publish_marks(answer[1:])
-      camera = (looks or state == b'3') and params.get_int('ClusterHudDisplayMode') == 4
-      road.want(looks or camera, camera)
+      shown = looks or state == b'3'
+      mode = params.get_int('ClusterHudDisplayMode') if shown else 0
+      road.want(looks or shown and mode == 4, shown and mode in (4, 5))
       road.pump(proc)
       need_media = connected and (params.get_bool('IsOnroad') or params.get_int('ClusterHudDebug') > 0)
       if need_media and media is None:

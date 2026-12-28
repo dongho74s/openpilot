@@ -42,8 +42,10 @@ class RoadVideo:
   by it. Starting and ending the program is the thread's work, as the drawing must not wait for it."""
   newest = None  # its thread: a new one begins when the one before has ended
 
-  def __init__(self, wanted, address=ADDRESS):
+  def __init__(self, wanted, address=ADDRESS, pictures=True):
+    """pictures: not only the roads around"""
     from cluster_map import RoadMap
+    self.pictures = pictures
     self.wanted = Path(wanted)
     self.held = self.given = None, -1, 0  # the newest picture, its place and its number; and the one that latest() gave
     self.failed = False   # it has ended by itself and has to be made anew
@@ -92,7 +94,7 @@ class RoadVideo:
             if self.closing:
               return
             self.process = subprocess.Popen(
-              [sys.executable, '-Bsuc', START, json.dumps([str(self.wanted), address, file.fileno(), theirs, sys.path])],
+              [sys.executable, '-Bsuc', START, json.dumps([str(self.wanted), address, file.fileno(), theirs, self.pictures, sys.path])],
               stdin=subprocess.PIPE, pass_fds=(file.fileno(), theirs))
             if self.closing:  # and close() has not seen it yet
               return
@@ -134,8 +136,8 @@ class RoadVideo:
 
 class RoadReader:
   """Reads them, in the program of its own."""
-  def __init__(self, wanted, address=ADDRESS, road_map=None, shift=lambda: clock.shift, plain=False):
-    """plain: only the pictures (hud_marks.py), not what it takes to show them, nor the map"""
+  def __init__(self, wanted, address=ADDRESS, road_map=None, shift=lambda: clock.shift, plain=False, pictures=True):
+    """plain: only the pictures (hud_marks.py), not what it takes to show them, nor the map. pictures: or only the map"""
     self.wanted = wanted
     self.frame = None
     self.failed = False  # it has ended by itself
@@ -156,7 +158,7 @@ class RoadReader:
       raise
     # The socket holds only a few packets, fewer than a whole picture takes, so nothing else may keep its reader.
     self.threads = [threading.Thread(target=self._run, args=(run,), name=name, daemon=True)
-                    for run, name in ((self._receive, 'road-receive'), (self._decode, 'road-decode'))]
+                    for run, name in ((self._receive, 'road-receive'), (self._decode if pictures else self._read, 'road-decode'))]
     for thread in self.threads:
       thread.start()
 
@@ -191,16 +193,39 @@ class RoadReader:
       except queue.Full:
         pass  # The gap makes the decoder wait for the next whole picture.
 
+  def _ready(self):
+    """From now on the comma may send. False: it is over already."""
+    with self.lock:
+      if self.stopped.is_set() or self.failed:
+        return False
+      self.wanted.touch()
+    return True
+
+  def _read(self):
+    """The map alone. The pictures are there for somebody else (hud_marks.py)."""
+    said = None
+    if not self._ready():
+      return
+    while not self.stopped.is_set():
+      try:
+        _, _, raw, arrived = self.pending.get(timeout=.2)
+        if hud_map.is_map(raw):
+          hud_map.read(raw, self.map, arrived)
+      except queue.Empty:
+        continue
+      except Exception as exc:
+        if str(exc) != said:
+          said = str(exc)
+          print(f'Road map: {exc!r}', flush=True)
+
   def _decode(self):
     import av
     import numpy as np
     from cluster_ar import Flow, Picture, Steady
     from openpilot.cereal import log
     av.CodecContext.create('hevc', 'r')  # an error if this computer cannot read them
-    with self.lock:
-      if self.stopped.is_set() or self.failed:
-        return
-      self.wanted.touch()
+    if not self._ready():
+      return
     codec = last = said = None
     steady, last_t, flow = Steady(), 0., Flow()
     while not self.stopped.is_set():
@@ -305,7 +330,7 @@ class Teller:
     self.tell(('put', place, packed, tile_roads(place, roads)))
 
 
-def serve(wanted, address, memory, pipe):
+def serve(wanted, address, memory, pipe, pictures=True):
   """The reader's program: ends with the one that has started it."""
   shared = mmap.mmap(memory, SHARED)
   told, out, place, number = memoryview(shared)[TOLD:TOLD + 8 * (2 + SLOTS)].cast('d'), Sender(pipe), 0, 0
@@ -328,7 +353,7 @@ def serve(wanted, address, memory, pipe):
       at += stride * high
     told[2 + place] = number
     out.send(('picture', replace(picture, planes=()), place, number))
-  reader = RoadReader(Path(wanted), address, Teller(out.send), lambda: None if math.isnan(told[0]) else told[0])
+  reader = RoadReader(Path(wanted), address, Teller(out.send), lambda: None if math.isnan(told[0]) else told[0], pictures=pictures)
   reader.show = show
   while not reader.failed and not select.select([sys.stdin], [], [], .2)[0]:
     pass
