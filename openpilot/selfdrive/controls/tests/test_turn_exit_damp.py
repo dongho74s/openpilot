@@ -236,7 +236,9 @@ def test_the_same_on_every_gm_car(name):
   """Since 2026-12-21 (user request) every GM car: the same term off the command, off still the current computation."""
   have(name)
   path = unwind(fade=15)
-  on, off = series(20, path, on=True, name=name), series(20, path, on=False, name=name)
+  lc, CP = build(True, name)
+  lc.turn_exit_ease_car = False   # the Bolt EUV's own part on top: test_bolt_turn_exit.py
+  on, off = run(lc, CP, 20, path), series(20, path, on=False, name=name)
   assert same(off, series(20, path, on=KeyError("TurnExitDamp"), name=name))
   v = float(np.float32(20 / 3.6))
   pushed = 0

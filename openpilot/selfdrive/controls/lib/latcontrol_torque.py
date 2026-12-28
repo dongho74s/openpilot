@@ -151,6 +151,42 @@ TURN_EXIT_DAMP_TURN_IN = 2.0   # deg: none toward centre once the wheel is this 
 TURN_EXIT_DAMP_HANDS_FRAMES = 30  # updates (0.3 s) back after the driver lets go of the wheel (gone at once on a grab)
 # m/s: all of it below, none from 40 km/h (as CarState's float32 vEgo holds it), linear in between
 TURN_EXIT_DAMP_BP = [30. / 3.6, float(np.float32(40. / 3.6))]
+# Bolt EUV, out of a slow turn (2026-12-28, user request; log 2efbab7820da0faf 00000190--28736ab633--22, 17-19 km/h, hands
+# off, 10/15 torque rate limits): the wheel stuck for ~0.5 s while the request fell, then P put nearly the full torque toward
+# centre, it spun back at 316-334 deg/s and the opposite torque came 0.3-0.5 s late: 111 deg right -> 57 left -> 38 right,
+# and 117 -> 66 -> 63 -> 35. The damping above was on and is not enough on this wheel. So with TurnExitDamp on the finished
+# command is eased there as well, only ever toward nothing (turn_exit_left; the controller itself does not know of it):
+#  - the command holding the wheel in the turn, when the target angle has come down from its latest top (by 10 to 25 %) and is
+#    still falling, goes down to TURN_EXIT_EASE_HOLD_MIN as far as the wheel is past where the target will be in
+#    TURN_EXIT_EASE_LEAD, so that the wheel is let go earlier. Not while the wheel still turns in, nor for a small dip mid-turn
+#    or while the model's path goes on turning;
+#  - the command on a wheel already returning goes to nothing with the time left to the target at the speed the wheel closes in
+#    on it: the torque takes that long to come off. Not into a next turn, asked for or in the model's path: with 20/25 the
+#    command could not catch up in time, and S-turns with a short straight in between came out up to 8 cm wider.
+# The easing comes over TURN_EXIT_EASE_MOVE and goes over TURN_EXIT_EASE_FREE, so the command does not jump when the target
+# rises again, the model's path changes or the driver takes the wheel. Replay on two wheel models fitted to that log (gain,
+# friction and delay varied, the request answering to where the car points): first swing past centre 45 -> 36 deg on average
+# (worst 59 -> 54), the swing back 40 -> 33. Not checked on the road.
+# These codes also cover the Bolt EV, which nothing in CarParams tells apart from the EUV.
+TURN_EXIT_EASE_CARS = ("CHEVROLET_BOLT_ACC_PEDAL", "CHEVROLET_BOLT_EUV", "CHEVROLET_BOLT_CC")
+TURN_EXIT_EASE_LEAD = 0.4          # s
+TURN_EXIT_EASE_LEAD_CAP = 0.3      # of the target angle: not on a wheel still further short of it than that
+TURN_EXIT_EASE_DES_RATE = 10.0     # deg/s: a target angle falling slower than this counts as steady
+TURN_EXIT_EASE_DES_TAU = 0.1       # s: low-pass on that rate
+TURN_EXIT_EASE_FALL_BP = [0.1, 0.25]   # share the target has fallen by from its latest top: none of the easing, all of it
+TURN_EXIT_EASE_IN_BP = [10., 40.]  # deg/s further into the turn: all of the holding command's easing, none
+TURN_EXIT_EASE_HOLD_MIN = 0.3      # of the holding command always stays
+TURN_EXIT_EASE_EDGE = 10.0         # deg over which the holding command goes, past the target ahead and from centre
+TURN_EXIT_EASE_LEFT_BP = [0.1, 0.4]    # s left to the target angle: nothing of the returning command there, all of it here
+TURN_EXIT_EASE_RATE_BP = [60., 120.]   # deg/s back toward centre: from easing the holding command to easing the returning one
+TURN_EXIT_EASE_TOP_TAU = 0.2       # s: the top comes down to a target that no longer falls: that turn's fall is over
+TURN_EXIT_EASE_PLAN = 1.2          # s of the model's path looked at: from TURN_EXIT_EASE_LEAD on for whether the turn goes on
+TURN_EXIT_EASE_STAY_BP = [0.8, 1.2]    # (its largest angle there as a share of the target now: no, yes), and for a next turn
+TURN_EXIT_EASE_PLAN_BP = [20., 40.]    # deg of wheel it takes: none, one (its command must not start from an eased one)
+TURN_EXIT_EASE_PLAN_TAU = 0.3      # s: a next turn seen (up to twice that angle) wears off, the model's path may lose it for a moment
+TURN_EXIT_EASE_BP = [22. / 3.6, float(np.float32(30. / 3.6))]   # m/s: all of it below, none from 30 km/h
+TURN_EXIT_EASE_MOVE = 0.2          # s from the whole command to nothing at the fastest
+TURN_EXIT_EASE_FREE = 0.1          # s and back
 
 
 # Traverse slow turns (2026-12-27, user request after the wheel stood at ~120 deg for 2 s with 177 deg asked, 15 km/h, at
@@ -239,6 +275,28 @@ def turn_exit_damp(v_ego: float, angle: float, rate: float, angle_des: float, an
   past_target = float(np.clip(-ahead / TURN_EXIT_DAMP_EDGE, 0.0, 1.0))
   share = min(1.0, toward_centre + past_target)
   return fade * share * TURN_EXIT_DAMP_K * s * (abs(rate) - TURN_EXIT_DAMP_RATE)
+
+
+def turn_exit_hold(s: float, angle: float, rate: float, angle_des: float, des_rate: float, fallen: float) -> float:
+  """How far (0 to 1) to ease a command that holds the wheel in the turn on the side s (1 left, -1 right), see
+  TURN_EXIT_EASE_CARS. Angles in deg from the angle offset, rates in deg/s, fallen the share the target is down by."""
+  lead = TURN_EXIT_EASE_LEAD * max(0.0, -s * des_rate - TURN_EXIT_EASE_DES_RATE)
+  past = s * (angle - angle_des) + min(lead, TURN_EXIT_EASE_LEAD_CAP * abs(angle_des))
+  return min(1.0, float(np.clip(past, 0.0, lead)) / TURN_EXIT_EASE_EDGE) * \
+         float(np.clip(s * angle / TURN_EXIT_EASE_EDGE, 0.0, 1.0)) * float(np.interp(fallen, TURN_EXIT_EASE_FALL_BP, [0.0, 1.0])) * \
+         float(np.interp(s * rate, TURN_EXIT_EASE_IN_BP, [1.0, 0.0])) * float(np.interp(-s * rate, TURN_EXIT_EASE_RATE_BP, [1.0, 0.0]))
+
+
+def turn_exit_return(s: float, angle: float, rate: float, angle_des: float, ahead: float) -> float:
+  """How far (0 to 1) to ease a command that turns the wheel on the way s it already turns, coming up to its target out of a
+  turn or past it; ahead (deg/s, 0 or more) is how fast the target moves on the same way."""
+  if s * rate <= TURN_EXIT_EASE_RATE_BP[0]:
+    return 0.0
+  left = s * (angle_des - angle) / max(s * rate - ahead, 1.0)   # a target moving on takes longer to reach
+  turning_in = float(np.clip(s * angle / TURN_EXIT_DAMP_TURN_IN, 0.0, 1.0)) * \
+               float(np.clip(s * (angle_des - angle) / TURN_EXIT_DAMP_TURN_IN, 0.0, 1.0))
+  return float(np.interp(left, TURN_EXIT_EASE_LEFT_BP, [1.0, 0.0])) * \
+         float(np.interp(s * rate, TURN_EXIT_EASE_RATE_BP, [0.0, 1.0])) * (1.0 - turning_in)
 
 
 def read_switch(params, key: str, last: bool, car: bool) -> bool:
@@ -402,6 +460,8 @@ class LatControlTorque(LatControl):
     self.turn_exit_frames = CURVE_SMOOTH_FADE_FRAMES if self.turn_exit_on else 0
     self.turn_exit_share = self.turn_exit_frames / CURVE_SMOOTH_FADE_FRAMES
     self.turn_exit_hands = 1.0   # 0 while the driver steers, back to 1 over TURN_EXIT_DAMP_HANDS_FRAMES after
+    self.turn_exit_ease_car = self.turn_exit_car and CP.carFingerprint in TURN_EXIT_EASE_CARS
+    self.reset_turn_exit_ease()
     pid_class = FrogPilotWindupPID if self.nnff_frogpilot_parity else PIDController
     self.pid = pid_class(self.torque_params.kp, self.torque_params.ki,
                          k_f=self.torque_params.kf, pos_limit=self.steer_max, neg_limit=-self.steer_max)
@@ -525,6 +585,66 @@ class LatControlTorque(LatControl):
       value = 0.0
     self.pid.p_filter_tau = float(np.clip(value, 0, P_FILTER_MAX_CS)) * 0.01
 
+  def reset_turn_exit_ease(self):
+    self.exit_des = None        # deg from the angle offset: the target last update,
+    self.exit_des_rate = 0.0    # its filtered rate (deg/s),
+    self.exit_des_top = 0.0     # the size of its latest top
+    self.exit_steer = 0.0       # the command last update
+    self.exit_off = (0.0, 0.0)  # how far it was eased, holding and returning
+    self.exit_next = {1.0: 0.0, -1.0: 0.0}   # deg: the next turn to the left and to the right the model's path had, wearing off
+
+  def planned_angles(self, CS, VM, roll: float, model_data) -> dict:
+    """The largest wheel angles on the model's path to each side (1 left, -1 right), deg from the angle offset: within
+    TURN_EXIT_EASE_PLAN, and of that from TURN_EXIT_EASE_LEAD on. Without a whole path: inf, as if a turn that way came."""
+    y = list(model_data.acceleration.y) if model_data is not None else []
+    if len(y) < len(ModelConstants.T_IDXS) or not all(math.isfinite(a) for a in y):
+      return {1.0: (math.inf, math.inf), -1.0: (math.inf, math.inf)}
+    y = [(t, a) for t, a in zip(ModelConstants.T_IDXS, y, strict=False) if t <= TURN_EXIT_EASE_PLAN]
+    parts = [a for _, a in y], [a for t, a in y if t >= TURN_EXIT_EASE_LEAD]
+    def angle(a):   # y is right positive
+      return math.degrees(VM.get_steer_from_curvature(-a / max(CS.vEgo, 1.0) ** 2, CS.vEgo, roll))
+    return {1.0: tuple(angle(min(p)) for p in parts), -1.0: tuple(-angle(max(p)) for p in parts)}
+
+  def turn_exit_left(self, CS, steer: float, angle_des: float, angle_offset: float, share: float, planned) -> float:
+    """The share (0 to 1) of the finished command to send, see TURN_EXIT_EASE_CARS; planned: planned_angles. The easing comes over
+    TURN_EXIT_EASE_MOVE and goes over FREE, also when the driver takes the wheel; a command to the other side starts from its own."""
+    des, angle, rate = angle_des - angle_offset, CS.steeringAngleDeg - angle_offset, CS.steeringRateDeg
+    if not all(math.isfinite(x) for x in (CS.vEgo, steer, des, angle, rate)) or CS.vEgo >= TURN_EXIT_DAMP_BP[1]:
+      self.reset_turn_exit_ease()   # the plain command at once
+      return 1.0
+    share *= float(np.interp(CS.vEgo, TURN_EXIT_EASE_BP, [1.0, 0.0]))
+    last = des if self.exit_des is None else self.exit_des
+    des_rate = (des - last) / DT_CTRL
+    self.exit_des_rate += (des_rate - self.exit_des_rate) * DT_CTRL / (TURN_EXIT_EASE_DES_TAU + DT_CTRL)
+    # the latest top is that of this fall: from here again on the other side of centre or while there is no easing, down to the
+    # target soon once that no longer falls
+    if des * last <= 0.0 or share <= 0.0:
+      self.exit_des_top = abs(des)
+    if self.exit_des_rate * math.copysign(1.0, des) > -TURN_EXIT_EASE_DES_RATE:
+      self.exit_des_top += (abs(des) - self.exit_des_top) * DT_CTRL / (TURN_EXIT_EASE_TOP_TAU + DT_CTRL)
+    self.exit_des_top = max(abs(des), self.exit_des_top)
+    self.exit_des = des
+    for side, (angles, _) in planned.items():
+      seen = self.exit_next[side] * (1.0 - DT_CTRL / TURN_EXIT_EASE_PLAN_TAU)
+      self.exit_next[side] = max(seen, min(angles, 2.0 * TURN_EXIT_EASE_PLAN_BP[1]))
+    s = 1.0 if steer > 0.0 else -1.0
+    # the smaller of the two while it moves the command's way: no longer ahead of the wheel once it has stopped
+    ahead = max(0.0, min(s * des_rate, s * self.exit_des_rate))
+    fallen = 1.0 - abs(des) / self.exit_des_top if s * des > 0.0 else 1.0
+    hold = share * turn_exit_hold(s, angle, rate, des, self.exit_des_rate, fallen)
+    if math.isinf(planned[s][1]):   # no whole path to tell by
+      hold = 0.0
+    elif s * des > 0.0:   # a dip, not the end of the turn, when the model's path goes on turning
+      hold *= float(np.interp(planned[s][1] / abs(des), TURN_EXIT_EASE_STAY_BP, [1.0, 0.0]))
+    # a next turn on the side the command turns to, asked for or in the model's path: that command is the one that turns into it
+    onward = float(np.clip(1.0 - s * des / TURN_EXIT_DAMP_NEXT_TURN, 0.0, 1.0))
+    back = share * turn_exit_return(s, angle, rate, des, ahead) * onward * float(np.interp(self.exit_next[s], TURN_EXIT_EASE_PLAN_BP, [1.0, 0.0]))
+    off = (hold, back)
+    if steer * self.exit_steer > 0.0:
+      off = tuple(min(max(o, was - DT_CTRL / TURN_EXIT_EASE_FREE), was + DT_CTRL / TURN_EXIT_EASE_MOVE) for o, was in zip(off, self.exit_off, strict=True))
+    self.exit_steer, self.exit_off = steer, off
+    return 1.0 - max((1.0 - TURN_EXIT_EASE_HOLD_MIN) * off[0], onward * off[1])   # asked for: at once, whatever went before
+
   def update(self, active, CS, VM, params, steer_limited_by_controls, desired_curvature, CC, curvature_limited, model_data=None):
     self.frame += 1
     if self.frame % 100 == 0:
@@ -578,6 +698,7 @@ class LatControlTorque(LatControl):
       self.low_speed_push = 0.0
       self.desired_curvature_prev = None
       self.desired_curvature_rate = 0.0
+      self.reset_turn_exit_ease()
     else:
       push_error, push_fade, easing = 0.0, 1.0, False
       angle_steers_des = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll))
@@ -794,11 +915,15 @@ class LatControlTorque(LatControl):
         steer += self.low_speed_push
       if share > 0.0:
         steer = float(np.clip(steer - damp, -self.steer_max, self.steer_max))
-      pid_log.output = float(steer)   # output + (p + i + d + f): the damping and low_speed_push (when not clipped)
+      full = steer
+      if self.turn_exit_ease_car:   # last, on the finished command: nothing before it knows of it
+        planned = self.planned_angles(CS, VM, params.roll, model_data)
+        steer *= self.turn_exit_left(CS, steer, angle_steers_des, params.angleOffsetDeg, share, planned)
+      pid_log.output = float(steer)   # output + (p + i + d + f): the damping, low_speed_push (when not clipped) and turn_exit_left
       pid_log.actualLateralAccel = float(actual_lateral_accel)
       pid_log.desiredLateralAccel = float(desired_lateral_accel)
-      # the command sent (with the damping): the same value as before whenever the damping is off
-      pid_log.saturated = bool(self._check_saturation(self.steer_max - abs(steer) < 1e-3, CS, steer_limited_by_controls, curvature_limited))
+      # the command with the damping (the same value as before whenever that is off), before turn_exit_left
+      pid_log.saturated = bool(self._check_saturation(self.steer_max - abs(full) < 1e-3, CS, steer_limited_by_controls, curvature_limited))
       #if nn_log is not None:
       #  pid_log.nnLog = nn_log
 
