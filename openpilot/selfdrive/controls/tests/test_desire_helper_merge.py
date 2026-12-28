@@ -77,6 +77,76 @@ class TestAtcRequestKept(Base):
     assert self.seconds_to_start(car=make_car()) is None
 
 
+class TestSecondChange(Base):
+  """The fork right after a toll gate two lanes over, 2026-12-27 19:36."""
+  def first_change(self, tollgate=True):
+    if tollgate:
+      self.man.xTurnInfo, self.man.xDistToTurn = 6, 5
+      self.step()
+    self.man.atcType, self.man.xTurnInfo, self.man.xDistToTurn = "fork left", 3, 300
+    assert self.seconds_to_start() is not None
+    prob = 0.0
+    for _ in range(100):
+      self.helper.update(make_car(), self.model, True, prob, self.man, SimpleNamespace(), road_category=None)
+      if self.helper.lane_change_state == log.LaneChangeState.preLaneChange:
+        break
+    assert self.helper.lane_change_state == log.LaneChangeState.preLaneChange
+
+  def test_after_a_toll_gate_it_needs_no_push(self):
+    self.first_change()
+    assert self.seconds_to_start() == pytest.approx(1.0, abs=0.15)
+
+  def test_elsewhere_it_waits_for_the_push(self):
+    self.first_change(tollgate=False)
+    assert self.seconds_to_start() is None
+    assert self.seconds_to_start(car=make_car(steeringPressed=True, steeringTorque=100.0)) is not None
+
+  @pytest.mark.parametrize("block", [
+    lambda h: setattr(h.left.lane_exist_count, "counter", -20),
+    lambda h: setattr(h.left, "lane_available", False),
+    lambda h: (setattr(h.left, "side_object_detected", True), setattr(h.left, "lane_change_available", False)),
+  ])
+  def test_only_into_a_lane_that_is_seen_and_clear(self, block):
+    self.first_change()
+    block(self.helper)
+    assert self.seconds_to_start() is None
+
+  def test_the_stretch_ends(self):
+    self.first_change()
+    self.helper.atc_tollgate_left_m = 0.0
+    assert self.seconds_to_start() is None
+
+  def gap(self, seconds, after_m):
+    self.man.atcType, self.man.xTurnInfo, self.man.xDistToTurn = "none", -1, 0
+    for _ in range(round(seconds / DT_MDL)):
+      self.step()
+    self.man.atcType, self.man.xTurnInfo, self.man.xDistToTurn = "fork left", 3, after_m
+
+  def test_guidance_that_blinks_does_not_skip_the_push(self):
+    self.first_change(tollgate=False)
+    self.gap(0.4, 330)
+    assert self.seconds_to_start() is None
+
+  @pytest.mark.parametrize("gap", [(5.0, 290), (0.4, 900)])
+  def test_a_new_guidance_starts_afresh(self, gap):
+    self.first_change(tollgate=False)
+    self.gap(*gap)
+    assert self.seconds_to_start() is not None
+
+
+class TestTooLate(Base):
+  @pytest.mark.parametrize("dist", [43, 5, 0, -6])
+  def test_no_change_starts_at_the_split(self, dist):
+    self.man.atcType, self.man.xTurnInfo, self.man.xDistToTurn = "fork left", 3, dist
+    assert self.seconds_to_start(car=make_car(54.3)) is None
+    assert self.seconds_to_start(car=make_car(54.3, steeringPressed=True, steeringTorque=100.0)) is not None
+
+  def test_toll_gate_distance_does_not_count(self):
+    # just past the gate: ATC steers for the next maneuver while xDistToTurn is still the gate's
+    self.man.atcType, self.man.xTurnInfo, self.man.xDistToTurn = "fork left", 6, -2
+    assert self.seconds_to_start() is not None
+
+
 class TestMerge(Base):
   def setup_method(self):
     super().setup_method()
@@ -111,6 +181,16 @@ class TestMerge(Base):
     self.category = 0
     assert self.seconds_to_start() is not None
 
+  def test_toll_gate_is_enough_without_a_road_class(self):
+    # the navigation never sent one in two hours on 2026-12-27
+    self.category = None
+    self.pass_tollgate()
+    assert self.seconds_to_start() is not None
+
+  def test_nothing_without_a_road_class_or_a_toll_gate(self):
+    self.category = None
+    assert self.seconds_to_start(30.0) is None
+
   def test_never_without_an_entry(self):
     assert self.seconds_to_start(30.0) is None
 
@@ -124,7 +204,6 @@ class TestMerge(Base):
 
   @pytest.mark.parametrize("block", [
     lambda t: setattr(t.helper, "merge_assist_enabled", False),
-    lambda t: setattr(t, "category", None),
     lambda t: setattr(t, "category", 3),
     lambda t: setattr(t.helper.right.lane_exist_count, "counter", 20),
     lambda t: setattr(t.helper.left.lane_exist_count, "counter", -20),

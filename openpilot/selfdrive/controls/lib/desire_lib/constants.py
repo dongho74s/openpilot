@@ -47,6 +47,12 @@ ATC_MIN_SPEED_MPS = 5.0
 # 25 s at the speed out of a gate is only ~200 m.
 ATC_TOLLGATE_WINDOW_M = 1000.0
 ATC_TOLLGATE_START_M = 400.0
+# An ATC change takes ~5 s: with less than this left to the split or turn (or past it) none is started any more
+# (2026-12-27 drives: four began between 43 m before a fork and 10 m past it). Steering that way still starts one.
+ATC_LAST_START_S = 3.0
+# The navigation drops its guidance for a moment and shows the same one again (0.1-2.9 s, some 40 times in those two
+# drives). Within this it is still the same request: one that was waiting for the driver's push goes on waiting.
+ATC_GUIDANCE_GAP_S = 3.0
 
 # Arrival determination (2번: 도착 판정). A lane change only counts as
 # arrived once the model keeps saying the change is over

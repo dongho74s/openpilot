@@ -42,6 +42,7 @@ class MergeAssist:
   def __init__(self):
     self.tollgate = TollgatePassed()
     self.last_category = None
+    self.from_gate = False     # this window began at a toll gate
     self.left_m = 0.0          # distance left in which a merge may be asked for
     self.state = "off"         # off -> announcing (signal only) -> requesting (the FSM may start the change)
     self.timer = 0.0
@@ -68,18 +69,22 @@ class MergeAssist:
              driver_cancel: bool, clear: bool, start_delay: float = 0.0) -> None:
     """clear: the caller's lane, line, obstacle and safety conditions for a left change all hold this frame.
     start_delay: LaneChangeDelay (s), which the FSM still waits once asked."""
-    entered = self.tollgate.update(turn_info, turn_dist)
+    gate = entered = self.tollgate.update(turn_info, turn_dist)
     if category is not None:
       entered = entered or (category in MOTORWAY_CATEGORIES and self.last_category is not None and
                             self.last_category not in MOTORWAY_CATEGORIES)
       self.last_category = category
+    if entered:
+      self.from_gate = gate
+    # TMAP may never send the road class (2026-12-27: not once in two hours). After a toll gate the speed has to do.
+    motorway = category in MOTORWAY_CATEGORIES or (category is None and self.from_gate)
     self.left_m = MERGE_WINDOW_M if entered else max(0.0, self.left_m - v_ego * DT_MDL)
 
     if not enabled or driver_cancel:
       self.finish()
       return
     conflict = turn_info in CONFLICTING_TURNS and 0 < turn_dist < CONFLICT_DIST_M
-    if not (clear and self.left_m > 0 and category in MOTORWAY_CATEGORIES and v_ego >= MERGE_MIN_SPEED and not conflict):
+    if not (clear and self.left_m > 0 and motorway and v_ego >= MERGE_MIN_SPEED and not conflict):
       self._idle()   # may start over, with a full announcement, while the window lasts
       return
 

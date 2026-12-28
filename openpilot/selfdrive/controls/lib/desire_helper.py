@@ -16,6 +16,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.constants import (
   LaneChangeState, LaneChangeDirection, TurnDirection,
   LANE_CHANGE_SPEED_MIN, LANE_CHANGE_TIME_MAX,
   ATC_RETRY_COOLDOWN_S, ATC_RETRY_MAX, ATC_OFF_OTHER_S,
+  ATC_TOLLGATE_WINDOW_M, ATC_LAST_START_S, ATC_GUIDANCE_GAP_S,
   ATC_NEW_GUIDANCE_DIST_JUMP_M, ATC_REQUEST_TYPES,
   ATC_ABANDON_S, ATC_ABANDON_RELEASE_S,
   ATC_ARRIVAL_SETTLE_S,
@@ -28,7 +29,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.constants import (
 from openpilot.selfdrive.controls.lib.desire_lib.side_state import SideState
 from openpilot.selfdrive.controls.lib.desire_lib.maneuver_classifier import classify_maneuver_type
 from openpilot.selfdrive.controls.lib.desire_lib.lever import LEVER_REQUEST_WAIT_S, LaneCrossing, LeverForcedTurn, LeverRequestWait, lever_maneuver
-from openpilot.selfdrive.controls.lib.desire_lib.merge_assist import MergeAssist
+from openpilot.selfdrive.controls.lib.desire_lib.merge_assist import MergeAssist, TollgatePassed
 from openpilot.selfdrive.controls.lib.desire_lib.web_lane import WebLaneRequest
 
 # Without a model-detected crossing, a lever press this early in laneChangeFinishing is still the driver
@@ -202,6 +203,10 @@ class DesireHelper:
     # auto lane change
     self.auto_lane_change_enable = False
     self.next_lane_change = False
+    self.atc_tollgate = TollgatePassed()
+    self.atc_tollgate_left_m = 0.0   # of the stretch after a toll gate in which ATC may cross more than one lane
+    self._atc_push_side = BLINKER_NONE  # a request that ended while its next change waited for the driver's push
+    self._atc_push_dist = self._atc_push_age = 0.0
 
     # ATC auto lane-change retry control (3번: 실패/재시도).
     # Cooldown (5 s) after a failure, at most 2 retries per guidance.
@@ -1595,6 +1600,17 @@ class DesireHelper:
         self._atc_reset_during_attempt = True
       self._atc_retry_reset_guidance()
       self._desire_log_event(f"ATC_RESET {kinds}")
+    self._atc_push_age += DT_MDL
+    if request_ended and self.next_lane_change:
+      self._atc_push_side = BLINKER_LEFT if prev_dir == "left" else BLINKER_RIGHT
+      self._atc_push_dist, self._atc_push_age = self._atc_prev_x_dist_to_turn, 0.0
+    if self.atc_tollgate.update(getattr(carrotMan, "xTurnInfo", -1), x_dist_to_turn):
+      self.atc_tollgate_left_m = ATC_TOLLGATE_WINDOW_M
+    else:
+      self.atc_tollgate_left_m = max(0.0, self.atc_tollgate_left_m - v_ego * DT_MDL)
+    # xDistToTurn may still be the toll gate's while ATC already steers for the maneuver after it
+    atc_too_late = (getattr(carrotMan, "xTurnInfo", -1) in (1, 2, 3, 4) and
+                    x_dist_to_turn < ATC_LAST_START_S * max(v_ego, 5.0))
     self._atc_prev_x_dist_to_turn = x_dist_to_turn
 
     # Give-up latch (포기 판정): retries only. Remaining time is
@@ -1907,7 +1923,9 @@ class DesireHelper:
             # 맨 끝 차선이 아니면, ATC 자동 차선변경 비활성
             # (원본 유지: 차선 존재하거나 geom 가능하면 auto off, 아니면 on)
             self.auto_lane_change_enable = self._is_last_lane(side)
-            self.next_lane_change = False
+            self.next_lane_change = (atc_lane_change_only and self._atc_push_side == blinker_state and
+                                     self._atc_push_age <= ATC_GUIDANCE_GAP_S and
+                                     x_dist_to_turn <= self._atc_push_dist + ATC_NEW_GUIDANCE_DIST_JUMP_M)
 
         elif self.lane_change_state == LaneChangeState.preLaneChange or nudge:
           if side is None:
@@ -1971,6 +1989,14 @@ class DesireHelper:
                 # Signal first: the request that lights the lamp also satisfies the auto trigger, so the change used to
                 # start ~0.1 s into the announcement (2026-12-27). The wait in preLaneChange keeps the voice and HUD notice.
                 start_gate = False
+              if atc_lane_change_only and atc_too_late and not torque_applied:
+                start_gate = False
+              # Right after a toll gate the way on is often two lanes over within 100-200 m (user report 2026-12-27:
+              # the second change waited 7 s for a push until the fork). There a further lane that is really seen needs
+              # no push; everything else that holds a first ATC change back holds this one back too.
+              needs_push = self.next_lane_change and not (
+                atc_lane_change_only and self.atc_tollgate_left_m > 0.0 and
+                side.lane_available and side.lane_exist_count.counter > 0)
               if start_gate and not lever_undecided:
                 if nudge:
                   # No torque override of a solid marking, radar obstacle or BSD.
@@ -1984,7 +2010,7 @@ class DesireHelper:
                 elif bsd_active:
                   if torque_applied and (not block_lanechange_bsd):
                     self.lane_change_state = LaneChangeState.laneChangeStarting
-                elif self.laneChangeNeedTorque > 0 or self.next_lane_change:
+                elif self.laneChangeNeedTorque > 0 or needs_push:
                   if torque_applied:
                     self.lane_change_state = LaneChangeState.laneChangeStarting
                 elif driver_enabled:
@@ -2067,6 +2093,7 @@ class DesireHelper:
               # made during finishing (same side as the lamp) is an explicit request and does not.
               self.next_lane_change = not (driver_enabled and self.queued_lane_change == blinker_state)
               self.queued_wait = 0.0
+              self._atc_clear_timer = 0.0   # the next lane has to be seen clear anew
             else:
               self.lane_change_state = LaneChangeState.off
 
