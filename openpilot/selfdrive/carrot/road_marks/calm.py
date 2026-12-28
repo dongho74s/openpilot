@@ -9,6 +9,7 @@ from openpilot.selfdrive.carrot.road_marks.ways import along as leading
 KERBS = 'leftEdge', 'rightEdge'
 LOOK = .1                             # s; all steps are for this long
 MOVE = .1                             # m a thing may slip over the ground
+SLIP = .3                             # and what begins or ends ahead
 FAR = .005                            # and the way, more for each metre ahead
 PART = .2                             # of a large difference at once
 FADE = .2                             # of an alpha
@@ -40,15 +41,43 @@ def flat(points):
   return (points * (1, -1)).round(3).ravel().tolist()
 
 
-def least(lines, wide):
+def beside(line, wide, x):
+  """m that it is to the right of the middle of the lane, at places ahead, and how much of it is there"""
+  y, bends = np.full(len(x), (line['place'] - .5) * wide), line.get('bends') or ()
+  if bends:
+    y += np.interp(x, [v for k in range(0, len(bends), 4) for v in bends[k:k + 2]], [v for k in range(0, len(bends), 4) for v in bends[k + 2:k + 4]])
+  begin, end = (line.get(name) or 0. for name in ('begin', 'end'))
+  return y, np.where((x >= begin) & (x <= end) if begin or end else True, min(line['alpha'], 1.), 0.)
+
+
+def least(lines, wide, x):
   """m from the middle of the lane to the kerb on the left and on the right, at least: beside the last line, as far as that is shown"""
   out = []
   for sign in (-1, 1):
-    at = -wide / 2                                # that of the other side
+    at = np.full(len(x), -wide / 2)               # that of the other side
     for line in sorted(lines, key=lambda line: sign * line['place']):
-      at += min(line['alpha'], 1.) * max(sign * (line['place'] - .5) * wide - at, 0)
+      y, share = beside(line, wide, x)
+      at += share * np.maximum(sign * y - at, 0)
     out.append(at + BESIDE)
   return out
+
+
+def reshaped(was, new, steps, gone):
+  """a line that begins, ends or goes over to another place somewhere ahead: that comes nearer as the car goes, and may slip a little"""
+  names = [k for k in ('begin', 'end') if was.get(k)]
+  old = dict(was, **{k: was[k] - gone if abs(was[k]) < 900 else was[k] for k in names})
+  if was.get('bends'):
+    old['bends'] = [v - gone * (n % 4 < 2) for n, v in enumerate(was['bends'])]
+  if new is None:
+    return old
+  new = dict(new)
+  for k in names:
+    if new.get(k) and abs(new[k]) < 900 and abs(old[k]) < 900:
+      new[k] = round(float(toward(old[k], new[k], SLIP, steps)), 2)
+  a, b = old.get('bends') or [], new.get('bends') or []
+  if a and len(a) == len(b) and np.allclose(np.sign(a[2::4] + a[3::4]), np.sign(b[2::4] + b[3::4])):
+    new['bends'] = toward(np.array(a), np.array(b), SLIP, steps).round(2).tolist()
+  return new
 
 
 def opened(a, b, share):
@@ -158,14 +187,15 @@ class Calm:
       else:
         self.lines = {}
     if told['center']:
-      lines = {line['place']: line for line in told['lines']}
+      lines = {line['place']: reshaped(self.lines.get(line['place'], {}), line, steps, gone) for line in told['lines']}
+      self.lines = {k: reshaped(line, None, steps, gone) for k, line in self.lines.items()}
       for k in {*lines, *self.lines}:
         was, line = self.lines.get(k, {}).get('alpha', 0.), lines.get(k)
         alpha = float(np.clip((line['alpha'] if line else 0.) - was, -FADE * steps, FADE * steps)) + was
         if line or alpha > .01:
           lines[k] = dict(line or self.lines[k], place=k, alpha=round(alpha, 3))
       told['lines'] = [lines[k] for k in sorted(lines)]
-    for name, beside in zip(KERBS, least(told['lines'], told['laneWidth']), strict=True) if kept else ():
+    for name, beside in zip(KERBS, least(told['lines'], told['laneWidth'], along), strict=True) if kept else ():
       if name in kept:
         old, seen = kept[name]
         far, alpha = np.array(told[name]), np.array(told[name + 'Alpha'])

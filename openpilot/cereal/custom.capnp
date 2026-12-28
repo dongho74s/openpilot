@@ -358,6 +358,7 @@ struct RoadMarks @0xcb9fd56c7057593a {
     y @3 :Float32;           # to the right
     speed @4 :Float32;       # m/s over the ground along our way, below 0: toward us
     across @5 :Float32;      # and across it, to the right
+    faces @6 :Int8;          # 1: he goes our way, also when he stands just now, -1: toward us, 0: across it, or a person
   }
   struct Mark {
     id @0 :UInt32;           # stays the same while the mark is followed
@@ -373,6 +374,10 @@ struct RoadMarks @0xcb9fd56c7057593a {
     color @2 :Color;
     alpha @3 :Float32;       # 0..1, fades in and out
     edge @4 :Bool;           # the road ends here
+    begin @5 :Float32;       # it is there from so many metres ahead
+    end @6 :Float32;         # up to there, as far as a lane begins or ends; both 0: all along
+    bends @7 :List(Float32); # x0, x1, y0, y1, ...: up to x0 it runs y0 metres to the right of its place, from x1 on y1, and straight over
+                             # in between, as where a lane opens beside it; the next four go on from there. Empty: always in its place
   }
   struct Post {
     id @0 :UInt32;           # stays the same while the post is followed
@@ -392,7 +397,7 @@ struct RoadMarks @0xcb9fd56c7057593a {
                              # ground is drawn from there on
   }
   enum Who { car @0; truck @1; moto @2; ped @3; }
-  enum Kind { crosswalk @0; stopLine @1; arrow @2; symbol @3; }
+  enum Kind { crosswalk @0; stopLine @1; arrow @2; symbol @3; hatch @4; }   # hatch: a stripe, or the rim, of ground nobody may drive on
   enum Color { white @0; yellow @1; blue @2; }
   enum Style { solid @0; dashed @1; doubleSolid @2; solidDashed @3; dashedSolid @4; }   # left to right
 }

@@ -53,8 +53,9 @@ def test_the_jetsons_file_was_made_from_this_source():
 class Road:
   """A straight road, x along it, y to the left of the middle of the car's lane: dashes to the right, a yellow double line to the left, a
   crosswalk with its stop line, and an arrow to the left in the car's lane."""
-  def __init__(self, size, crosswalk=46., arrow=30., gutter=False):
-    self.size, self.crosswalk, self.arrow, self.gutter = size, crosswalk, arrow, gutter
+  def __init__(self, size, crosswalk=46., arrow=30., gutter=False, hatched=None, pocket=None):
+    self.size, self.crosswalk, self.arrow, self.gutter, self.hatched, self.pocket = size, crosswalk, arrow, gutter, hatched, pocket
+    self.yellow, self.double = YELLOW, .15      # the two lines of the double one: so far from its middle
     width, height = size
     self.view = np.array([[FOCAL[size], 0, width / 2], [0, FOCAL[size], height / 2], [0, 0, 1.]]) @ get_view_frame_from_road_frame(*ANGLES, HEIGHT)
     v, u = np.mgrid[0:height, 0:width]
@@ -77,7 +78,15 @@ class Road:
       paint((y > LANE / 2 + .22) & (y < LANE / 2 + .45), (150, 127, 128))
       paint(y > LANE / 2 + .45, (60, 128, 128))
     else:
-      paint(np.abs(np.abs(y - LANE / 2) - .15) < .075, YELLOW)
+      last = LANE / 2
+      if self.pocket:                                      # a lane begins to the left of us
+        a, b = self.pocket
+        last = last + LANE * np.clip((x - a) / (b - a), 0, 1)
+        paint((np.abs(y - LANE / 2) < .075) & (x > a + .8 * (b - a)) & (x % 8 < 3), WHITE)
+      if self.hatched:
+        a, b = self.hatched
+        paint((x > a) & (x < b) & (y > last + .3) & (y < last + 2.4) & ((x + y - last) % 2.5 < .4), YELLOW)
+      paint(np.abs(np.abs(y - last) - self.double) < .075, self.yellow)
     for line, solid in ((-LANE / 2, False), (-1.5 * LANE, True)):
       paint((np.abs(y - line) < .075) & (solid | (x % 8 < 3)), WHITE)
     inside = (y < LANE / 2 - .4) & (y > -1.5 * LANE + .3)
@@ -98,7 +107,7 @@ class Car(dict):
     x = np.array([192. * (n / 32) ** 2 for n in range(33)])
 
     def lines(places):
-      return [SimpleNamespace(x=x, y=np.full(33, -y)) for y in places]
+      return [SimpleNamespace(x=x, y=np.full(33, -y), z=np.full(33, HEIGHT)) for y in places]
     super().__init__(
       carState=SimpleNamespace(standstill=speed == 0, vEgo=abs(speed), gearShifter='reverse' if speed < 0 else 'drive',
                                leftBlinker=False, rightBlinker=False),
@@ -107,19 +116,27 @@ class Car(dict):
       modelV2=SimpleNamespace(laneLines=lines((1.5 * LANE, LANE / 2, -LANE / 2, -1.5 * LANE)), roadEdges=lines((edge, -1.5 * LANE - .5)),
                               laneLineProbs=[.3, .95, .95, .9], roadEdgeStds=[.3, .3], leadsV3=[], timestampEof=round(t * 1e9),
                               meta=SimpleNamespace(laneChangeState='off', laneChangeDirection='none'),
-                              position=SimpleNamespace(x=x, y=np.zeros(33))))
+                              position=SimpleNamespace(x=x, y=np.zeros(33), z=np.zeros(33))))
     self.updated, self.valid, self.alive = (dict.fromkeys(self, True) for _ in range(3))
     self.generations = dict.fromkeys(self, round(t * 1e9))
 
 
-def drive(road, finder):
+def plain(value):
+  """the pycapnp of a Jetson takes no numbers of numpy: a message with one ends the program"""
+  if isinstance(value, dict):
+    return all(map(plain, value.values()))
+  return all(map(plain, value)) if isinstance(value, (list, tuple)) else type(value) in (int, float, str, bool)
+
+
+def drive(road, finder, frames=130):
   """What it says in 6.5 s, with the way at that time."""
   said = []
-  for n in range(0, 130, 2):                              # the other pictures are not looked at, so do not draw them
+  for n in range(0, frames, 2):                              # the other pictures are not looked at, so do not draw them
     t = 100 + n * .05
     finder.car(Car(t, edge=LANE / 2 + (.6 if road.gutter else 7.5)))
     answer = finder.picture(road.picture(n, t, SPEED * n * .05))
     if answer is not None:
+      assert plain(answer)
       said.append((SPEED * n * .05, answer))
   return said
 
@@ -152,6 +169,21 @@ def test_the_road_is_found_as_it_is(driven):
   assert np.abs(np.array(last['rightEdge']) - 1.5 * LANE - .5).max() < .3
 
 
+def test_while_we_stand_a_line_remains_what_it_was(core):
+  """whatever falls on it: only where we have not looked before, it may be another one"""
+  finder, road = hud_marks.Finder(core), Road(min(FOCAL), crosswalk=900., arrow=900.)
+  road.double = .12
+  way = drive(road, finder)[-1][0]
+  road.yellow = WHITE
+
+  def line(n, way, speed):
+    finder.car(Car(100 + n * .05, speed=speed))
+    said = finder.picture(road.picture(n, 100 + n * .05, way))
+    return said and next((line['style'], line['color']) for line in said['lines'] if line['place'] == 0)
+  assert {line(n, way, 0.) for n in range(130, 250, 6)} - {None} == {('doubleSolid', 'yellow')}
+  assert [line(n, way + SPEED * (n - 250) * .05, SPEED) for n in range(250, 340, 4)][-1] == ('doubleSolid', 'white')
+
+
 def test_what_is_painted_is_found_in_its_place(driven):
   road, said = driven
   found = {}
@@ -170,6 +202,36 @@ def test_what_is_painted_is_found_in_its_place(driven):
   arrow = np.array(found['arrow'])
   assert np.median(arrow[:, :2]) == pytest.approx(road.arrow, abs=1.)
   assert abs(np.median(arrow[:, 2:4])) < .6
+
+
+def test_a_lane_that_begins_beside_hatched_ground(core):
+  hatched, pocket = (34., 64.), (66., 84.)
+  said = drive(Road(min(FOCAL), crosswalk=900., arrow=900., hatched=hatched, pocket=pocket), hud_marks.Finder(core), 200)
+  ground, bends = [], []
+  for way, answer in said:
+    ground += [np.array(mark['xy']).reshape(-1, 2) + (way, 0) for mark in answer['marks'] if mark['kind'] == 'hatch' and mark['alpha'] > .9]
+    assert all(mark['color'] == 'yellow' for mark in answer['marks'] if mark['kind'] == 'hatch' and mark['alpha'] > .9)
+    bends += [(way, line['place'], *line['bends']) for line in answer['lines'] if line.get('bends') and line['alpha'] > .9 and line['bends'][0] > -20]
+  ground = np.concatenate(ground)
+  assert hatched[0] - 5 < ground[:, 0].min() < hatched[0] + 9 and hatched[1] - 9 < ground[:, 0].max() < hatched[1] + 12
+  assert -LANE / 2 - 3. < ground[:, 1].min() and ground[:, 1].max() < -LANE / 2 + .1      # to the left of the line
+  bends = np.array(bends)
+  assert bends[0, 0] < pocket[0] + 6 and (bends[:, 1] == -1).all()    # soon enough, and it is the line beyond the new lane
+  assert np.median(bends[:, 0] + (bends[:, 2] + bends[:, 3]) / 2) == pytest.approx(np.mean(pocket), abs=5)
+  assert np.median(bends[:, 4]) == pytest.approx(LANE, abs=.3) and np.median(bends[:, 5]) == pytest.approx(0, abs=.1)
+  way, last = said[-1]
+  assert (last['laneIndex'], last['laneCount']) == (2, 3)
+  lines = {line['place']: line for line in last['lines'] if line['alpha'] > .5}
+  assert (lines[0]['style'], lines[0]['color']) == ('dashed', 'white') and lines[-1]['color'] == 'yellow'
+
+
+@pytest.mark.parametrize('places, steps', [
+  (.9 * np.arange(8), 8), (.9 * np.array([0, 1, 2, 4, 5, 6, 7]), 7), (1.2 * np.arange(5), 5),
+  ([0., 3.4, 6.8, 10.2], 1), ([0., 3.4, 4.1, 7.6, 10.2], 2), ([0., 1., 2.45, 5.2, 7.7], 3)])
+def test_only_bars_at_even_steps_make_a_crosswalk(places, steps):
+  """the ends of dashed lines beside each other do not, nor posts"""
+  found, there = marks.in_step(np.array(places))
+  assert found == steps if steps > 4 else found <= max(steps, 3) or there < .7
 
 
 def test_it_looks_less_while_the_car_stands(core):
@@ -601,7 +663,7 @@ def test_a_crosswalk_is_never_shown_twice(core):
   road.go(2., [.9] * 4, LOOKS)
 
   def walk(x, bars=6):
-    return dict(head=0., length=4., sure=True, bars=[(n, np.array([x, 2.2 - .9 * n]), 4., .45, 'white') for n in range(bars)])
+    return dict(head=0., length=4., sure=True, even=True, bars=[(n, np.array([x, 2.2 - .9 * n]), 4., .45, 'white') for n in range(bars)])
 
   def shown(walks):
     road.tidy.across(road, walks)
@@ -623,7 +685,8 @@ def test_a_slanted_crosswalk_that_is_not_seen_while_the_car_stands_stays(core, b
   road = Straight()
   road.world, road.stops = lambda x, y: np.array([x, y]) + road.pose[:2], list
   road.go(2., [.9] * 4, LOOKS)
-  walks = [dict(head=0., length=4., sure=True, bars=[(n, np.array([9 + .6 * (.9 * n - 1.35), .9 * n - 1.35]), 4., .45, 'white') for n in range(bars)])]
+  walks = [dict(head=0., length=4., sure=True, even=True,
+                bars=[(n, np.array([9 + .6 * (.9 * n - 1.35), .9 * n - 1.35]), 4., .45, 'white') for n in range(bars)])]
   for _ in range(4):
     road.tidy.across(road, walks)
   row, = road.tidy.rows
@@ -701,7 +764,7 @@ def test_a_crosswalk_that_is_still_seen_stays_however_long_the_lines_are_gone(co
   road.go(2., [.9] * 4, LOOKS)
   at = road.pose[0] + 34.
   for n in range(40):                                         # 27 m, then the car stands before it
-    road.tidy.across(road, [dict(head=0., length=4., sure=True, bars=[(k, np.array([at, 2.7 - .9 * k]), 4., .45, 'white') for k in range(7)])])
+    road.tidy.across(road, [dict(head=0., length=4., sure=True, even=True, bars=[(k, np.array([at, 2.7 - .9 * k]), 4., .45, 'white') for k in range(7)])])
     told = road.go(.5, [0.] * 4, [None] * 4, moved=2.1 if n < 13 else 0.)
   assert told['center'] and [mark for mark in told['marks'] if mark['kind'] == 'crosswalk' and mark['alpha'] == 1.]
 

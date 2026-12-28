@@ -54,15 +54,16 @@ class Edge:
       v += d
 
   def see(self, x, y, doubt, line, ends):
-    """x, y: the model's edge; line: m to the last line on this side; ends: the road ends there"""
+    """x, y: the model's edge; line: m to the last line on this side, or a function that tells it for places ahead; ends: the road ends there"""
     at = PLACES - self.rest
+    line = line(at) if callable(line) else np.full(len(at), line)
     measured = doubt < SURE and bool((np.diff(x) > 0).all())
     if measured:
       weight = np.where((at >= SEEN[0]) & (at <= SEEN[1]), 1 / (.2 + max(doubt, .1)) ** 2 / (1 + (at / 30) ** 2), 0.)
       new = np.maximum(np.interp(at, x, y), line + BESIDE)
     elif ends:
       weight = np.where((at >= SEEN[0]) & (at <= SEEN[1]) & ((self.w <= KNOWN) | self.meant), .3, 0.)      # not instead of one that was seen
-      new = np.full(len(at), line + .45)
+      new = line + .45
     else:
       return
     same = (weight > 0) & ((self.w == 0) | (np.abs(new - self.y) < OTHER))
@@ -81,6 +82,9 @@ class Edge:
 
   def tell(self, at, line, step):
     """m from the middle of the lane and how much of it is there, at places ahead"""
+    places = PLACES - self.rest
+    there = line(at) if callable(line) else line
+    line = line(places) if callable(line) else line
     known, off = self.w > KNOWN, self.y > line + FAR
     gone, known = known & off, known & ~off
     want = np.zeros(len(PLACES))
@@ -97,9 +101,8 @@ class Edge:
       ease = 1 - np.exp(-step / .35)
       self.shown += np.where(self.alpha <= 0, 1., ease) * (smooth - self.shown)
     self.alpha += np.clip(want - self.alpha, -step / .5, step / .5)
-    places = PLACES - self.rest
     self.gone = gone
-    return np.interp(at, places, np.maximum(self.shown, line + BESIDE)), np.interp(at, places, self.alpha)
+    return np.maximum(np.interp(at, places, self.shown), there + BESIDE), np.interp(at, places, self.alpha)
 
   def hole(self, x, reach):
     """(middle, length) of an opening no farther than that from x, or None"""

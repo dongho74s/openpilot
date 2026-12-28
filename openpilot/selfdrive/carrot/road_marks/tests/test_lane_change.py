@@ -137,7 +137,7 @@ def test_the_road_is_there_all_the_while_when_the_model_sees_no_lines(speed, to)
 def test_the_lines_and_the_lane_that_we_are_in_change_at_the_same_time(to):
   drive = Drive(to)
   road = Road.__new__(Road)
-  road.votes, road.shown, road.found, road.count, road.index = np.zeros((2, 6)), {}, [], 3, 2
+  road.votes, road.least, road.shown, road.found, road.count, road.index = np.zeros((2, 6)), np.zeros((2, 6)), {}, [], 3, 2
   drive.road, tell = road, drive.tidy.tell
 
   def told(marks):
@@ -189,7 +189,7 @@ def test_a_turn_is_no_change_of_lanes():
 
 def test_the_marks_of_the_road_are_counted_from_the_next_lane():
   road = Road.__new__(Road)
-  road.votes, road.count, road.index = np.zeros((2, 6)), 3, 2
+  road.votes, road.least, road.count, road.index = np.zeros((2, 6)), np.zeros((2, 6)), 3, 2
   road.votes[0, 1], road.votes[1, 2] = 1., 1.
   road.changed(1)                                 # to the left: one less there, one more to the right
   assert road.votes[0].tolist() == [1, 0, 0, 0, 0, 0] and road.votes[1].tolist() == [0, 0, 0, 1, 0, 0] and (road.count, road.index) == (3, 1)

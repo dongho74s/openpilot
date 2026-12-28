@@ -57,12 +57,14 @@ class Thing:
 
 HOLD = .8                             # s a lane line must look otherwise before it is shown so
 PAIRS = 'doubleSolid', 'solidDashed', 'dashedSolid'
+PITCH = np.arange(.8, 1.41, .02)      # m from one bar of a crosswalk to the next
 
 
 class LaneLine:
   def __init__(self, y):
     self.y, self.full, self.age, self.on = y, None, 0, None
     self.color, self.double, self.sides, self.close, self.tint, self.waits = np.zeros(2), 0., np.ones(2), 0, 0., 0
+    self.where = 0.                               # how far the car had come when it was last looked at closely
     self.shown, self.other, self.since = {}, {}, {}
 
   def hold(self, what, value, now):
@@ -87,7 +89,7 @@ class RoadMarks:
     self.time, self.speed, self.turn = None, 0., 0.
     self.changes = 0                              # to which side the model says that we change lanes: 1 left, -1 right
     self.plan, self.signal = None, 0             # since when and where the model is going to go, in the world; what the driver signals: 1 left, -1 right
-    self.scale, self.way, self.looked = .95, 0., 0.
+    self.scale, self.way, self.looked, self.gone = .95, 0., 0., 0.
     self.gray = [np.array([-.03, -.015])] * 12      # what color the road had lately
     self.things, self.lines, self.names = [], [], 0
     self.placed = None
@@ -143,6 +145,7 @@ class RoadMarks:
       way = self.speed * self.scale * dt
       self.pose += (way * math.cos(h), way * math.sin(h), self.turn * dt)
       self.way += way
+      self.gone += way
     elif self.time is not None:       # time jumped: nothing known any more
       self.reset()
       self.placed = None
@@ -301,6 +304,9 @@ class RoadMarks:
     stripes = [(a, b) for a, b in edge if 3 <= b - a <= 20]
     line.close += 1
     f = max(.2, 1 / line.close)
+    new, line.where = min(abs(self.gone - line.where) / 9., 1.), self.gone      # how much of what is looked at here has not been before
+    if line.close > 6:
+      f *= min(1., .1 + 3 * new)      # while we stand it is the same paint again and again, and who walks over it
     two = len(stripes) == 2 and .16 < (sum(stripes[1]) - sum(stripes[0])) * .01 < .55
     if two:                           # which of the two is there all the way (left first)
       whole = np.clip(np.pad(flat, ((0, 0), (12, 12))), 0, 1)
@@ -327,10 +333,17 @@ class RoadMarks:
     line.double += sure * (two - line.double)
     hue, light = seen(range(*best))
     own, tint = float(np.median(hue / (np.maximum(light, 0) + 8))) - float(self.usual[1] - self.usual[0]), tinted(*best)
-    line.tint += max(f, .1) * (tint - line.tint)
     day = self.light > 25             # a wet road and lamps color white paint too
+    # paint that stands out and is as grey as the road, or is yellow for certain: the line that was here has ended, a lane may begin beside us.
+    # In the shade or worn it tells less
+    if day and (tint > .24 or top > .45 and tint < .08):
+      f = max(f, .6 * new)
+    line.tint += f * (tint - line.tint)
     if not (day and tint < .1 and own > .05):     # a faded yellow one beside a pale curb: it tells nothing
+      was = line.color[0] > .5
       line.color += f * (np.array([tint > .24 if day else line.tint > .42, day and tint < -.3 and own < -.3], float) - line.color)
+      if day and line.close > 5 and was != (line.color[0] > .5):
+        line.double, line.sides = float(two), np.ones(2)      # it is another line: what the one before it was like tells nothing of it
 
   # ---- everything else ----
   def parts(self, x, lines, probs, edges):
@@ -597,7 +610,11 @@ class RoadMarks:
     color = max(tones, key=tones.get)
     trust = float(np.median([b.trust for b in group]))
     sure = trust > 1e-4 and pitch > width + .2 and (hits >= 3 or len(group) > 4 and np.mean([b.hits for b in group]) >= 1.5)
-    return dict(head=head, length=length, sure=sure,
+    # the ends of dashed lines beside each other, posts and cars make a row of bars as well, but none that is so even
+    steps, there = in_step(across)
+    wide, long, often = (float(np.median([b.width for b in group])), float(np.median([b.length for b in group])), float(np.mean([b.hits for b in group])))
+    even = steps >= 5 and there >= .75 and wide >= .36 or steps == 4 and there == 1 and long >= 1.8 and (wide >= .42 or often >= 2.5 and pitch >= .9)
+    return dict(head=head, length=length, sure=sure, even=sure and even,
                 bars=[(name, o + n * a + u * (start + skew * a), length, width, color) for name, a, _ in bars])
 
   def stops(self):
@@ -641,6 +658,19 @@ class RoadMarks:
     if solid and line.double > (.6 if was == 'solid' else .4 if was in PAIRS else .5):
       style = 'solidDashed' if line.sides[1] < .7 < line.sides[0] else 'dashedSolid' if line.sides[0] < .7 < line.sides[1] else 'doubleSolid'
     return line.hold('style', style, now), color
+
+
+def in_step(across):
+  """how many of the bars, in one row with at most one gap at a time, stand at even steps, and how much of that row is there"""
+  off = (across[None, None] - across[None, :, None]) / PITCH[:, None, None]
+  step = np.round(off)
+  on = np.abs(off - step) * PITCH[:, None, None] < .13
+  best = 0, 0.
+  for p, o in zip(*np.unravel_index(np.argsort(-on.sum(-1), axis=None, kind='stable')[:12], on.shape[:2]), strict=True):
+    at = np.unique(step[p, o][on[p, o]])
+    row = max(np.split(at, np.flatnonzero(np.diff(at) > 2) + 1), key=len)
+    best = max(best, (len(row), len(row) / (row[-1] - row[0] + 1)), key=lambda v: v[0] * v[1])
+  return best
 
 
 def middle_of(v, w):

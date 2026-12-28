@@ -8,6 +8,7 @@ import numpy as np
 
 from openpilot.selfdrive.carrot.road_marks.crossroads import Crossroads
 from openpilot.selfdrive.carrot.road_marks.edges import Edge
+from openpilot.selfdrive.carrot.road_marks.margins import Margin
 from openpilot.selfdrive.carrot.road_marks.shapes import outlines
 from openpilot.selfdrive.carrot.road_marks.ways import along
 
@@ -26,6 +27,11 @@ LEAN = .2, .35, 1.7
 # only the signal, for now or for long: lanes aside, m/s to the side and how sure the model is of the lines; and lanes from there to where we have them
 QUIET = .12, .15, .5, .3
 DIM = 2.5, 5.                         # m a second: while we change lanes the model is not sure for some seconds, however fast we go; no longer than that many
+OPENS = .8                            # of its width a lane has to have where the line beside it begins, and .3 where that ends
+BEHIND = -12.                         # m: what begins or ends there is no longer to be seen
+SLANTS = np.linspace(-.12, .12, 49)   # how much the lines may run across ours, m a metre
+EVENLY = np.arange(-6., 26.)          # m ahead, where that is seen
+PLAIN = 1.25                          # they stand out so much more that way than as we have them
 PAINT = .3, .1                        # lanes: a painted line that is nearer to one of ours is that one; and how much paint there has to be
 
 
@@ -49,6 +55,22 @@ class Line:
     self.look, self.other, self.since, self.alpha = look, None, 0., 0.
     self.met = 0., 0.                             # when there was last a sign of it, and m since
     self.known = False                            # what it looks like was seen in the picture
+    self.begin = self.end = None                  # it is only there from so far ahead, or up to there
+    self.bends = None                             # x0, x1, y0, y1: it goes from so much to the left of its place to so much
+
+  def move(self, way):
+    self.begin, self.end = (v if v is None else v - way for v in (self.begin, self.end))
+    if self.bends:
+      self.bends = self.bends[0] - way, self.bends[1] - way, *self.bends[2:]
+
+  def told(self):
+    """as it is in the message: y right positive"""
+    out = {}
+    if self.begin is not None and self.begin > BEHIND or self.end is not None:
+      out |= dict(begin=round(float(self.begin), 2) if self.begin is not None else -1000., end=round(float(self.end), 2) if self.end is not None else 1000.)
+    if self.bends and (self.bends[1] > BEHIND or self.bends[3]):
+      out['bends'] = [round(float(v), 2) for v in (*self.bends[:2], -self.bends[2], -self.bends[3])]
+    return out
 
   def hold(self, look, now):
     if look == self.look:
@@ -79,10 +101,13 @@ class Tidy:
     self.lines, self.rows, self.arrows, self.posts, self.beside, self.oncoming = {}, [], [], {}, {}, 0.
     self.facing = 0.                              # how sure there is a lane the other way
     self.edges = Edge(), Edge()                   # left, right
+    self.margins, self.goes = (Margin(1), Margin(-1)), [None, None]      # and where a lane begins or ends there: a Step
+    self.off = 0.                                 # m from the left line to the lanes the other way: more, where there is hatched ground between
     self.want, self.span, self.stand, self.first, self.last, self.more = set(), (0, 1), [], 0, 1, 0
     self.over, self.other, self.when = 0., 0., None      # s: we may still be changing lanes; the model has had the lanes elsewhere for so long then
     self.still = self.quiet = False               # nobody but the signal says that we go there; and we do not
     self.unseen = self.since = 0.                 # s for which nothing told of the lines, and since the look before this one
+    self.driven = 0.                              # m between the last two looks
     self.gone = 0.                                # how far to the left the middle was beside the car at the last look
     self.way, self.crossed = 0, False             # and to which side we go, once it is known: 1 left, -1 right; and whether we went over the line
 
@@ -98,8 +123,8 @@ class Tidy:
       self.reset()
       return
     way = -float(marks.ahead(self.pose[:2])[0])
-    for edge in self.edges:
-      edge.move(way)
+    for v in (*self.edges, *self.margins, *self.lines.values()):
+      v.move(way)
     end = p[-1] + (p[-1] - p[-2]) * 20
     self.middle = np.interp(ALONG, np.append(p[:, 0], end[0]), np.append(p[:, 1], end[1]))
     self.pose = marks.pose.copy()
@@ -153,6 +178,8 @@ class Tidy:
     self.beside = {k + n: v for k, v in self.beside.items()}
     self.edges[0].aside(-n * self.width)
     self.edges[1].aside(n * self.width)
+    self.margins[0].aside(-n, self.width)
+    self.margins[1].aside(n, self.width)
     for a in self.arrows:
       a.lane -= n
     for a in self.rows:
@@ -274,9 +301,12 @@ class Tidy:
   def follow(self, marks, x, lines, probs, edges, stds, moved):
     """the road itself, first; how many lanes to the left the car is now of where it was"""
     self.carry(marks)
+    self.driven = moved
     n = self.measure(x, lines, probs, moved, self.changing(marks), marks.road.found, self.most(marks), getattr(marks, 'speed', 99.))
     if self.middle is None or n is None:
       return 0
+    if self.over and not self.lost:
+      self.straighten(marks, self.since)
     self.pose, self.gone = marks.pose.copy(), float(self.at(0.)[0])
     over = n
     if n:
@@ -290,9 +320,43 @@ class Tidy:
         edge.see(p[:, 0], p[:, 1] * (1 - 2 * n), float(stds[n]), line, end is not None and end.look[2] and self.span[n] in self.want)
     return over
 
+  def straighten(self, marks, step):
+    """While we may be changing lanes, the way the road runs is known from what the car did since, so it stays as wrong as it was at first:
+    the lines painted on the road tell"""
+    if getattr(marks, 'core', None) is None:
+      return
+    out = np.arange(-1.6 * self.width, 1.6 * self.width, .1)
+    x, d = np.meshgrid(EVENLY, out, indexing='ij')
+    paint = self.ground(marks, x, d)[..., 0]
+    line = paint.copy()
+    line[:, 4:] -= np.maximum(paint[:, :-4], 0)
+    line[:, :-4] = np.minimum(line[:, :-4], paint[:, :-4] - np.maximum(paint[:, 4:], 0))
+    line = np.clip(line, 0, .3)
+    most = int(np.ceil(SLANTS[-1] * EVENLY[-1] / .1))
+    at = np.arange(most, len(out) - most) + np.round(SLANTS[:, None] * EVENLY / .1).astype(int)[..., None]
+    seen = line[np.arange(len(EVENLY))[:, None], at].mean(1)
+    much = (seen ** 2).sum(1)
+    n, none = int(much.argmax()), len(SLANTS) // 2
+    if 0 < n < len(SLANTS) - 1 and much[n] > max(PLAIN * much[none], 1e-3):
+      self.middle = self.middle + (1 - math.exp(-2 * step)) * SLANTS[n] * ALONG
+
   def last_lines(self):
-    """m from the middle of the lane to the last line on the left and on the right"""
-    return self.side(self.span[0]), -self.side(self.span[1])
+    """m from the middle of the lane to the last line on the left and on the right, or to where the hatched ground beside it ends: of places ahead"""
+    def beyond(n):
+      last, more = self.line_on(n), self.span[0] < self.first if n == 0 else False
+      return (lambda x: np.full(np.shape(x), self.side(self.span[0]) + self.off)) if more else lambda x: self.margins[n].reach(x, last(x))
+    return beyond(0), beyond(1)
+
+  def line_on(self, n):
+    """the last line of the lanes that go our way, left or right: m from the middle of ours to it, of places ahead"""
+    goes, wide = self.goes[n], self.width
+    lanes = -self.first if n == 0 else self.last - 1
+    return (lambda x: (goes.level(x) + .5) * wide) if goes else lambda x: np.full(np.shape(x), (lanes + .5) * wide)
+
+  def ends_at(self, x):
+    """the first and the last line there"""
+    left, right = (g.most - int(np.round(g.level(x))) if g else 0 for g in self.goes)
+    return (self.span[0] if self.span[0] < self.first else self.first + left), self.last - right, self.first + left
 
   @property
   def lost(self):
@@ -310,16 +374,83 @@ class Tidy:
     """and what is on it"""
     if self.middle is None:
       return
+    if marks.core is not None:
+      self.beside_it(marks)
     self.across(marks, [w for w in marks.crosswalks() if w['sure']])
     self.in_lanes(marks)
     self.standing(marks)
     self.crossroads.settle(self, marks)
 
+  def beside_it(self, marks):
+    """hatched ground, and lanes that begin or end"""
+    road = marks.road
+    for n, margin in enumerate(self.margins):
+      goes = self.goes[n]
+      known = (road.index - 1 if n == 0 else road.count - road.index) if road.count else None
+      if goes and known is not None and known in (goes.a, goes.b):
+        known = float(goes.level(4.))             # the lanes are counted farther ahead than that
+      margin.look(lambda x, d: self.ground(marks, x, d), self.width, known, self.driven, self.line_on(n))
+
+  def ground(self, marks, x, d):
+    """what is painted that far along our way and to the left of it: how much, how yellow and how blue that is, and whether it was seen"""
+    return marks.read(marks.world(*np.moveaxis(self.to(x, d), -1, 0))).reshape(*x.shape, 4)
+
   def side(self, place):
     return (.5 - place) * self.width
 
+  def goes_over(self, road):
+    """The places are those of the road where it is widest. first, last: as the lanes were counted; what comes out is with the lane that is only
+    beyond the step, or only up to it"""
+    for n, margin in enumerate(self.margins):
+      was, new = self.goes[n], margin.step
+      if was in margin.steps and was.sure and was.x1 > BEHIND and was.middle > -8:
+        new = was                                 # one after the other
+      if new is not None and new is not was and road.count and (road.index - 1 if n == 0 else road.count - road.index) not in (new.a, new.b):
+        new = None
+      if new is not was:
+        self.exchange(n, was, new)
+      self.goes[n] = new
+      if new and road.count and new.middle < 0 and not new.passed:
+        new.passed = True
+        road.passed(n, new.b)
+
+  def exchange(self, n, was, new):
+    """another step, or none: the last line remains what it is, whichever it is counted as now"""
+    def place(lanes):
+      return -lanes if n == 0 else 1 + lanes
+    if was:
+      last, now = place(was.most), place(round(float(was.level(4.))))
+      inner = self.lines.get(place(min(was.a, was.b)))
+      if inner is not None:
+        inner.begin = inner.end = None
+      if now != last and last in self.lines:      # the narrower one is what remains
+        self.lines[now] = self.renewed(self.lines.pop(last), inner)
+        self.outward(n, now, -1)
+      elif last in self.lines:
+        self.lines[last].bends = None
+    if new and new.b > new.a and (-self.first if n == 0 else self.last - 1) == new.a and place(new.a) in self.lines:
+      last, inner = place(new.b), place(new.a)
+      self.outward(n, inner, 1)
+      self.lines[last] = self.renewed(self.lines[inner], None)
+      self.lines[inner] = line = Line(('dashed', 'white', False))
+      line.alpha, line.met = self.lines[last].alpha, self.lines[last].met
+      self.lines[last].alpha = 0.
+
+  def outward(self, n, last, by):
+    """those for the other way are counted from the last of ours, that is one farther out now, or nearer"""
+    if n == 0 and self.more:
+      self.lines = {k - by if k < last else k: v for k, v in self.lines.items()}
+      self.off = max(self.off - by * self.width, 0.)
+
+  @staticmethod
+  def renewed(line, instead):
+    out = Line(line.look)
+    out.met, out.known, out.alpha = line.met, line.known, instead.alpha if instead is not None else line.alpha
+    return out
+
   def road_lines(self, marks, x, probs, lines, edges, stds, road, now, moved):
     seen = {}
+    self.goes_over(road)
     for (side, n), (_, yellow, share, on) in road.shown.items():
       if on > .45:
         seen[1 + n if side else -n] = 'solid' if share > .5 else 'dashed', 'yellow' if yellow > .5 else 'white'
@@ -333,16 +464,30 @@ class Tidy:
           seen.setdefault(n - 1, None)
     first, last = (1 - road.index, 1 + road.count - road.index) if road.count else (0, 1)
     if not road.count:                            # not sure how many: those that are seen, without a gap
-      while first - 1 in seen:
+      while first - 1 in seen and not self.margins[0].begins(self.side(first)):
         first -= 1
-      while last + 1 in seen:
+      while last + 1 in seen and not self.margins[1].begins(-self.side(last)):
         last += 1
     if not road.count:                            # and those seen just now, while it stands above all
       stays = {k for k, v in self.lines.items() if k in self.want and self.stays(v, now, moved)}
-      while first - 1 in stays:
+      while first - 1 in stays and not self.margins[0].begins(self.side(first)):
         first -= 1
-      while last + 1 in stays:
+      while last + 1 in stays and not self.margins[1].begins(-self.side(last)):
         last += 1
+    for n, goes in enumerate(self.goes):
+      if not goes:
+        continue
+      out, sign = (-goes.most, -1) if n == 0 else (1 + goes.most, 1)
+      within = out - sign                         # the line that begins, or ends
+      first, last = (out, last) if n == 0 else (first, out)
+      wide = round(float(goes.level(8.))) == goes.most
+      if not wide:                                # the last line is where that one is going to be
+        look = seen.pop(within, None)
+        seen.pop(out, None)
+        if look:
+          seen[out] = look
+      for k in [k for k in seen if (k - out) * sign > 0]:
+        del seen[k]
     self.first, self.last = first, last
     ends = [self.of([(12., np.interp(12., x, e))])[0, 1] for e in edges]
     want = {}
@@ -355,8 +500,15 @@ class Tidy:
       if style == 'dashed' and (ends_here or color == 'yellow'):
         style = 'solid'
       want[k] = style, color, ends_here
+    hatched = {k: margin.color for k, margin in ((first, self.margins[0]), (last, self.margins[1])) if margin.color}
+    for k, color in hatched.items():
+      want[k] = want[k][0], color, want[k][2]
     yellow = want[first][1] == 'yellow' and stds[0] < 1.
-    room = (ends[0] - self.side(first)) / self.width if yellow else 0.
+    margin, at = self.margins[0], np.arange(-4., 36., 2.)
+    wide = margin.reach(at, self.side(first)) - self.side(first)
+    apart = float(np.median(wide[wide > .3])) if (wide > .3).sum() > 5 else 0.
+    self.off += (1 - math.exp(-max(moved, .1) / 12)) * (apart - self.off)
+    room = (ends[0] - self.side(first) - self.off) / self.width if yellow else 0.
     quick = min(max(moved, .1) / 25, .3)
     self.oncoming += quick * (room - self.oncoming)
     self.facing += quick * (float(probs[0] > .4 or first - 1 in seen) - self.facing)
@@ -379,11 +531,22 @@ class Tidy:
       if line is None:                            # neither the picture nor the model knows of one there
         continue
       line.known = line.known or bool(seen.get(k))
-      if road.count or k in seen:
+      if road.count or k in seen or k in hatched:
         line.hold(look, now)
       line.met = (now, 0.) if sign else (line.met[0], line.met[1] + moved)
       if self.stays(line, now):
         self.want.add(k)
+    for k in range(first - more, first):          # beyond the hatched ground
+      if k in self.lines:
+        self.lines[k].bends = (0., 0., self.off, self.off) if self.off > .1 else None
+    for n, goes in enumerate(self.goes):
+      if goes:
+        out, sign = (-goes.most, -1) if n == 0 else (1 + goes.most, 1)
+        if out in self.lines:
+          self.lines[out].bends = goes.x0, goes.x1, *(sign * (goes.most - v) * self.width for v in (goes.a, goes.b))
+        if out - sign in self.lines:
+          line, long = self.lines[out - sign], goes.x1 - goes.x0
+          line.begin, line.end = (goes.x0 + OPENS * long, None) if goes.b > goes.a else (None, goes.x0 + (1 - OPENS) * long)
 
   @staticmethod
   def stays(line, now, moved=0.):
@@ -392,7 +555,6 @@ class Tidy:
   def across(self, marks, walks):
     """crosswalks and stop lines: from one side of the road to the other"""
     met = set()
-    left, right = self.span
     found = []
     for w in walks:
       p = np.array([b[1] for b in w['bars']])
@@ -406,14 +568,16 @@ class Tidy:
       skew = min(max(skew, -.8), .8)
       at = float(np.median(q[:, 0] - skew * q[:, 1]))
       a, b = (q[:, 1].max(), q[:, 1].min())
+      left, right, _ = self.ends_at(at)
       if not marks.road.count:
         left, right = min(left, round(.5 - a / self.width)), max(right, round(.5 - b / self.width))
-      found.append(['crosswalk', at, dict(bars=len(p), length=4., skew=skew, color=w['bars'][0][4], left=left, right=right,
+      found.append(['crosswalk', at, dict(even=w['even'], bars=len(p), length=4., skew=skew, color=w['bars'][0][4], left=left, right=right,
                                                  seen=p[[far[:, 0].argmin(), far[:, 0].argmax()]])])
     for _, p, heading, _, _, color in marks.stops():
       at = float(self.of(marks.ahead(p))[0, 0])
       if not any(k == 'crosswalk' and abs(at - a) < w['length'] / 2 + .6 for k, a, w in found):
-        found.append(['stopLine', at, dict(length=.45, skew=0., color=color, left=self.first, right=self.last, seen=np.array([p, p]))])
+        _, last, first = self.ends_at(at)
+        found.append(['stopLine', at, dict(length=.45, skew=0., color=color, left=first, right=last, seen=np.array([p, p]))])
     for n, (kind, at, what) in enumerate(found):  # one crosswalk seen in two pieces
       for other in found[n + 1:]:
         if kind == other[0] == 'crosswalk' and abs(at - other[1]) < APART:
@@ -421,7 +585,7 @@ class Tidy:
           pieces = ends[1][0] - ends[0][0] < (what['length'] + other[2]['length']) / 2 + 1
           at, a = ends[high['bars'] > low['bars'] * (1 if pieces else 2)]       # apart: the nearer one, unless it is but a bit of one
           sides = dict(left=min(low['left'], high['left']), right=max(low['right'], high['right'])) if pieces else {}
-          other[1], other[2] = at, dict(a, **sides)
+          other[1], other[2] = at, dict(a, **sides, even=a['even'] or bool(pieces) and (low['even'] or high['even']))
           found[n] = None
           break
     found = [f for f in found if f]
@@ -431,15 +595,18 @@ class Tidy:
         f[1] += min(gaps) - min(max(min(gaps), 2.), 3.5)
     for kind, at, what in found:
       what.pop('bars', None)
+      even = what.pop('even', True)
       old = [(abs(at - self.of(marks.ahead(r.p))[0, 0]), n) for n, r in enumerate(self.rows) if r.kind == kind and n not in met]
       gap, n = min(old, default=(99., -1))
       if gap > 3. and gap < APART and kind == 'crosswalk':       # never both: the new place once it holds, the old one until then
         met.add(n)
-        self.rows[n].moved += 1
+        self.rows[n].moved += even
         if self.rows[n].moved < 3:
           continue
         self.rows[n].lost = True
       if gap > 3.:
+        if not even:                              # it only tells that one goes on that is known
+          continue
         self.names += 1
         r = Row(self.names, marks.world(*self.to(at, 0.)), kind=kind, bad=0, good=1, tilted=abs(what['skew']) > .4, **what)
         self.rows.append(r)
@@ -538,7 +705,8 @@ class Tidy:
       line.alpha = min(line.alpha + up, 1.) if k in self.want else line.alpha - down
       if line.alpha <= 0 and k not in self.want:
         del self.lines[k]
-    lines = [dict(place=k, style=v.look[0], color=v.look[1], alpha=round(max(v.alpha, 0.) * self.on, 3), edge=v.look[2]) for k, v in sorted(self.lines.items())]
+    lines = [dict(place=k, style=v.look[0], color=v.look[1], alpha=round(max(v.alpha, 0.) * self.on, 3), edge=v.look[2], **v.told())
+             for k, v in sorted(self.lines.items())]
     marked, free = [], []
     for r in [*self.rows, *self.arrows]:
       r.alpha = r.alpha - down if r.lost else min(r.alpha + up, 1.)
@@ -567,6 +735,14 @@ class Tidy:
       if x < LAST:
         for k, ring in enumerate(outlines(a.shape)):
           self.outline(marked, number('arrow', a.name, k), a.kind, 'white', round(a.alpha * self.on, 3), x, ring + (0., a.lane * self.width))
+    for n, margin in enumerate(self.margins):
+      margin.tell(self.line_on(n), step)
+      last = self.lines.get(self.first if n == 0 else self.last)
+      color = margin.color or (last.look[1] if last is not None and last.look[1] != 'blue' else 'white')
+      names, alphas, rings = margin.pieces()
+      at = (self.to(rings[..., 0].ravel(), rings[..., 1].ravel() * margin.sign) * (1, -1)).round(3).reshape(-1, 8).tolist()
+      marked += [dict(id=number('hatch', n, *name), kind='hatch', color=color, alpha=round(float(alpha) * self.on, 3), xy=xy)
+                 for name, alpha, xy in zip(names, alphas, at, strict=True) if alpha > .02]
     posts = self.row_posts(marks, step)
     kerbs = [edge.tell(ALONG, line, step) for edge, line in zip(self.edges, self.last_lines(), strict=True)]
     told, without = self.crossroads.tell(self, marks, step, kerbs)

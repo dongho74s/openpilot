@@ -29,6 +29,8 @@ class Road:
     self.outer, self.shown, self.votes = [], {}, (np.zeros(8), np.zeros(8))      # lines beyond the model's; lanes to the left and to the right of ours
     self.count = self.index = 0
     self.still, self.white, self.found = 0., True, []
+    self.beside = [False, False]                  # whether the line to the left of us, and that to the right, was yellow
+    self.least = np.zeros((2, 8))                 # for how many metres so many lanes at least were seen on that side, the last one's end was not
 
   def see(self, picture, uv_offset, stride, uv_stride, view, limits, x, lines, probs, edges, stds, light, gray, own_lines, posts, way, turn, going=None):
     """view: 3 x 4, from the road (x ahead, y left, z up) to pixels; way, turn: metres driven and radians turned since the last look; going: while
@@ -76,10 +78,22 @@ class Road:
       k = -n if side == 0 else n
       v[:] = np.roll(v, k)
       v[slice(0, k) if k > 0 else slice(k, None)] = 0
+    self.least[:] = 0
     if self.count:
       self.index -= n
       if not 0 < self.index <= self.count:
         self.count = self.index = 0
+
+  def passed(self, side, n):
+    """a lane has begun or ended beside the car: there are n on that side now"""
+    votes, least = self.votes[side], self.least[side]
+    if not self.count or n >= len(votes):
+      return
+    self.count += n - (self.index - 1 if side == 0 else self.count - self.index)
+    self.index = n + 1 if side == 0 else self.index
+    votes *= .2
+    votes[n] = max(votes[n], 20., 4 * votes.sum())
+    least[1:n + 1], least[n + 1:] = np.maximum(least[1:n + 1], 12.), 0.
 
   def peaks(self):
     """lines across the road: where, how much of it is painted, yellow or not"""
@@ -102,7 +116,11 @@ class Road:
       if probs[n] > .5 and not any(abs(d - self.here[n]) < .7 for d, _, _ in lines):
         lines.append((self.here[n], None, own_lines[n][1]))
     self.outer = []
-    for v in self.votes:
+    for side, v in enumerate(self.votes):
+      yellow = bool(own_lines[1 + side][1])
+      if yellow != self.beside[side]:             # another line begins there, and with it another road: a lane more, or one less
+        self.beside[side] = yellow
+        v *= .25
       v *= math.exp(-way / 45)
     self.still += way + 60 * abs(turn)            # another road after a turn
     if min(probs[1:3]) < .3:
@@ -143,10 +161,21 @@ class Road:
         break
       if sure and count < 8:
         self.votes[side][count] += min(way, 4.)
+      self.least[side] *= math.exp(-way / 45)
+      if count:                                       # over a broken white line, up to another line: a lane, whatever is behind it
+        self.least[side][1:count + 1] += min(way, 4.)
+      if sure:
+        self.least[side][count + 1:] *= math.exp(-way / 8)
     best = []
     for v in self.votes:
       k = int(v.argmax())
       best.append(k if v[k] > (10 if light > 25 else 16) and v[k] > (.65 if light > 25 else .75) * v.sum() else None)
+    was = (self.index - 1, self.count - self.index) if self.count else (8, 8)         # a lane that has begun there, where it was known before
+    for side, (v, least) in enumerate(zip(self.votes, self.least, strict=True)):
+      share, yellow, _ = own_lines[1 + side]
+      more = int((least > 10).sum())
+      if light > 25 and more > was[side] and not yellow and share is not None and share < .5 and least[more] > v[:more].sum() and v[more:].sum() < 10:
+        best[side] = more
     if any(k is None and v.sum() > 10 for k, v in zip(best, self.votes, strict=True)):
       self.still += 2 * way                         # what is seen now says something else, only not what yet
     if None not in best:
