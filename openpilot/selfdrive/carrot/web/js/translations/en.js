@@ -1151,6 +1151,7 @@ window.CarrotTranslations.register("en", {
     tools_update_error: "Update check failed",
     tools_update_checking: "Checking for updates",
     tools_update_current: "Up to date",
+    tools_update_restart: "Reboot to apply the update",
     tools_commit_count: "{count}",
     setting_favorites_edit: "Edit",
     setting_items_all_default: "{total} · all at default",

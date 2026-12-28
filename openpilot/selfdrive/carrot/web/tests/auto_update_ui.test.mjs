@@ -51,3 +51,28 @@ test("Git contention shows waiting without a false error or up-to-date badge", (
   render({ state: "ok", behind: 0, auto_update: { status: "idle" } });
   assert.equal(elements.get("gitPullBadge").dataset.state, "current");
 });
+
+test("a pulled update that still waits for a reboot is not shown as up to date", () => {
+  const elements = new Map();
+  const document = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, { classList: { toggle() {} }, dataset: {}, removeAttribute() {} });
+      return elements.get(id);
+    },
+  };
+  const start = toolsRuntimeSource.indexOf("function renderGitPullStatus(");
+  const end = toolsRuntimeSource.indexOf("async function refreshGitPullStatus(", start);
+  const render = new Function("document", "getUIText", `${toolsRuntimeSource.slice(start, end)}; return renderGitPullStatus;`)(document, (_, fallback) => fallback);
+  const pulled = { state: "ok", behind: 0, restart_needed: true, running_head: "b29f0950000", head: "1fac7c28000" };
+  render(pulled);
+  assert.equal(elements.get("gitPullBadge").dataset.state, "restart");
+  assert.equal(elements.get("btnGitPullLabel").textContent, "Reboot to apply the update");
+  assert.equal(elements.get("btnGitPullAction").textContent, "Reboot");
+  assert.equal(elements.get("btnGitPull").dataset.restart, "b29f095 → 1fac7c2");
+  render({ ...pulled, behind: 2 });  // something newer still: get that first
+  assert.equal(elements.get("gitPullBadge").dataset.state, "updates");
+  assert.equal(elements.get("btnGitPull").dataset.restart, "");
+  render({ state: "ok", behind: 0, restart_needed: false });
+  assert.equal(elements.get("gitPullBadge").dataset.state, "current");
+  assert.doesNotMatch(toolsRuntimeSource, /renderGitPullStatus\(\{ behind: 0 \}\)/);
+});

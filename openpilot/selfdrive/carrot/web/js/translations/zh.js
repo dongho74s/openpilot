@@ -1082,6 +1082,7 @@ window.CarrotTranslations.register("zh", {
     tools_update_error: "检查更新失败",
     tools_update_checking: "正在检查更新",
     tools_update_current: "已是最新",
+    tools_update_restart: "已下载，重启后生效",
     tools_commit_count: "{count} 个",
     setting_favorites_edit: "编辑",
     setting_items_all_default: "{total} 项 · 全部默认",

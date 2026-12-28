@@ -269,6 +269,23 @@ async def get_git_status(force: bool = False, automatic: bool = False) -> dict[s
   return dict(check.result())
 
 
+def restart_state(status: dict[str, Any]) -> dict[str, Any]:
+  """The commit this boot runs (manager writes GitCommit once, at start) against the one in the checkout.
+
+  After a pull the checkout is new but everything keeps running the old code until the reboot: behind is 0 then, and
+  the page must not call that up to date.
+  """
+  try:
+    from openpilot.common.params import Params
+    running = Params().get("GitCommit") or ""
+  except Exception:
+    running = ""
+  if isinstance(running, bytes):
+    running = running.decode("utf-8", "replace")
+  running, head = running.strip(), str(status.get("head") or "").strip()
+  return {"running_head": running, "restart_needed": bool(running and head and running != head)}
+
+
 def clear_git_status_cache() -> None:
   global _cache
   _cache = None

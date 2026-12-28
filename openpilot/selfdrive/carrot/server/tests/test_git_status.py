@@ -4,7 +4,9 @@ from contextlib import nullcontext
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
+import types
 
 import pytest
 
@@ -217,3 +219,13 @@ def test_same_failing_pull_waits_longer_each_time(monkeypatch):
 
 def test_repo_paths_are_the_device_ones():
   assert Path(git_status.STAGED_UPDATE_MARKER) == Path("/data/safe_staging/finalized/.overlay_consistent")
+
+
+@pytest.mark.parametrize("running, head, needed", [
+  ("b29f095", "1fac7c2", True), (b"b29f095", "1fac7c2", True), ("1fac7c2", "1fac7c2", False), (None, "1fac7c2", False), ("b29f095", "", False),
+])
+def test_pulled_commit_waits_for_a_reboot(monkeypatch, running, head, needed):
+  params = types.ModuleType("openpilot.common.params")
+  params.Params = lambda: types.SimpleNamespace(get=lambda key: running if key == "GitCommit" else None)
+  monkeypatch.setitem(sys.modules, "openpilot.common.params", params)
+  assert git_status.restart_state({"head": head})["restart_needed"] is needed

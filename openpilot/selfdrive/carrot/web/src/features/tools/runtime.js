@@ -302,9 +302,11 @@ function renderGitPullStatus(status = {}) {
   const waiting = (state === "busy" || autoUpdateStatus === "waiting") && !hasAutoUpdateError;
   const hasError = Boolean(state && !["ok", "busy"].includes(state)) || hasAutoUpdateError;
   const hasUpdates = behind > 0 && !hasError && !waiting;
-  const label = waiting ? "…" : (hasUpdates ? (behind > 99 ? "99+" : String(behind)) : (hasError ? "X" : "✓"));
+  // Pulled, but this boot still runs the previous commit: not up to date until the reboot.
+  const needsRestart = status.restart_needed === true && !hasUpdates && !hasError && !waiting;
+  const label = waiting ? "…" : (hasUpdates ? (behind > 99 ? "99+" : String(behind)) : (hasError ? "X" : (needsRestart ? "↻" : "✓")));
   button.classList.toggle("has-updates", hasUpdates);
-  button.classList.toggle("is-current", !hasUpdates && !hasError && !waiting);
+  button.classList.toggle("is-current", !hasUpdates && !hasError && !waiting && !needsRestart);
   button.classList.toggle("has-git-error", !hasUpdates && hasError);
   badge.hidden = false;
   badge.textContent = hasUpdates ? getUIText("tools_commit_count", "{count}", { count: label }) : label;
@@ -313,11 +315,13 @@ function renderGitPullStatus(status = {}) {
     leadLabel.textContent = waiting
       ? getUIText("tools_update_checking", "Checking for updates")
       : (hasUpdates ? getUIText("tools_new_commits", "New commits")
-        : (hasError ? getUIText("tools_update_error", "Update check failed") : getUIText("tools_update_current", "Up to date")));
+        : (hasError ? getUIText("tools_update_error", "Update check failed")
+          : (needsRestart ? getUIText("tools_update_restart", "Reboot to apply the update") : getUIText("tools_update_current", "Up to date"))));
   }
   const leadAction = document.getElementById("btnGitPullAction");
-  if (leadAction) leadAction.textContent = getUIText("tools_pull_action", "Get");
-  badge.dataset.state = waiting ? "waiting" : (hasUpdates ? "updates" : (hasError ? "error" : "current"));
+  if (leadAction) leadAction.textContent = needsRestart ? getUIText("reboot", "Reboot") : getUIText("tools_pull_action", "Get");
+  badge.dataset.state = waiting ? "waiting" : (hasUpdates ? "updates" : (hasError ? "error" : (needsRestart ? "restart" : "current")));
+  button.dataset.restart = needsRestart ? `${String(status.running_head).slice(0, 7)} → ${String(status.head).slice(0, 7)}` : "";
 
   renderGitPullNotes(hasUpdates ? status.notes : null);
 
@@ -335,6 +339,8 @@ function renderGitPullStatus(status = {}) {
     button.title = `${behind} commits available${suffix}`;
   } else if (hasError) {
     button.title = autoUpdate.error || autoUpdate.error_code || status.error || status.fetch_error || "git status unavailable";
+  } else if (needsRestart) {
+    button.title = getUIText("tools_update_restart", "Reboot to apply the update");
   } else {
     button.title = "Up to date";
   }
@@ -418,12 +424,15 @@ async function refreshGitPullStatus(options = {}) {
     .then((status) => {
       gitPullStatusLoadedAt = Date.now();
       renderGitPullStatus(status);
+      syncToolsUpdateAgo();
       if (typeof handleWebAutoUpdateStatus === "function") handleWebAutoUpdateStatus(status);
       return status;
     })
     .catch((error) => {
       console.log("[GitStatus] check failed:", error);
-      renderGitPullStatus({ behind: 0 });
+      // Nothing is known about the version now, so never show it as up to date.
+      renderGitPullStatus({ state: "error", error: String(error?.message || error || "") });
+      syncToolsUpdateAgo();
       return null;
     })
     .finally(() => {
@@ -608,7 +617,8 @@ function syncToolsUpdateAgo() {
   const sub = document.getElementById("btnGitPullSub");
   if (sub) {
     const branch = String(toolsMetaLastValues?.GitBranch || "").trim();
-    sub.textContent = [branch, agoText].filter(Boolean).join(" · ");
+    const restart = document.getElementById("btnGitPull")?.dataset.restart || "";
+    sub.textContent = [branch, restart, agoText].filter(Boolean).join(" · ");
   }
   const el = document.getElementById("toolsUpdateAgo");
   if (!el) return;
@@ -1360,6 +1370,12 @@ function initToolsPage() {
 
   bindOnce("btnGitPull", async () => {
     try {
+      if (document.getElementById("btnGitPull")?.dataset.restart) {
+        if (await appConfirm(UI_STRINGS[LANG].confirm_reboot || "Reboot now?", {
+          title: UI_STRINGS[LANG].reboot || "Reboot",
+        })) await runTool("reboot");
+        return;
+      }
       const result = await runTool("git_pull");
       await refreshToolsMetaInfo();
       await refreshGitPullStatus({ force: true });

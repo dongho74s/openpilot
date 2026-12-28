@@ -1196,6 +1196,7 @@ window.CarrotTranslations.register("ko", {
     tools_update_error: "업데이트 확인 실패",
     tools_update_checking: "업데이트 확인 중",
     tools_update_current: "최신 버전이에요",
+    tools_update_restart: "받았어요 · 재부팅하면 적용돼요",
     tools_commit_count: "{count}개",
     setting_favorites_edit: "편집",
     setting_items_all_default: "{total}개 · 모두 기본값",
