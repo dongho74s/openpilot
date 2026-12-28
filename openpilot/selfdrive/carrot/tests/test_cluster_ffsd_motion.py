@@ -1071,3 +1071,15 @@ def test_who_is_in_the_blind_spot_is_not_drawn_into_our_car_while_we_change_lane
   changing(to, cars=cars, **{f"{'left' if to > 0 else 'right'}_blindspot": True})      # in the lane that we come from
   beside = [-to * y for x, y, alpha in cars if alpha > 0.05 and x < 5.0]
   assert len(beside) > 100 and min(beside) > 2.2
+
+
+def test_with_the_signal_left_on_the_lane_still_gets_its_width():
+  drive = Drive(12.0)
+  drive.run(2.0, modelV2=lambda t: model(stds=(2.0, 2.0)))
+  assert drive.scene.ground.width == pytest.approx(3.4, abs=0.05)
+  narrow = dict(offs=(-4.2, -1.4, 1.4, 4.2), stds=(2.0, 2.0))
+  drive.run(6.0, state={"right_signal": True}, modelV2=lambda t: model(**narrow))
+  ground = drive.scene.ground
+  assert ground.changing.left > 0.0 and ground.width == pytest.approx(2.8, abs=0.08)
+  drawn = sorted(float((ground.want + ground.off)[line.row, 12]) for line in ground.lines if line.seen > 0.9)
+  assert drawn[-1] - drawn[0] == pytest.approx(2.8, abs=0.1)

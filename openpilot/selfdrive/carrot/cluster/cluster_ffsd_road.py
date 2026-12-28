@@ -406,6 +406,7 @@ class Changing:
     self.other = 0.0                         # s for which the model is sure that the lanes are elsewhere
     self.way = 0                             # to which side: -1 left, 1 right, 0 not known
     self.crossed = False
+    self.width = 0.0                         # of a lane, as it was told last meanwhile
 
   def on(self, step: float, changes: int, signal: int, speed: float, here: float, lean: float, width: float) -> bool:
     """here: m to the right that the middle of our lane is; lean: which way it runs there."""
@@ -417,7 +418,8 @@ class Changing:
     else:
       self.left = CHANGE_S if changes or signal or abs(here) > CHANGE_FROM * width else max(0.0, self.left - step)
     self.way = changes or (signal if lean * signal < -0.004 else 0)
-    self.crossed = self.crossed and self.left > 0.0
+    if self.left <= 0.0:
+      self.crossed, self.width = False, 0.0
     return self.left > 0.0
 
   def line(self, step: float, by: float, width: float) -> float:
@@ -699,7 +701,7 @@ class Ground:
     change, step, width = self.changing, model.t - self.model_t, self.width
     if not change.on(step, model.changes, int(right) - int(left), self.motion.speed, here, (far - here) / 10.0, width):
       return None
-    x, ys, middle, _width = lane
+    x, ys, middle, seen = lane
     line = change.line(step, float(np.interp(8.0, x, ys[2 if change.way > 0 else 1])) - near - change.way * width * 0.5, width)
     n = change.over(there + line, width)
     near += line - n * width
@@ -710,7 +712,9 @@ class Ground:
       by *= change.share(step, by, max(model.probs[1:3]), width)
     by += line
     at = min(len(q) - 1, max(0, round((self.at + OWN_AT_M) / STEP_M) - self.first))
-    beside = self.want[:, at] + n * width
+    told = change.width or width             # with the signal on we may drive on for long, and the lane may get another width
+    change.width = width = told + ((seen - told) * (1.0 - math.exp(-step)) if min(model.probs[1:3]) > 0.5 and 0.0 < step < 0.5 else 0.0)
+    beside = self.want[:, at] * width / told + n * width
     lines = [(replace(line.told, place=line.place + n), float(beside[line.row])) for line in self.lines if line.told is not None]
     if change.crossed:                       # the lane that we just went into has two lines, seen or not
       lines += [(M.LineTold(place, "dashed", "white", 1.0, False), (place - 0.5) * width) for place in (0, 1)
