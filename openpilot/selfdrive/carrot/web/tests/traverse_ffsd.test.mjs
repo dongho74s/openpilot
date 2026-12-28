@@ -51,7 +51,7 @@ function screen() {
   return { canvas, texts, calls };
 }
 const XS = Array.from({ length: 33 }, (_, i) => 192 * (i / 32) ** 2), line = (y) => ({ x: XS, y: XS.map(() => y) });
-/** What FFSD mode's motion (or pretty mode's smoother) gives for a straight road with a car ahead, with roadMarks (a Jetson) or without. */
+/** What HLV mode's motion (or pretty mode's smoother) gives for a straight road with a car ahead, with roadMarks (a Jetson) or without. */
 function roadView({ marks = true, alert = null, v = 15, pretty = false } = {}) {
   const st = new LiveState(), smoother = new M.PrettySmoother(), paint = new RoadPaint(), motion = pretty ? null : new FfsdMotion();
   let view = null;
@@ -132,7 +132,7 @@ test("the road is painted as measured on the photographs: dashes, widths, how fa
   assert.deepEqual([scene.line.white, scene.line.yellow, scene.path, scene.pathFar].map((c) => c.slice(0, 3)), [[214, 202, 186], [224, 164, 22], [18, 150, 255], [8, 118, 250]]);
 });
 
-test("FFSD paints its own shapes on the road and gives the paint back to pretty mode as it was", () => {
+test("HLV paints its own shapes on the road and gives the paint back to pretty mode as it was", () => {
   const view = roadView(), pal = FFSD_DARK, lines = view.road.lines, at = (Renderer, p, off) => pixel(Renderer, view, p, 3, off)[3];
   const { canvas } = screen(), r = new FfsdRenderer(canvas, {}); r.resize(1170, 540, 1); r.draw(view, frame(), pal);
   assert.equal(lines.shape, FFSD_SHAPE.dark); r.draw(view, frame(), FFSD_LIGHT); assert.equal(lines.shape, FFSD_SHAPE.light);
@@ -356,7 +356,7 @@ test("every word is in all three languages and none is written into the drawing"
   const tables = Object.fromEntries(["ko", "en", "zh"].map((lang) => [lang, words(lang)]));
   for (const [lang, table] of Object.entries(tables)) {
     for (const key of keys) assert.ok(typeof table[key] === "string" && table[key], `${lang} ${key}`);
-    assert.ok(/FFSD/.test(table.remote_access_drive_views), lang);
+    assert.ok(/HLV/.test(table.remote_access_drive_views), lang);
     assert.deepEqual(Object.keys(table).filter((key) => key.startsWith("traverse_ffsd_") && !keys.includes(key)), [], "no word is left over");
   }
   for (const [key, plain] of Object.values(FFSD_WORDS)) {
@@ -470,11 +470,11 @@ test("each frame's own data: words, progress and traffic; no speed once the car'
 });
 
 // ---------- the mode ----------
-test("FFSD mode is offered right after pretty mode: on the start screen, in the panel, in every language", () => {
+test("HLV mode is offered right after pretty mode: on the start screen, in the panel, in every language", () => {
   assert.deepEqual([...TRAVERSE_LIVE_MODES], ["3d", "pretty", "ffsd"]);
   const html = file("../index.html"), places = ["btnStartTraverseLive", TRAVERSE_PRETTY_START_BUTTON_ID, TRAVERSE_FFSD_START_BUTTON_ID, "visionDisabledMessage"].map((id) => html.indexOf(`id="${id}"`));
   assert.ok(places.every((p, i) => p > 0 && (!i || p > places[i - 1])));
-  assert.deepEqual(["ko", "en", "zh"].map((lang) => words(lang).start_traverse_ffsd), ["FFSD 모드", "FFSD mode", "FFSD 模式"]);
+  assert.deepEqual(["ko", "en", "zh"].map((lang) => words(lang).start_traverse_ffsd), ["HLV 모드", "HLV mode", "HLV 模式"]);
 });
 
 /** Enough of a page for the content: elements that remember their children, classes and listeners. */
@@ -497,12 +497,12 @@ test("its buttons start it: the pretty bundle with mode ffsd, the buttons at the
   const { doc, made, element } = page(), asked = [], live = { start() {}, destroy() { asked.push("gone"); }, status: () => ({}), resize() {} };
   let options = null;
   const target = { document: doc, addEventListener() {}, removeEventListener() {}, getUIText: (_key, fallback) => fallback, setTimeout: () => 0, clearTimeout() {}, CarrotRawCapnp: {},
-    CarrotTraversePretty: { createView: (given) => { options = given; asked.push(options.mode, options.createRoad); return live; } }, CarrotTraverseFfsd3d: { createRoad: "3D" }, fetch: () => { throw new Error("no models for FFSD mode"); } };
+    CarrotTraversePretty: { createView: (given) => { options = given; asked.push(options.mode, options.createRoad); return live; } }, CarrotTraverseFfsd3d: { createRoad: "3D" }, fetch: () => { throw new Error("no models for HLV mode"); } };
   const content = createTraverseLiveContent({ target, driveContentApi: { create: (_id, spec) => spec } });
   content.mount(element("div")); content.activate();
   const labels = made.filter((el) => el.tag === "button" && /^▶/.test(el.textContent)).map((el) => el.textContent);
-  assert.deepEqual(labels, ["▶ 3D View", "▶ Pretty mode", "▶ FFSD mode"]);
-  const button = made.find((el) => el.textContent === "▶ FFSD mode"), actions = made.find((el) => el.className === "ctl-actions");
+  assert.deepEqual(labels, ["▶ 3D View", "▶ Pretty mode", "▶ HLV mode"]);
+  const button = made.find((el) => el.textContent === "▶ HLV mode"), actions = made.find((el) => el.className === "ctl-actions");
   button.listeners.click[0]();
   await new Promise((ok) => setTimeout(ok, 0));
   assert.deepEqual([asked, content.status().mode, content.status().error], [["ffsd", "3D"], "ffsd", ""]);
@@ -520,14 +520,14 @@ test("a view that cannot start leaves nothing behind: the buttons are there agai
     CarrotTraversePretty: { createView: () => ({ start() { did.push("start"); throw new Error("no"); }, destroy() { did.push("destroy"); }, status: () => ({}), resize() {} }) }, CarrotTraverseFfsd3d: { createRoad: "3D" } };
   const content = createTraverseLiveContent({ target, driveContentApi: { create: (_id, spec) => spec } });
   content.mount(element("div")); content.activate();
-  const button = made.find((el) => el.textContent === "▶ FFSD mode"), panel = made.find((el) => el.className === "ctl-panel");
+  const button = made.find((el) => el.textContent === "▶ HLV mode"), panel = made.find((el) => el.className === "ctl-panel");
   button.listeners.click[0](); await new Promise((ok) => setTimeout(ok, 0));
   assert.deepEqual(did, ["start", "destroy"]); assert.ok(!panel.hidden && !button.disabled && content.status().error);
   button.listeners.click[0](); await new Promise((ok) => setTimeout(ok, 0));
   assert.deepEqual(did, ["start", "destroy", "start", "destroy"], "it can be tried again");
 });
 
-/** FFSD mode itself in a page of our own. road3d: what stands in for the 3D road. */
+/** HLV mode itself in a page of our own. road3d: what stands in for the 3D road. */
 test("a start that was called off and fails later touches nothing of the view that is on the screen by then", async () => {
   const { doc, made, element } = page(), did = [], view = { start() { did.push("start"); }, destroy() { did.push("destroy"); }, status: () => ({ running: true }), resize() {} };
   let fail; const models = new Promise((_, no) => { fail = no; });
@@ -536,7 +536,7 @@ test("a start that was called off and fails later touches nothing of the view th
   const content = createTraverseLiveContent({ target, driveContentApi: { create: (_id, spec) => spec } }), press = (label) => made.find((el) => el.textContent === `▶ ${label}`).listeners.click[0](), soon = () => new Promise((ok) => setTimeout(ok, 0));
   content.mount(element("div")); content.activate();
   press("3D View"); await soon(); content.deactivate(); content.activate();       // away and back again while its models still load
-  press("FFSD mode"); await soon();
+  press("HLV mode"); await soon();
   assert.deepEqual([did, content.status().mode], [["start"], "ffsd"]);
   fail(new Error("the network is gone")); await soon();
   assert.deepEqual([did, content.status().mode, content.status().error, content.status().view], [["start"], "ffsd", "", { running: true }]);
@@ -577,7 +577,7 @@ test("the start screen's button opens it in the vision slot", () => {
   const target = { document: doc, addEventListener() {}, getUIText: (key, fallback) => words("ko")[key] || fallback,
     DriveWorkspaceRuntime: { replaceContent: (...args) => { moved.push(args); return true; }, slotForContent: () => null } };
   assert.equal(installTraverseLiveLauncher(target), true);
-  assert.deepEqual(ids.map((b) => b.textContent), ["▶ 이쁘니 모드", "▶ FFSD 모드"]);
+  assert.deepEqual(ids.map((b) => b.textContent), ["▶ 이쁘니 모드", "▶ HLV 모드"]);
   let stopped = 0;
   doc.listeners.click[0]({ target: { closest: (query) => (query === `#${TRAVERSE_FFSD_START_BUTTON_ID}` ? ids[1] : null) }, preventDefault: () => { stopped += 1; } });
   assert.deepEqual([moved, stopped], [[["vision", "traverse_live"]], 1]);
@@ -597,7 +597,7 @@ test("by day and by night like pretty mode, remembered under its own key", () =>
   assert.deepEqual(tips(CHEVRON_STEP_M), tips(0));
 });
 
-test("every drawing method FFSD mode calls exists in it or in pretty mode", () => {
+test("every drawing method HLV mode calls exists in it or in pretty mode", () => {
   const read = (name) => file(`../src/features/drive/contents/traverse_live/${name}`);
   const methods = (src) => new Set([...src.matchAll(/^ {2}(?:async\s+)?([A-Za-z_]\w*)\s*\([^)]*\)\s*\{/gm)].map((m) => m[1]));
   const own = read("ffsd_view.js"), known = new Set([...methods(own), ...methods(read("pretty_view.js"))]);

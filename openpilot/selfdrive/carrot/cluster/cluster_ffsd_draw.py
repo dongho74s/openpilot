@@ -1,4 +1,4 @@
-"""ClusterHudDisplayMode 5, the FFSD cluster: the custom cluster (layout 3) as it is, but for the drawn road in its middle, which
+"""ClusterHudDisplayMode 5, the HLV cluster: the custom cluster (layout 3) as it is, but for the drawn road in its middle, which
 is seen by a camera that stands where it is best by itself (cluster_ffsd_camera.py).
 
 A mixin of the renderer beside cluster_road_draw, which draws the road for either; our car is a model here (cluster_ffsd_ego.py).
@@ -379,7 +379,7 @@ class FfsdDrawMixin:
         model = EGO.read()
         self.__dict__["_ffsd_car"] = PaintedEgo(model) if model.skin is None else SkinnedEgo(model)
       except Exception as exc:
-        print(f"FFSD cluster: our car's model is unavailable: {exc}", flush=True)
+        print(f"HLV cluster: our car's model is unavailable: {exc}", flush=True)
         self.__dict__["_ffsd_car"] = None
     return self.__dict__["_ffsd_car"]
 

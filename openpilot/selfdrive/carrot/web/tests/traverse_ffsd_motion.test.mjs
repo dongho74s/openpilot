@@ -1,4 +1,4 @@
-// FFSD mode's motion: one clock, one road on the ground, and the shutter's blur (ffsd_motion.js, ffsd_clock.js, ffsd_lines.js, ffsd_tracks.js, ffsd_blur.js)
+// HLV mode's motion: one clock, one road on the ground, and the shutter's blur (ffsd_motion.js, ffsd_clock.js, ffsd_lines.js, ffsd_tracks.js, ffsd_blur.js)
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -48,7 +48,7 @@ function drive(seconds, { v = 15, told = () => ({}), model = () => ({}), car = (
   }
 }
 
-/** The same drive on both screens: each(pretty mode's view, FFSD mode's, t). */
+/** The same drive on both screens: each(pretty mode's view, HLV mode's, t). */
 function both(seconds, { each, types = () => [2, 2, 2, 1], ...over }) {
   const smoother = new PrettySmoother(), keeper = new LaneKeeper(), paint = new RoadPaint();
   drive(seconds, { ...over, types, each: (view, t, _, input, st) => { const pretty = smoother.update(keeper.update(input, st, 50 + t, types(t)), 50 + t); pretty.road = paint.update(input.road, pretty, 50 + t); each(pretty, view, t); } });

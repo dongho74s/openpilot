@@ -581,7 +581,7 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   assert '{"ClusterHudDisplayMode", {PERSISTENT, INT, "1"}}' in params_keys
   display_mode = by_name["ClusterHudDisplayMode"]
   assert (display_mode["min"], display_mode["max"], display_mode["default"], display_mode["control"]) == (0, 6, 1, "select")
-  assert [display_mode["options"][lang][5] for lang in ("ko", "en", "zh")] == ["FFSD 클러스터", "FFSD cluster", "FFSD 仪表"]
+  assert [display_mode["options"][lang][5] for lang in ("ko", "en", "zh")] == ["HLV 클러스터", "HLV cluster", "HLV 仪表"]
   preview = by_name["ClusterScreenPreview"]
   assert (preview["min"], preview["max"], preview["default"], preview["control"]) == (0, 3, 0, "select")
   assert preview["options"]["ko"] == ["끄기", "환영", "주행 요약", "주차"]

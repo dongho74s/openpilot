@@ -1,7 +1,7 @@
 /* Drive tab content "traverse_live", shown as "3D 뷰" / "3D View": the Traverse Live phone app's driving scene in a drive slot.
- * The same content also runs pretty mode ("이쁘니 모드"), the external HUD's layout 2 drawn with Canvas 2D, and FFSD mode
- * ("FFSD 모드"), the same road over the whole screen: both in js/generated/traverse-pretty.js (no three.js), from the same
- * /ws/viz stream. FFSD mode draws its road in 3D with js/generated/traverse-ffsd3d.js (three.js), loaded with it alone.
+ * The same content also runs pretty mode ("이쁘니 모드"), the external HUD's layout 2 drawn with Canvas 2D, and HLV mode
+ * ("HLV 모드"), the same road over the whole screen: both in js/generated/traverse-pretty.js (no three.js), from the same
+ * /ws/viz stream. HLV mode draws its road in 3D with js/generated/traverse-ffsd3d.js (three.js), loaded with it alone.
  *
  * This module is part of the always-loaded drive bundle and stays small: the
  * three.js scene, HUD and socket live in js/generated/traverse-live.js and are
@@ -31,7 +31,7 @@ export const TRAVERSE_LIVE_MODES = Object.freeze(["3d", "pretty", "ffsd"]);
 const MODE_BUTTONS = Object.freeze([
   { mode: "3d", id: TRAVERSE_LIVE_START_BUTTON_ID, label: ["start_traverse_live", "3D View"], failed: ["traverse_live_load_failed", "Could not load the 3D view."] },
   { mode: "pretty", id: TRAVERSE_PRETTY_START_BUTTON_ID, label: ["start_traverse_pretty", "Pretty mode"], failed: ["traverse_pretty_load_failed", "Could not load pretty mode."] },
-  { mode: "ffsd", id: TRAVERSE_FFSD_START_BUTTON_ID, label: ["start_traverse_ffsd", "FFSD mode"], failed: ["traverse_ffsd_load_failed", "Could not load FFSD mode."] },
+  { mode: "ffsd", id: TRAVERSE_FFSD_START_BUTTON_ID, label: ["start_traverse_ffsd", "HLV mode"], failed: ["traverse_ffsd_load_failed", "Could not load HLV mode."] },
 ]);
 
 const STYLE_ID = "carrot-traverse-live-content-style";
@@ -159,13 +159,13 @@ export async function loadTraversePrettyRuntime(target = globalThis) {
   return { runtime: target.CarrotTraversePretty, models: null };
 }
 
-/** FFSD mode's 3D road (js/generated/traverse-ffsd3d.js, three.js), or null: it then draws the road flat. */
+/** HLV mode's 3D road (js/generated/traverse-ffsd3d.js, three.js), or null: it then draws the road flat. */
 export async function loadFfsdRoad3d(target = globalThis) {
   try {
     if (!target.CarrotTraverseFfsd3d) await loadScript(target.document, resolveBundleUrl(target, TRAVERSE_FFSD3D_BUNDLE_ID, "/js/generated/traverse-ffsd3d.js"));
     return target.CarrotTraverseFfsd3d?.createRoad || null;
   } catch (error) {
-    target.console?.warn?.("[traverse live] FFSD mode without its 3D road", error);
+    target.console?.warn?.("[traverse live] HLV mode without its 3D road", error);
     return null;
   }
 }
@@ -232,7 +232,7 @@ export function createTraverseLiveContent(options = {}) {
   actions.hidden = true;
   actions.append(fullscreenButton, closeButton);
   root.append(host, panel, actions);
-  // pretty and FFSD mode draw their clock in the top-right corner: the buttons there show for a few seconds after a tap
+  // pretty and HLV mode draw their clock in the top-right corner: the buttons there show for a few seconds after a tap
   let actionsTimer = 0;
   root.addEventListener("pointerdown", () => {
     if (!actions.classList.contains("ctl-actions--auto")) return;
@@ -241,7 +241,7 @@ export function createTraverseLiveContent(options = {}) {
     actionsTimer = (target.setTimeout || setTimeout)(() => { actionsTimer = 0; actions.classList.remove("is-shown"); }, 3500);
   }, true);
 
-  /** How much of the view's top right corner the buttons take now, in px from its right edge: FFSD mode moves its clock out of their way. */
+  /** How much of the view's top right corner the buttons take now, in px from its right edge: HLV mode moves its clock out of their way. */
   const buttonsTake = () => {
     if (actions.hidden || !(actions.classList.contains("is-shown") || actions.contains?.(doc.activeElement))) return 0;
     return Math.max(0, host.getBoundingClientRect().right - actions.getBoundingClientRect().left);
@@ -293,7 +293,7 @@ export function createTraverseLiveContent(options = {}) {
       if (token !== startToken || !active) return false;
       // Same origin by default; CarrotTraverseLiveSocketBase (e.g. "ws://127.0.0.1:8790") is for a local preview / mock comma.
       const socketBase = typeof target.CarrotTraverseLiveSocketBase === "string" ? target.CarrotTraverseLiveSocketBase : undefined;
-      // pretty and FFSD mode's clock sits in the top-right corner; the buttons there show only after a tap (ctl-actions--auto)
+      // pretty and HLV mode's clock sits in the top-right corner; the buttons there show only after a tap (ctl-actions--auto)
       view = mine = runtime.createView({ mode, root: host, models, target, socketBase, insetTopRight: 0, createRoad, buttonsTake });
       view.start();
       return true;
@@ -342,7 +342,7 @@ export function createTraverseLiveContent(options = {}) {
     const slot = driveSlotFor(root);
     if (view && slot) Promise.resolve(toggleSlotFullscreen(slot, target)).finally(() => syncDriveFullscreenButtons(target));
   };
-  // FFSD mode's 3D road is handled by fingers too (view.handled)
+  // HLV mode's 3D road is handled by fingers too (view.handled)
   const taps = { "3d": createTapDetector({ onTap: toggleTap, waitForDoubleMs: 330 }), hand: createTapDetector({ onTap: toggleTap, waitForDoubleMs: 330, slopPx: 8 }), flat: createTapDetector({ onTap: toggleTap }) };
   const tapFor = () => taps[mode] || (view?.handled?.() ? taps.hand : taps.flat);
   const onTapDown = (e) => { if (view) tapFor().down(e); };
@@ -429,7 +429,7 @@ export function installTraverseLiveContentGlobal(target = globalThis, content = 
   return content;
 }
 
-/* The "3D 뷰 시작" (3D View), "이쁘니 모드" (pretty mode) and "FFSD 모드" (FFSD mode) buttons under "Carrot Vision" on the drive
+/* The "3D 뷰 시작" (3D View), "이쁘니 모드" (pretty mode) and "HLV 모드" (HLV mode) buttons under "Carrot Vision" on the drive
  * start screen. */
 export function installTraverseLiveLauncher(target = globalThis) {
   const doc = target.document;

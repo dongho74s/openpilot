@@ -401,7 +401,7 @@ test("the vehicles' files: our Traverse with its lamps, four kinds of clay ones,
 });
 
 // ---------- without WebGL ----------
-test("where the 3D road cannot be had FFSD mode draws it flat", async () => {
+test("where the 3D road cannot be had HLV mode draws it flat", async () => {
   const quiet = { warn() {} }, target = { console: quiet, document: { createElement: () => ({ remove() {} }), head: { appendChild: (script) => setTimeout(() => script.onerror(), 0) } } };
   assert.equal(await loadFfsdRoad3d(target), null);
   assert.equal(await loadFfsdRoad3d({ CarrotTraverseFfsd3d: { createRoad: "it" } }), "it");

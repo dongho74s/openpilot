@@ -534,7 +534,7 @@ class OpenpilotLiveSource:
             told, unread = None, exc
         if unread is not None and not self.__dict__.get("_ffsd_told"):
             self.__dict__["_ffsd_told"] = True
-            print(f"FFSD cluster: the messages cannot be read: {unread}", flush=True)
+            print(f"HLV cluster: the messages cannot be read: {unread}", flush=True)
         # Who steers and who keeps the distance is only known as long as they say so and vouch for it. For a moment without that it
         # is as they had it last; what a message says that is not valid is never shown.
         now, held, shown = time.monotonic(), self.__dict__.setdefault("_ffsd_vouched", {}), {}

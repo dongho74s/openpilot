@@ -48,7 +48,7 @@ test("the other features do not close themselves remotely", () => {
   }
 });
 
-test("the 3D view, pretty mode and FFSD mode do not start remotely", async () => {
+test("the 3D view, pretty mode and HLV mode do not start remotely", async () => {
   for (const remoteAccess of [true, false]) {
     const made = [];
     const element = (tag) => {
@@ -64,7 +64,7 @@ test("the 3D view, pretty mode and FFSD mode do not start remotely", async () =>
       getUIText: (key, fallback) => fallback, setTimeout: () => 0, clearTimeout() {} };
     const content = createTraverseLiveContent({ target, driveContentApi: { create: (_id, spec) => spec } });
     content.mount(element("div"));
-    const buttons = made.filter((el) => el.tag === "button" && /3D View|Pretty mode|FFSD mode/.test(el.textContent || ""));
+    const buttons = made.filter((el) => el.tag === "button" && /3D View|Pretty mode|HLV mode/.test(el.textContent || ""));
     const message = made.find((el) => el.className === "ctl-panel__message");
     assert.equal(buttons.length, 3);
     assert.deepEqual(buttons.map((el) => Boolean(el.hidden)), [remoteAccess, remoteAccess, remoteAccess]);

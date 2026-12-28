@@ -1,7 +1,7 @@
 "use strict";
 
 // Pages opened through remote access (https://<dongle_id>.hyuklee.cc). Everything works there except the drive tab's live
-// views: Carrot Vision, the 3D view, pretty mode and FFSD mode (server/remote_gate.py REMOTE_BLOCKED). The start screen says so
+// views: Carrot Vision, the 3D view, pretty mode and HLV mode (server/remote_gate.py REMOTE_BLOCKED). The start screen says so
 // instead of its buttons (css/pages/drive.css). The server sets bootstrap.remoteAccess only for the remote listener. See
 // docs/carrot_remote_access_20261129.md.
 
@@ -19,7 +19,7 @@ function carrotRemoteMountNotice() {
   note.className = "vision-start-overlay__remote";
   const label = () => {
     note.textContent = getUIText("remote_access_drive_views",
-      "Drive vision, the 3D view, pretty mode and FFSD mode are not shown over remote access. Open this page on the comma's own Wi-Fi or over Tailscale.");
+      "Drive vision, the 3D view, pretty mode and HLV mode are not shown over remote access. Open this page on the comma's own Wi-Fi or over Tailscale.");
   };
   label();
   window.addEventListener("carrot:languagechange", label);

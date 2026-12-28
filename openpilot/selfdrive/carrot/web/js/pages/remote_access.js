@@ -27,7 +27,7 @@ const REMOTE_ACCESS_ERRORS = {
 function renderRemoteAccessPanel() {
   return `<section id="remoteAccessPanel" class="remote-support" aria-label="원격 접속">
     <div class="remote-support__heading"><h3>원격 접속</h3><span id="remoteAccessState" role="status">확인 중</span></div>
-    <p class="remote-support__message">켜 두면 테일스케일이나 핫스팟 없이 어디서든 아래 주소로 이 기기의 웹설정을 열 수 있습니다. 원격으로 열면 원격 비밀번호를 물어보고, 그 뒤에는 주행 탭의 비전·3D 뷰·이쁘니 모드·FFSD 모드만 빼고 터미널·업데이트·재부팅까지 모두 됩니다. 비밀번호를 아는 사람은 누구나 그렇게 할 수 있으니 남이 짐작하기 어려운 것으로 정하세요. 설정은 주행 중에도 바뀌니 운전자가 모르는 변경이 없게 조심하세요.</p>
+    <p class="remote-support__message">켜 두면 테일스케일이나 핫스팟 없이 어디서든 아래 주소로 이 기기의 웹설정을 열 수 있습니다. 원격으로 열면 원격 비밀번호를 물어보고, 그 뒤에는 주행 탭의 비전·3D 뷰·이쁘니 모드·HLV 모드만 빼고 터미널·업데이트·재부팅까지 모두 됩니다. 비밀번호를 아는 사람은 누구나 그렇게 할 수 있으니 남이 짐작하기 어려운 것으로 정하세요. 설정은 주행 중에도 바뀌니 운전자가 모르는 변경이 없게 조심하세요.</p>
     <dl class="remote-support__details">
       <div><dt>주소</dt><dd id="remoteAccessShortUrl">-</dd></div>
       <div><dt>로그인 중</dt><dd id="remoteAccessSessions">-</dd></div>
