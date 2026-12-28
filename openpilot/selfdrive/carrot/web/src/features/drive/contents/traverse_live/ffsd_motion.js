@@ -11,6 +11,7 @@ import { Tracks } from './ffsd_tracks.js';
 import { NOSE_M } from './ffsd_look.js';
 import { RADAR_STALE_S, soundOthers } from './state.js';
 import { LaneChange } from './lane_change.js';
+import { hatchingAt, holdHatching } from './hatching.js';
 
 const CS_LATE_S = 0.015, MODEL_LATE_S = 0.09;       // how old they are when they come, where the comma's times are not known
 const MODEL_AFTER_S = 0.45, SURE_S = 1.5;
@@ -286,14 +287,15 @@ class SteadyPaint extends RoadPaint {
     return { road: paint.length || posts.length || lines || signal || strip || sides.length ? { marks: paint, posts, lines, signal, strip, sides: sides.length ? sides : null, wall, quiet } : null, roads };
   }
   observe(msg) {
-    const pose = this.clock.at(this.takenAt), used = new Set(), road = toldRoad(msg);
+    const pose = this.clock.at(this.takenAt), used = new Set(), road = toldRoad(msg), hatching = [];
     this.onRoad.lose(); this.standing.lose();
     for (const m of (msg.marks || []).slice(0, 200)) {
       if (!m || !sound(m.alpha) || !outline(m.xy)) continue;
       let name = `${m.id}|${m.kind}`;
       while (used.has(name)) name += '+';
       used.add(name);
-      this.onRoad.hear(name, turned(onGround(m.xy, pose)), { kind: m.kind, color: m.color, target: part(m.alpha) });
+      const pts = turned(onGround(m.xy, pose)), o = this.onRoad.hear(name, pts, { kind: m.kind, color: m.color, target: part(m.alpha) });
+      if (m.kind === 'hatch') { o.pts = pts; hatching.push(o); }
     }
     for (const p of (msg.posts || []).slice(0, 80)) {
       if (!p || !(p.x > -20 && p.x < 150 && Math.abs(p.y) < 60 && p.height > 0 && p.height < 100 && sound(p.alpha))) continue;
@@ -301,12 +303,14 @@ class SteadyPaint extends RoadPaint {
       o.height ??= new Follow(o.tall);
     }
     if (road) { this.toldAt = this.t; this.road(road, pose); }
+    holdHatching(hatching, msg, road ? this.lines : null, pose, (x) => this.lines.along_(x));
     this.sides.observe(msg.sides, pose, msg.roadEnd !== undefined && msg.roadEnd !== 0 && !(msg.center?.length > 3));
   }
   moveMarks(dt, middle) {
     const out = [];
     for (const m of this.onRoad.all.values()) {
-      let alpha = m.step(this.clock, dt), x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      let alpha = m.step(this.clock, dt); hatchingAt(m.held, dt, m.out);
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       for (let i = 0; i < m.out.length; i += 2) { const px = m.out[i], py = m.out[i + 1]; if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py; }
       if (m.kind === 'arrow') {
         const under = m.under || 0, near = x0 < FRONT_M + ARROW_AHEAD_M + (under > 0 ? 1 : 0) && Math.abs((y0 + y1) / 2 - middle((x0 + x1) / 2)) < ARROW_BESIDE_M;

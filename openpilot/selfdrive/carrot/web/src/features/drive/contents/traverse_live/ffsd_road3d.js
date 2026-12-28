@@ -17,6 +17,7 @@ import { readMesh } from './ffsd_mesh.js';
 import { PATH_ENDS_M, mouth, pathStop, softly } from './pretty_sides.js';
 
 export const BEHIND_M = -46;                                // how far behind us the road is drawn
+const HATCH_SOFT_M = 0.05;       // the ends of the bars of hatched ground
 const KINDS = ['car', 'truck', 'moto', 'ped'], CHEVRON_MPS = 3.2, POST_MAX = 80;
 const EDGE_IN_M = 0, EDGE_OUT_M = EDGE_WIDE_M, { dash: DASH, width: WIDTH, kerb: KERB, path: PATH_HALF_M, least: LEAST } = FFSD_SHAPE.dark;
 const SMEAR_MOST_M = 0.8, KERB_SMEAR_MOST_M = 1.2, BEND_SMEAR_MOST_M = 0.06, SMEAR_LEAST = 0.45, MANY = 40;       // how far a line is drawn out sideways (one that runs aside keeps its colour), and what is left of it then at least; corners of an outline that is painted as it is
@@ -615,9 +616,10 @@ export class Road3d {
   }
   /** Crosswalks, arrows, stop lines: their near and far edges as the shutter leaves them. grain(x): metres to a pixel x metres ahead. */
   drawMarks(marks, look, grain) {
-    const S = this.marks, soft = edgeSoft(this.flow.v);
+    const S = this.marks, swept = edgeSoft(this.flow.v);
     for (const m of marks) {
       const pts = m.pts, n = pts.length >> 1, [r, g, b, a] = (look.mark[m.color] || look.mark.white).map((c, i) => (i < 3 ? c / 255 : c * m.alpha));
+      const soft = m.kind === 'hatch' ? HATCH_SOFT_M : swept;      // stripe after stripe would run into one, and its rim fall into pieces
       if (n <= MANY) {
         sweep(pts, Math.hypot(soft, 1.5 * grain((m.x0 + m.x1) / 2)), (x0, x1, y0, y1, w0, w1, first) => { S.push(y0, x0, r, g, b, a * w0); S.push(y1, x1, r, g, b, a * w1); if (!first) S.join(); });
         continue;

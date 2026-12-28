@@ -174,3 +174,33 @@ test("ground nobody may drive on is painted a little fainter than the rest, in i
     assert.equal(hatch.filter((m) => m.color === "yellow").length, 30);
   }
 });
+
+test("hatched ground begins at the line that is drawn, and its rim is one, however wrong each message is", () => {
+  const wrong = (n, k, most) => most * Math.sin(n * 2.7 + k), SPEED = 12, met = { pretty: 0, ffsd: 0 }, before = { pretty: new Map(), ffsd: new Map() };
+  const told = (s, n) => {
+    const off = wrong(n, 0, 0.35), near = off - W / 2 - 0.05, far = off - W / 2 - 2.2 + wrong(n, 1, 0.2), z = 20 - s + wrong(n, 2, 0.4), marks = [];
+    for (let x = 0; x < 80; x += 2.5) marks.push({ id: 1 + 2 * x, kind: "hatch", color: "yellow", alpha: 1, xy: [x + z, near, x + z + 0.4, near, x + z - 1.8, far + 0.07, x + z - 2.2, far + 0.07] });
+    for (let x = 0; x < 80; x += 5) marks.push({ id: 1000 + x, kind: "hatch", color: "yellow", alpha: 1, xy: [x + z, far - 0.08, x + z + 5, far - 0.08, x + z + 5, far + 0.08, x + z, far + 0.08] });
+    return { lines: PLAIN, marks, center: Array.from({ length: 12 }, (_, k) => [k * 10 - 10, off]).flat() };
+  };
+  drive(4, told, (view, t, s) => {
+    if (t < 0.8) return;
+    for (const mode of MODES) {
+      const { marks, lines } = view[mode].road, rims = [], now = new Map(), line = (x) => lines.at(lines.lat, x) + lines.offset(0) * Math.sqrt(1 + lines.slopeAt(x) ** 2);
+      for (const m of marks) {
+        const p = [0, 1, 2, 3].map((i) => [m.pts[2 * i], m.pts[2 * i + 1]]), right = p.filter((c) => c[1] > Math.max(...p.map((v) => v[1])) - 0.3);
+        if (m.x0 < 0 || m.x1 > 45) continue;
+        if (m.x1 - m.x0 > 4) { rims.push(p); continue; }
+        for (const [x, y] of right) assert.ok(near(line(x) - y, 0.05, 0.03), `${mode} ${t.toFixed(2)} s, ${x.toFixed(1)} m: ${(line(x) - y).toFixed(3)}`);
+        met[mode]++;
+      }
+      rims.sort((a, b) => a[0][0] - b[0][0]);
+      const ends = (p) => { const x = [...p].sort((a, b) => a[0] - b[0]); return [x.slice(0, 2), x.slice(2)].map((two) => two.sort((a, b) => a[1] - b[1]).flat()); };
+      const all = rims.map(ends).sort((a, b) => a[0][0] - b[0][0]);
+      for (let i = 1; i < all.length; i++) assert.ok(all[i][0].every((v, k) => near(v, all[i - 1][1][k], 0.03)), `${mode} ${t.toFixed(2)} s: a rim in pieces`);
+      if (all.length) { now.set("rim", all[0][0][1]); }
+      before[mode] = now;
+    }
+  }, { v: SPEED });
+  for (const mode of MODES) assert.ok(met[mode] > 1000, `${mode} ${met[mode]}`);
+});

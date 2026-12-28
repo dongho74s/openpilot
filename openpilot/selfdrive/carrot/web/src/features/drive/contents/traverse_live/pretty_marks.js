@@ -10,6 +10,7 @@ import { EDGE_OUT_M, FRONT_M, ROAD_NEAR_M, SCENE_FAR_M, SHAPE, approach, ease, f
   sceneDepth, sceneHeading, smooth } from './pretty_model.js';
 import { Curve, Gaps, SideRoads, across, runsWithout } from './pretty_sides.js';
 import { BENDS_MOST, LaneEnds, grounded, laneEnds, sameEnds } from './lane_ends.js';
+import { hatchingAt, holdHatching } from './hatching.js';
 
 export const MARKS_FRESH_S = 0.5;       // no message for this long, or an invalid one: the marks fade away
 export const PICTURE_MAX_S = 0.7;       // and a picture older than this says nothing any more, however late or often its message comes
@@ -195,7 +196,7 @@ export class RoadLines {
     for (const rim of this.rims) rim.room(n);
   }
   reset() {
-    this.count = 0; this.on = false; for (const rim of this.rims) rim.reset(); this.off.fill(0); this.width = this.wide = 3.4; this.show = 0; this.tracks = []; this.openings.clear(); this.finish.clear(); this.cuts = 0; this.end = null; this.whole = true; this.ended = false; this.driven = 0;
+    this.count = 0; this.lanes = 0; this.on = false; for (const rim of this.rims) rim.reset(); this.off.fill(0); this.width = this.wide = 3.4; this.show = 0; this.tracks = []; this.openings.clear(); this.finish.clear(); this.cuts = 0; this.end = null; this.whole = true; this.ended = false; this.driven = 0;
     this.solids = 0; this.dashes = 0; this.left = 0; this.right = 1; this.strokes.length = 0;
   }
 
@@ -250,7 +251,7 @@ export class RoadLines {
     if (seen) {
       const lanes = Math.round((this.lat[this.i10] - was) / wide);
       for (let j = 0; j < n; j++) this.off[j] += lanes * this.width - this.lat[j];
-      if (lanes) { for (const o of this.tracks) o.place -= lanes; this.left -= lanes; this.right -= lanes; }
+      if (lanes) { for (const o of this.tracks) o.place -= lanes; this.left -= lanes; this.right -= lanes; this.lanes += lanes; }
       this.tellRims(msg, xy.length >> 1, lanes * this.width);
     } else { this.off.fill(0); this.width = wide; this.tracks = []; this.openings.clear(); this.finish.clear(); for (const rim of rims) rim.gaps.clear(); this.tellRims(msg, xy.length >> 1, null); }
     this.wide = wide;
@@ -811,6 +812,7 @@ export class RoadPaint {
         const dx = old.cx + old.ox - cx, dy = old.cy + old.oy - cy, moved = Math.hypot(dx, dy) > SHIFT_MAX_M;
         track.alpha = old.alpha; track.vis = moved ? 0 : old.vis;
         if (!moved) { track.ox = dx; track.oy = dy; }
+        track.held = moved ? null : old.held;
       }
       this.marks.set(key, track);
     }
@@ -828,7 +830,9 @@ export class RoadPaint {
       }
       this.posts.set(p.id, track);
     }
-    this.lines.observe(msg, pose, this.ego); this.sides.observe(msg.sides, pose, msg.roadEnd !== undefined && msg.roadEnd !== 0 && !(msg.center?.length > 3));
+    this.lines.observe(msg, pose, this.ego);
+    holdHatching([...this.marks.values()].filter((m) => m.on && m.kind === 'hatch'), msg, this.lines, pose, (x) => x + pose.s);
+    this.sides.observe(msg.sides, pose, msg.roadEnd !== undefined && msg.roadEnd !== 0 && !(msg.center?.length > 3));
   }
 
   /** The marks from where the car is now: [{ kind, color, alpha, pts: [x, y, ...], x0, x1, y0, y1 }]. middle(x): our lane's, there. */
@@ -840,9 +844,11 @@ export class RoadPaint {
       m.vis = approach(m.vis, m.on ? 1 : 0, dt, m.on ? FADE_IN_S : FADE_OUT_S);
       if (!m.on && m.vis <= 0) { this.marks.delete(key); continue; }
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      const beside = hatchingAt(m.held, dt, m.out);
       for (let i = 0; i < m.pts.length; i += 2) {
-        const dx = m.pts[i] + m.ox - x, dy = m.pts[i + 1] + m.oy - y, px = dx * c - dy * s, py = dx * s + dy * c;
-        m.out[i] = px; m.out[i + 1] = py;
+        const dx = m.pts[i] + m.ox - x, dy = m.pts[i + 1] + m.oy - y;
+        if (!beside) { m.out[i] = dx * c - dy * s; m.out[i + 1] = dx * s + dy * c; }
+        const px = m.out[i], py = m.out[i + 1];
         if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
       }
       if (m.kind === 'arrow') {
