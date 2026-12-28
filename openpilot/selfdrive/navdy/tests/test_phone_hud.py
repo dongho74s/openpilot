@@ -101,6 +101,41 @@ def test_camera_frames(name, expected):
   assert (ack['cameraSpeedKph'], ack['cameraType'], ack['cameraDistance']) == (0, 'fixed', '')
 
 
+def tmap_camera_frame(title, subtitle, message):
+  """TMAP's NavdyDirectBridge.buildFramedNotification: like the bridge's frame, but named "Tmap"."""
+  body = bytearray()
+  proto._write_varint_field(body, 1, 47001)
+  proto._write_varint_field(body, 2, 0)
+  for field, text in ((3, title), (4, subtitle), (5, message), (6, 'com.navdy.carrot.test'),
+                      (11, 'CARROT_NAVDY_CAMERA_TEST')):
+    proto._write_bytes_field(body, field, text.encode())
+  proto._write_varint_field(body, 12, 1)
+  proto._write_bytes_field(body, 13, b'Tmap')
+  return encode_event(proto.TYPE_NOTIFICATION, proto.EXTENSION_NOTIFICATION, bytes(body))
+
+
+def test_tmap_section_camera_carries_its_phase_and_naver_does_not():
+  hud, clock = make_hud()
+  feed(hud, FRAMES['guidance'])
+  feed(hud, FRAMES['camera_section'])   # Naver through the bridge, with the same message text
+  assert hud.ack({})['cameraType'] == 'section' and 'cameraSection' not in hud.ack({})
+  for phase, distance in ((1, 480), (2, 12345), (3, 90)):
+    feed(hud, tmap_camera_frame('Camera 50', f'{distance} m', f'Tmap Section Camera {phase}'))
+    ack = hud.ack({})
+    assert (ack['cameraSpeedKph'], ack['cameraSection']) == (50, {'phase': phase, 'distanceM': distance})
+  tracker = FeedbackTracker()
+  assert tracker.accept(ack, clock.t, clock.t, wall=WALL / 1000)
+  speed = tracker.snapshot(clock.t).speed
+  assert (speed.section_active, speed.section_speed_limit_kph, speed.section_remaining_distance_m) == (True, 50, 90)
+  feed(hud, tmap_camera_frame('Camera 50', '300 m', 'Tmap Mobile Camera SDI 7'))
+  assert hud.ack({})['cameraSection'] == {'phase': 0, 'distanceM': 0}
+  feed(hud, FRAMES['camera_mobile'])
+  assert 'cameraSection' not in hud.ack({}), 'Naver again'
+  feed(hud, tmap_camera_frame('Camera 50', '300 m', 'Tmap Section Camera 2'))
+  clock.t += 6
+  assert 'cameraSection' not in hud.ack({}), 'it lasts as long as the camera'
+
+
 def test_camera_heuristics_follow_the_hud():
   camera = phone_hud.CameraState
   assert camera.is_camera(note(title='과속 카메라 70'))

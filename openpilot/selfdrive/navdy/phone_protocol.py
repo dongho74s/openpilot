@@ -117,6 +117,7 @@ class Notification:
   message: str | None
   app_id: str | None
   source_id: str | None
+  app_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -147,7 +148,7 @@ def parse_notification(payload: bytes) -> Notification:
     values[field] = value
   ident = values.get(1)
   return Notification(ident if isinstance(ident, int) else None,
-                      *(_text(values[k]) if k in values else None for k in (3, 4, 5, 6, 11)))
+                      *(_text(values[k]) if k in values else None for k in (3, 4, 5, 6, 11, 13)))
 
 
 def parse_event(body: bytes) -> Event:

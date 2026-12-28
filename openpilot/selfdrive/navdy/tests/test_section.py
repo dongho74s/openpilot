@@ -190,3 +190,130 @@ def test_off_route_flag_follows_the_latest_frame():
   assert tracker.section_end(10) == 'off_route'
   tracker.accept(section_packet(2), 10.1, 10.1)
   assert tracker.section_end(10.1) == ''
+
+
+def tmap_packet(sequence=1, phase=2, distance=1500, limit=50, guided=True, relay=True):
+  """TMAP 11.8.4 over Bluetooth: guidance.section stays inactive and only the camera notification tells the section."""
+  value = section_packet(sequence, active=False, limitKph=0, distanceM=0)
+  if not relay:
+    del value['navigationFeedback']['guidance']['section']
+  value['navigationFeedback']['guidance']['active'] = guided
+  value.update(cameraType='section', cameraSource='trafficNotification', cameraSpeedKph=limit,
+               cameraDistance=f'{distance / 1000:.1f}km' if distance >= 1000 else f'{distance} m',
+               cameraSection={'phase': phase, 'distanceM': distance})
+  return value
+
+
+@pytest.mark.parametrize('phase', [2, 3])
+@pytest.mark.parametrize('guided', [True, False])
+@pytest.mark.parametrize('relay', [True, False])
+def test_tmap_section_camera_inside_is_the_section(phase, guided, relay):
+  tracker = FeedbackTracker()
+  tracker.accept(tmap_packet(1, phase, 12345, guided=guided, relay=relay), 10, 10)
+  speed = tracker.snapshot(10).speed
+  assert speed.section_active and not speed.sdi_present
+  assert (speed.section_speed_limit_kph, speed.section_remaining_distance_m) == (50, 12345)
+  tracker.accept(tmap_packet(2, phase, 12320, guided=guided, relay=relay), 11, 11)
+  newer = tracker.snapshot(11).speed
+  assert newer.section_remaining_distance_m == 12320 and newer.sequence > speed.sequence
+  assert newer.section_session_id == speed.section_session_id
+
+
+def test_tmap_section_camera_ahead_is_the_start_camera():
+  tracker = FeedbackTracker()
+  tracker.accept(tmap_packet(1, 1, 600), 10, 10)
+  speed = tracker.snapshot(10).speed
+  assert not speed.section_active
+  assert (speed.sdi_present, speed.sdi_type, speed.sdi_speed_limit_kph, speed.sdi_distance_m) == (True, 2, 50, 600)
+
+
+def test_the_phones_own_section_wins_over_its_section_camera():
+  tracker = FeedbackTracker()
+  value = section_packet()
+  value.update(cameraType='section', cameraSpeedKph=50, cameraDistance='900 m',
+               cameraSection={'phase': 1, 'distanceM': 900})
+  tracker.accept(value, 10, 10)
+  speed = tracker.snapshot(10).speed
+  assert (speed.section_active, speed.section_speed_limit_kph, speed.section_remaining_distance_m) == (True, 110, 7899)
+  assert not speed.sdi_present
+
+
+@pytest.mark.parametrize('bad', [
+  None, 2, {}, {'phase': 0, 'distanceM': 100}, {'phase': 4, 'distanceM': 100}, {'phase': True, 'distanceM': 100},
+  {'phase': 2}, {'phase': 2, 'distanceM': 0}, {'phase': 2, 'distanceM': 100001}, {'phase': 2, 'distanceM': 100.0},
+])
+def test_a_section_camera_without_a_valid_phase_is_still_dropped(bad):
+  tracker = FeedbackTracker()
+  value = tmap_packet()
+  value['cameraSection'] = bad
+  tracker.accept(value, 10, 10)
+  speed = tracker.snapshot(10).speed
+  assert not speed.section_active and not speed.sdi_present
+
+
+@pytest.mark.parametrize('guided', [True, False])
+def test_tmap_section_camera_end_and_guidance_stop(guided):
+  tracker = FeedbackTracker()
+  tracker.accept(tmap_packet(1, guided=guided), 10, 10)
+  assert tracker.snapshot(10).speed.section_active
+  value = tmap_packet(2, guided=False)
+  value.update(cameraType='fixed', cameraSpeedKph=0, cameraDistance='')
+  del value['cameraSection']
+  tracker.accept(value, 10.1, 10.1)
+  assert not tracker.snapshot(10.1).speed.section_active
+  # A stopped route ends the section; a drive without a destination never had one to stop.
+  assert tracker.section_end(10.1) == ('stopped' if guided else '')
+
+
+def test_another_tmap_camera_does_not_end_the_section_it_covers():
+  tracker = FeedbackTracker()
+  other = {'cameraType': 'mobile', 'cameraSpeedKph': 50, 'cameraDistance': '300 m',
+           'cameraSection': {'phase': 0, 'distanceM': 0}}
+  tracker.accept(tmap_packet(1) | other, 10, 10)
+  speed = tracker.snapshot(10).speed
+  assert not speed.section_active and speed.sdi_type == 7   # no section told before it
+  tracker.accept(tmap_packet(2, 2, 3000), 11, 11)
+  told = tracker.snapshot(11).speed
+  for i, distance in enumerate((300, 200, 100)):
+    tracker.accept(tmap_packet(3 + i) | other | {'cameraDistance': f'{distance} m'}, 12 + i, 12 + i)
+    speed = tracker.snapshot(12 + i).speed
+    assert (speed.sdi_type, speed.sdi_distance_m) == (7, distance)
+    assert (speed.section_active, speed.section_remaining_distance_m) == (True, told.section_remaining_distance_m)
+  tracker.accept(tmap_packet(6, 2, 2600), 15, 15)
+  assert tracker.snapshot(15).speed.section_remaining_distance_m == 2600
+  value = tmap_packet(7) | {'cameraType': 'fixed', 'cameraSpeedKph': 0, 'cameraDistance': ''}   # TMAP: no camera
+  del value['cameraSection']
+  tracker.accept(value, 16, 16)
+  assert not tracker.snapshot(16).speed.section_active
+  tracker.accept(tmap_packet(8) | other, 17, 17)
+  assert not tracker.snapshot(17).speed.section_active, 'an ended section does not come back'
+
+
+def test_a_covered_section_ends_with_the_phones_own_section():
+  tracker = FeedbackTracker()
+  other = {'cameraType': 'mobile', 'cameraSpeedKph': 50, 'cameraDistance': '300 m',
+           'cameraSection': {'phase': 0, 'distanceM': 0}}
+  own = {'active': True, 'limitKph': 50, 'distanceM': 3000}
+  value = tmap_packet(1, 2, 3000)
+  value['navigationFeedback']['guidance']['section'].update(own)
+  tracker.accept(value, 10, 10)
+  value = tmap_packet(2) | other
+  value['navigationFeedback']['guidance']['section'].update(own, distanceM=40)
+  tracker.accept(value, 11, 11)
+  assert tracker.snapshot(11).speed.section_remaining_distance_m == 40
+  tracker.accept(tmap_packet(3) | other, 12, 12)
+  speed = tracker.snapshot(12).speed
+  assert not speed.section_active and speed.sdi_type == 7
+
+
+@pytest.mark.parametrize('restart', [False, True])
+def test_a_covered_section_does_not_outlive_the_link_or_the_phone_app(restart):
+  tracker = FeedbackTracker()
+  tracker.accept(tmap_packet(1, 2, 3000), 10, 10)
+  value = tmap_packet(2) | {'cameraType': 'mobile', 'cameraDistance': '300 m', 'cameraSection': {'phase': 0, 'distanceM': 0}}
+  at = 11 if restart else 60
+  if restart:
+    value['navigationFeedback']['session'] = 'restarted'
+  tracker.accept(value, at, at)
+  speed = tracker.snapshot(at).speed
+  assert speed.sdi_type == 7 and not speed.section_active

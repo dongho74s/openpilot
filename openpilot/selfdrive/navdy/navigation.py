@@ -43,6 +43,24 @@ def camera_distance(value):
   return int(distance) if 0 < distance <= 10000 else None
 
 
+def camera_section(packet, previous=None):
+  """TMAP's own section camera (PhoneHud's cameraSection) as (phase, limit, distance), or None.
+
+  While TMAP shows another camera inside a section, the section stays as it was last told (previous): Carrot counts its
+  distance down, and TMAP clears the camera or tells the section again."""
+  value, limit = packet.get('cameraSection'), packet.get('cameraSpeedKph')
+  if not isinstance(value, dict) or packet.get('cameraSource') != 'trafficNotification':
+    return None
+  phase, distance = value.get('phase'), value.get('distanceM')
+  if packet.get('cameraType') in ('fixed', 'mobile') and type(phase) is int and phase == 0:
+    return previous if previous is not None and previous[0] in (2, 3) else None
+  if packet.get('cameraType') != 'section' or type(limit) is not int or not 20 <= limit <= 140:
+    return None
+  if type(phase) is not int or not 1 <= phase <= 3 or type(distance) is not int or not 0 < distance <= 100000:
+    return None
+  return phase, limit, distance
+
+
 # Route preview (TMAP RoadPreviewSender, Naver through the phone bridge): the phone matches its position to the route
 # and samples the next 400 m every 5 m as east/north offsets in metres from that point, once per second.
 PREVIEW_MAX_AGE = 2.5
@@ -147,6 +165,9 @@ class FeedbackTracker:
     self.revision = 0
     self.revisions = {'road': 0, 'guidance': 0, 'camera': 0}
     self.camera = None
+    self.camera_section = None   # camera_section() of the latest packet
+    # The camera section was last seen without a guided route: "guidance is not active" is then no news, not its end.
+    self.section_unguided = False
     self.extended = False
     self.speed_signature = None
     self.speed_sequence = 0
@@ -283,6 +304,7 @@ class FeedbackTracker:
       return False
     if received_at - self.received_at >= LINK_TTL:
       self.section.clear()
+      self.camera_section = None
     self.received_at = received_at
     self.extended = 'navigationFeedback' in packet
     received_wall = (time.time() if wall is None else wall) - (now - received_at)
@@ -296,6 +318,7 @@ class FeedbackTracker:
     if self.sequences.get('guidance', ('',))[0] != old_session:
       self.section.clear()
       self.section.supported = False
+      self.camera_section = None
     raw_guidance, captured, deadline = self.components.get('guidance', (None, received_at, received_at))
     self.section.accept(raw_guidance.get('guidance') if raw_guidance else None,
                         received_at - captured, deadline, received_at)
@@ -317,8 +340,10 @@ class FeedbackTracker:
     if (packet.get('cameraSource') == 'trafficNotification' and kind is not None
         and type(speed) is int and 20 <= speed <= 140 and distance is not None):
       camera = (kind, speed, distance)
-    if self.camera != camera:
-      self.camera = camera
+    # An active guidance.section tells the section and its end itself: nothing to remember then.
+    section = camera_section(packet, None if self.section.snapshot(received_at) else self.camera_section)
+    if self.camera != camera or self.camera_section != section:
+      self.camera, self.camera_section = camera, section
       self.revision += 1
       self.revisions['camera'] += 1
     return True
@@ -390,7 +415,7 @@ class FeedbackTracker:
     if not isinstance(guidance, dict):
       return ''
     if guidance.get('active') is False:
-      return 'stopped'
+      return '' if self.section_unguided else 'stopped'
     return 'off_route' if self.section.off_route else ''
 
   def snapshot(self, now):
@@ -413,6 +438,19 @@ class FeedbackTracker:
     # An upgraded source owns section validity, including its explicit clear.
     if self.section.supported and camera is not None and camera[0] == 4:
       camera = None
+    if guidance:
+      self.section_unguided = False
+    if section is None and self.camera_section is not None:
+      # TMAP 11.8.4 leaves guidance.section inactive on a guided route, and sends no guidance without one; its section
+      # camera still says where the section starts and how much of it is left.
+      phase, limit, distance = self.camera_section
+      if phase == 1:
+        camera = (2, limit, distance) if distance <= 10000 else None
+      else:
+        section = ('tmap-camera', limit, distance)
+        if camera is not None and camera[0] == 4:
+          camera = None
+        self.section_unguided = not guidance
     revision = self.revisions['guidance']
     sdi = guidance.get('sdi')
     # display only: the SDI slot's sign, whatever its kind (not part of the speed signature or any control input)

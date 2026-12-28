@@ -6,7 +6,7 @@ import pytest
 from openpilot.selfdrive.carrot.carrot_serv import CarrotServ, NAVI_SOURCE_NAVDY
 from openpilot.selfdrive.carrot.tests.test_deceleration_candidates import make_serv, publish
 from openpilot.selfdrive.navdy.navigation import FeedbackTracker
-from openpilot.selfdrive.navdy.tests.test_section import section_packet
+from openpilot.selfdrive.navdy.tests.test_section import section_packet, tmap_packet
 
 
 def test_actual_phone_json_types_reach_published_section_and_clear(monkeypatch):
@@ -362,3 +362,51 @@ def test_gas_floor_from_lower_curve_cannot_lift_target_above_section(monkeypatch
   for result in (pressed, released):
     assert result.desiredSpeed <= 80
     assert any(c.source == 'section' for c in result.decelerationCandidates)
+
+
+@pytest.mark.parametrize('guided', [True, False])
+def test_tmap_bluetooth_section_caps_the_reported_50_zone(monkeypatch, guided):
+  """A driver set 60 on a 50 km/h section with TMAP over Bluetooth, and the car kept driving at 60."""
+  serv, sm, pm, sent, tracker, clock = setup(monkeypatch)
+  start, end = 400., 2400.
+  speeds, before = {}, None
+  for i in range(int((end + 100) / 5)):   # 60 km/h, a frame every 5 m, a phone packet every fourth frame
+    travelled = i * 5.
+    clock[0] = 10 + i * .3
+    sm['selfdriveState'].distanceTraveled = travelled
+    if i % 4 == 0:
+      left = end - travelled
+      phase, distance = (1, start - travelled) if travelled < start else (2 if left > 300 else 3, left)
+      value = tmap_packet(i + 1, phase, max(1, int(distance)), guided=guided)
+      if left <= 0:
+        value.update(cameraType='fixed', cameraSpeedKph=0, cameraDistance='')
+        del value['cameraSection']
+      tracker.accept(value, clock[0], clock[0])
+    result = publish(serv, sm, pm, sent)
+    speeds[travelled] = result.desiredSpeed
+    if travelled < start - 10:
+      assert (result.xSpdType, result.xSpdLimit) == (2, 50)
+      assert before is None or result.desiredSpeed <= before, 'slower the closer the start gets'
+      before = result.desiredSpeed
+    elif start + 20 <= travelled < end - 10:
+      assert (result.desiredSource, result.desiredSpeed, result.xSpdType) == ('section', 50, 4)
+      assert abs(result.xSpdDist - (end - travelled)) <= 5
+  assert speeds[0.] > 60 and speeds[start - 15] <= 50
+  assert speeds[end + 50] == 200 and serv.navdy_section_hold is None
+
+
+@pytest.mark.parametrize('guided', [True, False])
+def test_tmap_bluetooth_section_is_held_through_a_gps_loss(monkeypatch, guided):
+  serv, sm, pm, sent, tracker, clock = setup(monkeypatch)
+  tracker.accept(tmap_packet(1, 2, 3000, guided=guided), 10, 10)
+  assert publish(serv, sm, pm, sent).desiredSource == 'section'
+  for i in range(1, 30):   # the camera notification stops with 3 km left, guidance goes on
+    clock[0] = 10 + i * .1
+    value = tmap_packet(1 + i, guided=guided)
+    value.update(cameraType='fixed', cameraSpeedKph=0, cameraDistance='')
+    del value['cameraSection'], value['roadPreview']
+    sm['selfdriveState'].distanceTraveled = i * 1.4
+    tracker.accept(value, clock[0], clock[0])
+    result = publish(serv, sm, pm, sent)
+    assert (result.desiredSource, result.desiredSpeed) == ('section', 50)
+  assert serv.navdy_section_hold is not None

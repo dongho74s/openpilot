@@ -72,6 +72,8 @@ The related settings are `AutoNaviSpeedCtrlMode`, `AutoNaviSpeedCtrlEnd`, `AutoN
 
 The event type, limit, and distance must all be valid. An average-speed zone retains its target until the end distance; mobile-camera events are used only in mode `3`.
 
+Phone TMAP connected directly over Bluetooth (`CarrotNaviSource=2`) also tells a section by its section camera notification. Before the start it slows by distance like an ordinary speed camera; inside, the section limit is kept until the section ends, also while TMAP shows another camera inside the section instead. Keeping the limit inside a section on a drive without a destination needs the app drawer TMAP built on 2026-12-28 or later.
+
 With Navdy navigation, phone navigation can briefly stop reporting the section and the road limit when it loses GPS, for example in a tunnel. The last section limit is then kept for the remaining distance, which is counted down by vehicle travel. The hold ends when:
 
 - the remaining distance is used up.

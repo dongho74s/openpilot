@@ -277,9 +277,20 @@ def _has(text, *needles):
   return any(needle in text for needle in needles)
 
 
+# TMAP's own app name on its camera notifications; the phone bridge sends Naver's as "Wayon Navigation".
+TMAP_APP_NAME = 'Tmap'
+TMAP_SECTION = re.compile(r'Tmap Section Camera ([123])')
+TMAP_DISTANCE = re.compile(r'(\d{1,6}) m')
+
+
 class CameraState:
   """TrafficIncidentWidgetPresenter (v198): the last enforcement camera notification, cleared by "Camera Clear" /
-  "No camera" and 6 s after the last camera notification."""
+  "No camera" and 6 s after the last camera notification.
+
+  Not in the HUD: cameraSection, the phase and unrounded distance of a section notification from TMAP itself. While a
+  destination is guided, TMAP 11.8.4 reports a section only this way (its nSdiBlockType: 1 ahead of the start, with the
+  distance to the start; 2 inside and 3 near the end, with the distance left), and guidance.section stays inactive.
+  Another TMAP camera has phase 0: TMAP shows one camera at a time, so a section it covers is not over."""
   EXPIRE_MS = 6000
   NONE = {'cameraSpeedKph': 0, 'cameraSource': 'trafficNotification', 'cameraType': 'fixed', 'cameraDistance': ''}
 
@@ -324,8 +335,15 @@ class CameraState:
     if 'km' not in distance.lower() and digits and len(digits) <= 9 and int(digits) >= 1000:
       tenths = (int(digits) + 50) // 100
       distance = f'{tenths // 10}.{tenths % 10}km'
-    return {'cameraSpeedKph': abs(speed), 'cameraSource': 'trafficNotification', 'cameraType': kind,
-            'cameraDistance': distance}
+    result = {'cameraSpeedKph': abs(speed), 'cameraSource': 'trafficNotification', 'cameraType': kind,
+              'cameraDistance': distance}
+    if note.app_name == TMAP_APP_NAME:
+      phase, remaining = TMAP_SECTION.fullmatch(note.message or ''), TMAP_DISTANCE.fullmatch(note.subtitle or '')
+      if kind != 'section':
+        result['cameraSection'] = {'phase': 0, 'distanceM': 0}
+      elif phase is not None and remaining is not None:
+        result['cameraSection'] = {'phase': int(phase[1]), 'distanceM': int(remaining[1])}
+    return result
 
 
 class MusicState:
