@@ -784,3 +784,13 @@ reusable plane textures rather than expanding to RGBA.
 USB frame upload runs in no-ACK mode by default because some TURZX panels accept
 image data but never return a frame-upload response. Use `--usb-wait-frame-ack`
 only when testing a panel/driver combination known to reply after each frame.
+
+## 주변 차 표시 (카메라 추정)
+
+전방 레이더 트랙도 GM 순정 카메라 물체도 콤마에 오지 않는 차(트레일블레이저)는 앞차만 그려졌습니다. 이런 차에서는
+`vehicle_class_shadow.py`가 도로 카메라에서 찾은 차의 위치를 추정하고 `cluster_camera_cars.py`가 이어서 그립니다. 표시 전용입니다.
+
+- 켜기: `bash /data/openpilot/tools/get_vehicle_model.sh` 한 번(모델 3.6MB를 받고 켬). 끄기: 끝에 `off`.
+- 표시 모드 0, 4, 8, 10에 나옵니다. 레이더 트랙이나 순정 카메라 물체가 있으면 그것을 쓰고 추정은 하지 않습니다.
+- 초당 최대 2번 찾고, 두 번 잡힌 차부터 그립니다. 거리는 추정값이라 멀수록 부정확합니다.
+- 좁은 도로 카메라만 보므로 옆 차로 차는 약 10m 앞부터 보입니다. 바로 옆과 뒤는 사각지대 신호가 그립니다.

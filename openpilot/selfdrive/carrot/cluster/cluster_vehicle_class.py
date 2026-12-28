@@ -6,9 +6,10 @@ file is absent or stale and the monitor simply keeps drawing cars. The
 detections only choose the sprite of a vehicle the monitor already draws
 (lead, radar track, model adjacent-lane car) by projected bearing plus a
 plausible box width at that range -- the same match pretty mode uses
-(vehicle_class_shadow.match_kind / state.js vehicleClassKind). They never
-add a vehicle of their own: a box has no measured range, so an unmatched
-detection must not become a phantom car, motorcycle or person.
+(vehicle_class_shadow.match_kind / state.js vehicleClassKind). These boxes
+add no vehicle of their own. The cars around us that nothing else reports are
+added apart from them, from the same file's estimated places and only after
+two sightings: cluster_camera_cars.py.
 """
 from __future__ import annotations
 
@@ -36,6 +37,8 @@ def _parse_record(record):
   recorded = record.get("recorded_monotonic_ns")
   if not isinstance(recorded, int):
     return (), None
+  frac = record.get("focal_frac")   # boxes of another road camera (os04c10), as this one would have seen them
+  zoom = FOCAL_FRAC / frac if isinstance(frac, float) and 0.5 < frac < 3.0 else 1.0
   dets = []
   for d in record.get("detections") or []:
     if not isinstance(d, dict) or d.get("voted_kind") not in KINDS:
@@ -45,7 +48,7 @@ def _parse_record(record):
     except (KeyError, TypeError, ValueError):
       continue
     if 0.0 <= cx <= 1.0 and 0.0 < w <= 1.0 and 0.0 <= conf <= 1.0:
-      dets.append(VehicleClassDetection(d["voted_kind"], cx, w, conf))
+      dets.append(VehicleClassDetection(d["voted_kind"], 0.5 + (cx - 0.5) * zoom, w * zoom, conf))
   return tuple(dets[:12]), recorded
 
 
@@ -88,6 +91,7 @@ class VehicleClassReader:
     self.next_read = 0.0
     self.mtime_ns: int | None = None
     self.recorded_ns: int | None = None
+    self.record: dict | None = None   # as written, for cluster_camera_cars.py (it checks the age itself)
     self.value: tuple[VehicleClassDetection, ...] = ()
 
   def read(self) -> tuple[VehicleClassDetection, ...]:
@@ -101,7 +105,9 @@ class VehicleClassReader:
           with open(self.path) as f:
             record = json.load(f)
           self.value, self.recorded_ns = _parse_record(record)
+          self.record = record if self.recorded_ns is not None else None
       except (OSError, ValueError, TypeError):
+        self.record = None
         self.mtime_ns, self.recorded_ns, self.value = None, None, ()
     if self.recorded_ns is None or not 0 <= self.mono_ns() - self.recorded_ns <= VEHICLE_CLASS_MAX_AGE_NS:
       return ()

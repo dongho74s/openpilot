@@ -353,6 +353,7 @@ class CameraObject:
     width_m: float
     kind: str
     oncoming: bool = False
+    estimated: bool = False  # placed from the road camera's picture (cluster_camera_cars.py), not measured
 
 
 @dataclass(frozen=True, slots=True)

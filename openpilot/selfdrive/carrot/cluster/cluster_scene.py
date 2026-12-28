@@ -2560,12 +2560,14 @@ def detected_vehicles_with_camera_kinds(
     motorcycle none either, so the camera reports ObjDir=0 for both and they read as "oncoming": skipping
     them is why people never appeared on the driving screen while cars did. Their lateral is measured
     (azimuth + range), so the drawn position is their true position. This matches the pretty view, which
-    exempts people from oncoming (pretty_view.js)."""
+    exempts people from oncoming (pretty_view.js).
+
+    Estimated objects (cluster_camera_cars.py) are added as cars too: they exist only where no radar draws the cars."""
     if not camera_objects:
         return vehicles
     objects = tuple(
         obj for obj in camera_objects
-        if obj.kind in CAMERA_KIND_DRAWN_KINDS
+        if (obj.kind in CAMERA_KIND_DRAWN_KINDS or obj.estimated)
         and (not obj.oncoming or obj.kind in CAMERA_KIND_ONCOMING_EXEMPT_KINDS)
     )
     if not objects:

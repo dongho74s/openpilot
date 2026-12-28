@@ -597,6 +597,7 @@ class CarCandidate:
   kind: str = "car"
   confirmed: bool = True    # False: a radar track the camera does not cover, drawn after RADAR_HOLD_S
   zone: bool = False        # a stand-in for a car the blind-spot zone reports
+  estimated: bool = False   # placed from the picture (CameraObject.estimated): ahead of us, never the zone's car
 
 
 def camera_kind_at(objects, forward_m: float, lateral_m: float) -> tuple[int, str] | None:
@@ -694,7 +695,7 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
     blindspot = obj.kind != "ped" and obj.forward_m < 8.0 and (
       (state.left_blindspot and obj.lateral_m < -1.5) or (state.right_blindspot and obj.lateral_m > 1.5))
     out.append(CarCandidate(f"c{obj.object_id}", obj.forward_m, obj.lateral_m, speed_mps, blindspot=blindspot,
-                            kind=obj.kind))
+                            kind=obj.kind, estimated=obj.estimated))
   return out
 
 
@@ -1070,6 +1071,7 @@ class Layout2Smoother:
     the zone's closing speed. When a tracked car takes the place (it overtook us) or the zone goes dark, the stand-in
     stops: the smoother coasts it on and a tracked car near it takes it over (BSM_TAKEOVER_*)."""
     ego_mps = max(0.0, float(state.speed_kph or 0.0) / 3.6)
+    ahead = {self.alias.get(c.key, c.key) for c in candidates if c.estimated}  # still in the picture: not beside us
     out = []
     zones = ((state.left_blindspot, getattr(state, "left_blindspot_state", "none"),
               float(getattr(state, "left_blindspot_kph", 0.0) or 0.0)),
@@ -1077,7 +1079,7 @@ class Layout2Smoother:
               float(getattr(state, "right_blindspot_kph", 0.0) or 0.0)))
     for index, (lit, zone_state, kph) in enumerate(zones):
       sign = -1.0 if index == 0 else 1.0
-      covered = any(not c.zone and 1.6 < sign * c.lateral_m < 6.0 and -8.0 < c.forward_m < BSM_COVER_FORWARD_M
+      covered = any(not c.zone and not c.estimated and 1.6 < sign * c.lateral_m < 6.0 and -8.0 < c.forward_m < BSM_COVER_FORWARD_M
                     for c in candidates)
       if not lit or covered:
         self.zone_forward[index] = None
@@ -1088,8 +1090,8 @@ class Layout2Smoother:
       if forward is None:
         self.zone_count += 1
         self.zone_key[index] = f"z{'LR'[index]}{self.zone_count}"
-        passing = [car.forward for car in self.cars.values()
-                   if 1.6 < sign * car.lateral < 6.0 and -8.0 < car.forward < BSM_COVER_FORWARD_M and not car.lead]
+        passing = [car.forward for key, car in self.cars.items()
+                   if key not in ahead and 1.6 < sign * car.lateral < 6.0 and -8.0 < car.forward < BSM_COVER_FORWARD_M and not car.lead]
         if passing:
           forward = min(passing, key=abs)
         elif zone_state == "approaching":

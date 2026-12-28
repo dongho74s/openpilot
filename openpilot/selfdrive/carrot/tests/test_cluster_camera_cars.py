@@ -1,0 +1,126 @@
+"""The cars around us from the road camera's picture: placing a box on the road, and following it for the monitor."""
+import math
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+CLUSTER = Path(__file__).resolve().parents[1] / "cluster"
+sys.path.insert(0, str(CLUSTER))
+
+import cluster_layout2 as L2
+from cluster_camera_cars import CameraCars, KEEP_NS
+from cluster_models import DetectedVehicle
+from cluster_scene import detected_vehicles_with_camera_kinds
+from openpilot.selfdrive.carrot.tests.test_cluster_layout2 import base_state
+from openpilot.selfdrive.carrot.vehicle_class_shadow import FOCAL_FRACS, LENGTH_M, WIDTH_M, place
+
+S = 1_000_000_000
+CAMERAS = ((1928, 1208), (1344, 760))
+
+
+def box(forward, lateral, size, pitch=0.0, yaw=0.0, height=1.22, kind="car"):
+  """The box a car would have, from the corners of its body; the forward transform of place()."""
+  w, h = size
+  frac, half, us, vs = FOCAL_FRACS[w], WIDTH_M[kind] / 2, [], []
+  for x in (forward, forward + LENGTH_M[kind]):
+    for y in (lateral - half, lateral + half):
+      for z in (height, height - 1.5):
+        a, c = x * math.cos(pitch) + z * math.sin(pitch), z * math.cos(pitch) - x * math.sin(pitch)
+        a, b = a * math.cos(yaw) - y * math.sin(yaw), a * math.sin(yaw) + y * math.cos(yaw)
+        us.append(0.5 + frac * b / a)
+        vs.append(0.5 + frac * c / a * w / h)
+  l, r, b = max(0.0, min(us)), min(1.0, max(us)), min(1.0, max(vs))
+  return {"kind": kind, "cx": (l + r) / 2, "w": r - l, "bottom": b}
+
+
+@pytest.mark.parametrize("size", CAMERAS)
+@pytest.mark.parametrize("forward,lateral", [(12, 0), (15, 3.5), (15, -3.5), (30, 3.5), (30, -7), (60, -3.5), (60, 0)])
+@pytest.mark.parametrize("pitch,yaw", [(0, 0), (0.03, -0.02), (-0.02, 0.03)])
+def test_place_finds_the_car(size, forward, lateral, pitch, yaw):
+  d = box(forward, lateral, size, pitch, yaw)
+  x, y = place(d, *size, (0.0, pitch, yaw), 1.22)
+  assert x == pytest.approx(forward, rel=0.08)
+  assert y == pytest.approx(lateral, abs=0.6)
+
+
+def test_a_hill_moves_a_far_car_little():
+  d = box(60, 3.5, CAMERAS[0], pitch=0.01)            # 0.6 degrees the calibration knows nothing of
+  assert place(d, *CAMERAS[0])[0] == pytest.approx(60, rel=0.2)
+
+
+def test_place_refuses_what_it_cannot_tell():
+  assert place({"kind": "car", "cx": 0.5, "w": 1.0, "bottom": 0.9}, *CAMERAS[0]) is None
+  assert place({"kind": "car", "cx": 0.507, "w": 0.982, "bottom": 0.97}, *CAMERAS[0]) is None   # our own hood
+  assert place({"kind": "car", "cx": 0.507, "w": 0.982, "bottom": 0.97}, *CAMERAS[1]) is None
+  assert place(box(20, 0, CAMERAS[0]), 640, 480) is None                                  # unknown camera
+  assert place({"kind": "car", "cx": 0.5, "w": 0.005, "bottom": 0.51}, *CAMERAS[0]) is None   # too far
+
+
+def record(t, *cars):
+  return {"mode": "display_only", "timestamp_eof": int(t * S), "recorded_monotonic_ns": int(t * S), "detections": [
+    {"id": i, "voted_kind": kind, "conf": 0.8, "forward": x + 1.52, "lateral": y} for i, kind, x, y in cars]}
+
+
+def test_shown_from_the_second_sighting_and_moves_between_pictures():
+  cars = CameraCars()
+  assert cars.update(record(10, (1, "car", 30, 3.5)), 10 * S, 20) == ()
+  for k in range(1, 9):
+    cars.update(record(10 + k / 2, (1, "car", 30 - k, 3.5)), int((10 + k / 2) * S), 20)   # closing at 2 m/s
+  last = record(14, (1, "car", 22, 3.5))
+  a, = cars.update(last, 14 * S, 20)
+  b, = cars.update(last, int(14.4 * S), 20)
+  assert a.estimated and not a.oncoming and a.forward_m == pytest.approx(22, abs=1.0)
+  assert a.forward_m - b.forward_m == pytest.approx(0.8, abs=0.3)
+  assert cars.update(last, 14 * S + KEEP_NS + 1, 20) == (), "gone from the picture"
+  assert cars.update(None, 20 * S, 20) == ()
+
+
+def lead(x=30.0, y=0.0):
+  return DetectedVehicle("L1", x, y, source="radarState", primary=True, absolute_speed_kph=60.0)
+
+
+def shown(vehicles, *places):
+  cars = CameraCars()
+  for t in (10, 10.5):
+    out = cars.update(record(t, *((i, "car", *p) for i, p in enumerate(places))), int(t * S), 16.7, vehicles)
+  return out
+
+
+def test_the_lead_is_not_drawn_twice():
+  assert shown((lead(),), (38, 0.2)) == ()                         # the same car, ranged 8 m off
+  assert [o.lateral_m for o in shown((lead(),), (32, 0), (25, 3.6), (40, -3.6))] == [3.6, -3.6]
+
+
+def state(**kw):
+  return base_state(speed_kph=60.0, detected_vehicles=(lead(),), radar_points=(), **kw)
+
+
+def test_both_monitor_layouts_draw_them():
+  objects = shown((lead(),), (25, 3.6), (40, -3.6))
+  drawn = {c.key: c for c in L2.car_candidates(state(camera_objects=objects))}
+  assert len(drawn) == 3 and drawn["L1"].lead
+  assert all(c.estimated for k, c in drawn.items() if k != "L1")
+  assert len(detected_vehicles_with_camera_kinds((lead(),), objects)) == 3
+
+
+@pytest.mark.parametrize("ahead", [False, True])
+def test_a_car_ahead_does_not_hide_the_one_beside_us(ahead):
+  """The blind-spot car stays: the estimated car 10 m ahead in the same lane is another one."""
+  objects = shown((lead(),), (10, 3.6)) if ahead else ()
+  smoother = L2.Layout2Smoother()
+  view = None
+  for k in range(60):
+    view = smoother.update(state(camera_objects=objects, right_blindspot=k > 20), 100 + k / 20)
+  beside = [c for c in view.cars if c.blindspot and c.forward_m < 5]
+  assert len(beside) == 1 and beside[0].lateral_m > 1.6
+  assert len(view.cars) == (3 if ahead else 2)
+
+
+def test_live_source_leaves_cars_with_their_own_sensors_alone():
+  import cluster_live
+  source = SimpleNamespace(_camera_cars=CameraCars())
+  add = cluster_live.OpenpilotLiveSource._with_camera_cars
+  radar = state(camera_objects=shown((), (25, 3.6)))
+  assert add(source, radar, SimpleNamespace(record=None)) is radar

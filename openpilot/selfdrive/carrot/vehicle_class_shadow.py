@@ -4,8 +4,11 @@ Why: the driving model's leadsV3 carries no kind, and on the Trailblazer the
 stock camera's F_Vision object frames (which do carry kind on a Traverse)
 never reach the panda (bus 1 absent in 2026-12-23/24 censuses). So a small
 detector (YOLOX-nano, COCO) runs at low rate on road frames and its boxes are
-matched to the cars the pretty mode / monitor already draw, only to pick the
-sprite. Nothing here feeds control, planning, or alerts.
+matched to the cars the pretty mode / monitor already draw, to pick the sprite.
+Each box also gets an estimated place on the road (place), from which the
+external monitor draws the cars around us (cluster/cluster_camera_cars.py):
+without a front radar it had only the driving model's lead. The place is an
+estimate; nothing here feeds control, planning, or alerts.
 
 Safety / load rules (same pattern as signal_color_shadow):
 - Opt-in only: /data/vehicle-class-shadow/enabled == '1' AND a hash-pinned
@@ -21,6 +24,7 @@ redistribution needs its license notice decided first). Install it as
 """
 import hashlib
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -39,6 +43,14 @@ COCO_LABEL = {0: 'person', 1: 'bicycle', 2: 'car', 3: 'motorcycle', 5: 'bus', 7:
 # Calibration pitch/roll are ignored; matching tolerance absorbs them.
 FOCAL_FRAC = 2648.0 / 1928.0
 WIDTH_M = {'car': 1.8, 'truck': 2.45, 'moto': 0.8, 'ped': 0.6}
+LENGTH_M = {'car': 4.5, 'truck': 8.0, 'moto': 2.0, 'ped': 0.3}
+# Road camera frame width -> focal length / width (common.transformations.camera)
+FOCAL_FRACS = {1928: 2648.0 / 1928.0, 1344: 1141.5 / 1344.0}
+CAMERA_HEIGHT_M = 1.22
+PLACE_MIN_M = 4.5   # nearer is our own hood, which the detector takes for a car at times
+PLACE_MAX_M = 90.0
+GROUND_NEAR, GROUND_FAR = 0.055, 0.02   # slope down to the wheels: ranged by the ground above, by the width below
+EDGE = 0.005                            # a box this near the frame's side is cut off there
 
 
 def requested(directory=DIRECTORY):
@@ -109,6 +121,72 @@ def decode_yolox(out, img_w, img_h, size=INPUT_SIZE, conf_min=CONF_MIN):
     if all(iou(o) <= 0.45 for o in kept):
       kept.append(d)
   return kept[:12]
+
+
+def place(d, img_w, img_h, rpy=None, height=None):
+  """Estimated (forward, right-positive lateral) metres from the camera of a detection's rear, or None.
+
+  Near cars are ranged by where the box meets the road (camera height and calibration, flat road), far ones by
+  how wide they look, where a small pitch error or hill would move the ground point by tens of metres. The side
+  a car in the next lane shows us is allowed for in its width.
+  """
+  frac = FOCAL_FRACS.get(img_w)
+  kind = d.get('voted_kind') or d['kind']
+  if frac is None or kind not in WIDTH_M:
+    return None
+  _roll, pitch, yaw = rpy if rpy is not None else (0.0, 0.0, 0.0)
+
+  def ray(u, v):
+    """(right, down) per metre forward along the direction of travel: calib = Ry(pitch)^T Rz(yaw)^T device."""
+    x, y, z = 1.0, (u - 0.5) / frac, (v - 0.5) * img_h / img_w / frac
+    x, y = x * math.cos(yaw) + y * math.sin(yaw), y * math.cos(yaw) - x * math.sin(yaw)
+    x, z = x * math.cos(pitch) - z * math.sin(pitch), x * math.sin(pitch) + z * math.cos(pitch)
+    return y / x, z / x
+  left_u, right_u = d['cx'] - d['w'] / 2, d['cx'] + d['w'] / 2
+  cut_left, cut_right = left_u < EDGE, right_u > 1 - EDGE
+  if cut_left and cut_right:
+    return None
+  left, right = ray(left_u, d['bottom'])[0], ray(right_u, d['bottom'])[0]
+  down = ray(d['cx'], d['bottom'])[1]
+  width, length = WIDTH_M[kind], LENGTH_M[kind]
+  side = 1.0 if left + right > 0 else -1.0
+  outer, inner = (right, left) if side > 0 else (-left, -right)   # bearings, positive away from us
+  cut = cut_right if side > 0 else cut_left
+
+  # The box spans the rear's outer corner to the front's inner corner (or the rear's, straight ahead).
+  by_width = width / max(1e-4, outer - inner)
+  for _ in range(4):
+    seen = width + max(0.0, outer * by_width - width) * length / (by_width + length)
+    by_width = seen / max(1e-4, outer - inner)
+  if d['bottom'] > 1 - EDGE:   # the wheels are below the picture
+    down = 0.0
+  ground = (height or CAMERA_HEIGHT_M) / down if down > GROUND_FAR else None
+  if cut:
+    if ground is None:
+      return None
+    forward = ground
+    lateral = max(0.0, inner) * (forward + length) + width / 2
+  else:
+    trust = 0.0 if ground is None else min(1.0, (down - GROUND_FAR) / (GROUND_NEAR - GROUND_FAR))
+    forward = by_width if ground is None else 1.0 / (trust / ground + (1.0 - trust) / by_width)
+    lateral = outer * forward - width / 2
+  if not PLACE_MIN_M < forward <= PLACE_MAX_M:
+    return None
+  return forward, side * lateral
+
+
+def calibration(sm):
+  """(rpy, camera height) from liveCalibration, or the defaults until it is calibrated."""
+  try:
+    calib = sm['liveCalibration']
+    if not sm.seen['liveCalibration'] or str(calib.calStatus) != 'calibrated':
+      return None, None
+    rpy, height = [float(v) for v in calib.rpyCalib], [float(v) for v in calib.height]
+  except (KeyError, AttributeError, TypeError, ValueError):
+    return None, None
+  if len(rpy) != 3 or not all(math.isfinite(v) and abs(v) < 0.3 for v in rpy):
+    rpy = None
+  return rpy, height[0] if height and 0.8 < height[0] < 2.5 else None
 
 
 class KindTracker:
@@ -207,7 +285,9 @@ def run(directory=DIRECTORY, duration=None):
     import cv2
     cv2.setNumThreads(1)
     from msgq.visionipc import VisionIpcClient, VisionStreamType
+    from openpilot.cereal import messaging
     from openpilot.common.swaglog import cloudlog
+    sm = messaging.SubMaster(['liveCalibration'])
     net = cv2.dnn.readNetFromONNX(str(validate_artifact(directory)))
     net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
     net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
@@ -232,9 +312,16 @@ def run(directory=DIRECTORY, duration=None):
       work_start, cpu_start = time.monotonic(), time.process_time()
       rgb = rgb_from_nv12(frame.data, frame.width, frame.height, frame.stride, frame.uv_offset)
       dets = tracker.update(detect(net, rgb), time.monotonic())
+      sm.update(0)
+      rpy, height = calibration(sm)
+      for d in dets:
+        spot = place(d, frame.width, frame.height, rpy, height)
+        if spot is not None:
+          d['forward'], d['lateral'] = spot
       elapsed, cpu = time.monotonic() - work_start, time.process_time() - cpu_start
       record = {'mode': 'display_only', 'model_sha256': MODEL_SHA256,
                 'frame_id': previous_id, 'timestamp_eof': eof,
+                'focal_frac': FOCAL_FRACS.get(frame.width, FOCAL_FRAC),
                 'recorded_monotonic_ns': time.monotonic_ns(),
                 'work_ms': elapsed * 1000, 'cpu_ms': cpu * 1000,
                 'detections': [{k: (round(v, 4) if isinstance(v, float) else v)

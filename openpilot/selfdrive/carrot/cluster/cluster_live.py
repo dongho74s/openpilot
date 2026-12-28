@@ -32,6 +32,7 @@ from cluster_navi import fresh_carrot_navi, parse_carrot_navi, resolve_navi_spee
 from cluster_navi_source import NaviIpcMediaSource
 from cluster_obd_turn import ObdTurnReader, with_obd_turn
 from cluster_rear_park import RearParkReader
+from cluster_camera_cars import CameraCars
 from cluster_vehicle_class import VehicleClassReader
 from cluster_phone_media import PhoneMediaReader, PHONE_MEDIA_DEFAULT_PATHS
 from cluster_route_replay import RouteLogParser, finite_float, frame_to_state, safe_get, safe_optional_float
@@ -495,9 +496,23 @@ class OpenpilotLiveSource:
         if reader is None:
             reader = self.__dict__["_vehicle_class_reader"] = VehicleClassReader()
         dets = reader.read()
+        state = self._with_camera_cars(state, reader)
         if dets == state.vehicle_class_detections:
             return state
         return replace(state, vehicle_class_detections=dets)
+
+    def _with_camera_cars(self, state: ClusterUiState, reader: VehicleClassReader) -> ClusterUiState:
+        """The cars around us placed from the road camera's picture, on a car that reports none itself: no radar
+        tracks and no front-camera objects (the Trailblazer). Nothing without the vehicle-kind shadow."""
+        cars = self.__dict__.get("_camera_cars")
+        if cars is None:
+            cars = self.__dict__["_camera_cars"] = CameraCars()
+        if state.radar_points or state.camera_objects:
+            cars.clear()
+            return state
+        objects = cars.update(reader.record, time.monotonic_ns(), max(0.0, float(state.speed_kph or 0.0)) / 3.6,
+                              state.detected_vehicles)
+        return replace(state, camera_objects=objects) if objects else state
 
     def _with_obd_turn(self, state: ClusterUiState) -> ClusterUiState:
         """The turn lamps the OBD dongle flashes (obd_control's turn-signal hold) shown as a turn signal on."""
