@@ -47,7 +47,8 @@ LENGTH_M = {'car': 4.5, 'truck': 8.0, 'moto': 2.0, 'ped': 0.3}
 # Road camera frame width -> focal length / width (common.transformations.camera)
 FOCAL_FRACS = {1928: 2648.0 / 1928.0, 1344: 1141.5 / 1344.0}
 CAMERA_HEIGHT_M = 1.22
-PLACE_MIN_M = 4.5   # nearer is our own hood, which the detector takes for a car at times
+PLACE_MIN_M = 4.5   # nearer, or wider in the picture, is our own hood: the detector takes it for a car at times
+PLACE_MAX_W = 0.7
 PLACE_MAX_M = 90.0
 GROUND_NEAR, GROUND_FAR = 0.055, 0.02   # slope down to the wheels: ranged by the ground above, by the width below
 EDGE = 0.005                            # a box this near the frame's side is cut off there
@@ -144,7 +145,7 @@ def place(d, img_w, img_h, rpy=None, height=None):
     return y / x, z / x
   left_u, right_u = d['cx'] - d['w'] / 2, d['cx'] + d['w'] / 2
   cut_left, cut_right = left_u < EDGE, right_u > 1 - EDGE
-  if cut_left and cut_right:
+  if cut_left and cut_right or d['w'] > PLACE_MAX_W:
     return None
   left, right = ray(left_u, d['bottom'])[0], ray(right_u, d['bottom'])[0]
   down = ray(d['cx'], d['bottom'])[1]
