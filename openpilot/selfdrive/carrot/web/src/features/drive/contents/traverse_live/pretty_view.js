@@ -152,12 +152,10 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   if (live && md) {
     const left = modelLine(md.re?.[0]), right = modelLine(md.re?.[1]);
     input.leftEdge = left; input.rightEdge = right; input.edgeStds = md.rs; input.path = M.aheadOnly(M.steadyPath(modelLine(md.path)));
-    const l10 = M.lateralAt(left, 10), r10 = M.lateralAt(right, 10);
     for (let i = 0; i < 4; i++) {
       const points = modelLine(md.ll[i]);
       if (points.length < 2 || (md.lp[i] ?? 0) < LANE_PROB_MIN) continue;
-      const lat = M.lateralAt(points, 10);
-      if (l10 !== null && r10 !== null && r10 - l10 > 2 && (lat < l10 - 0.3 || lat > r10 + 0.3)) continue;   // outside the road
+      if (M.offRoad(left, right, M.lateralAt(points, 10))) continue;
       const typ = types?.[i] ?? 0;
       input.lanes.push({ points, style: typ === 1 || typ === 6 ? 'solid' : 'dashed', index: i });
     }

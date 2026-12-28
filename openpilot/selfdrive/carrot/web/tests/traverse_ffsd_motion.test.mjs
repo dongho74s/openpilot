@@ -6,6 +6,7 @@ import { prettyInput } from "../src/features/drive/contents/traverse_live/pretty
 import { DASH_GLSL, dashAlpha, dashSoft, dashWide, edgeSoft, sweep, tailOf } from "../src/features/drive/contents/traverse_live/ffsd_blur.js";
 import { CommaTime, EgoClock } from "../src/features/drive/contents/traverse_live/ffsd_clock.js";
 import { curveThrough, rounded } from "../src/features/drive/contents/traverse_live/ffsd_lines.js";
+import { AutoView, curveAhead } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
 import { ffsdLayout } from "../src/features/drive/contents/traverse_live/ffsd_layout.js";
 import { FFSD_SHAPE } from "../src/features/drive/contents/traverse_live/ffsd_look.js";
 import { FfsdMotion } from "../src/features/drive/contents/traverse_live/ffsd_motion.js";
@@ -717,6 +718,82 @@ test("a road where no line was ever seen is not kept while we turn off: the mode
   let first = null;
   drive(6, { v: 7, told: () => null, car: () => ({ rightBlinker: true }), model: (t) => ({ laneLineProbs: t < 3 ? [0, 0, 0, 0] : [0.9, 0.9, 0.9, 0.9], position: line((x) => 0.4 * x) }), each: (view, t) => { if (first === null && linesOf.ffsd(view).some((l) => l.alpha > 0.5)) first = t; } });
   assert.ok(first > 3 && first < 3.6, `there at ${first} s`);
+});
+
+const seen_ = (view, name) => linesOf[name](view).filter((l) => l.alpha > 0.5).map((l) => l.at).sort((a, b) => a - b);
+const ASIDE = [-5.6, -2.2, 1.2, 4.6];      // the middle of our lane is 0.5 m to the left of us: the signal alone holds the road then
+test("the road's end that the last roadMarks told does not cut our way when they stop, signal or not", () => {
+  for (const on of [false, true]) {
+    let cut = 0, before = 0;
+    drive(8, { v: 8, car: (t) => ({ rightBlinker: on && t > 1.8 }), model: () => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, 0.95, 0.05] }),
+      told: (t) => (t < 2 ? { center: [-10, -0.5, 0, -0.5, 50, -0.5, 100, -0.5], roadEnd: 65 - 8 * t, open: [30 - 8 * t, 40 - 8 * t] } : null),
+      each: (view, t) => { if (t > 1.5 && t < 2 && view.road.lines.gaps.ends.length) before++; if (t > 4) { if (view.pathStop && view.pathStop.w > 0) cut++; assert.equal(view.road.lines.gaps.ends.length + view.road.lines.gaps.open.length, 0, `${on}, ${t.toFixed(2)} s`); } } });
+    assert.ok(before > 10); assert.equal(cut, 0, `signal ${on}: ${cut} frames`);
+  }
+});
+
+test("a line beyond the road's edge stays left out in pretty mode when the signal comes on", () => {
+  let most = -9;
+  both(6, { v: 12, told: () => null, car: (t) => ({ rightBlinker: t > 2 }), model: () => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, 0.95, 0.6], roadEdges: [line(-3), line(2)], roadEdgeStds: [0.1, 0.1] }),
+    each: (pretty, _view, t) => { if (t > 1) most = Math.max(most, ...pretty.lanes.filter((l) => l.opacity > 0.05).map((l) => lateralAt(l.points, 10))); } });
+  assert.ok(most < 2, `a line at ${most} m`);
+});
+
+test("the lines are there again as soon as the model is, also when the signal came on meanwhile", () => {
+  let first = null;
+  both(7, { v: 9, told: () => null, silent: (t) => (t > 2 && t < 3.3 ? ["modelV2"] : []), car: (t) => ({ rightBlinker: t > 3 && t < 6 }), model: () => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, 0.95, 0.05] }),
+    each: (pretty, view, t) => { if (t > 3.3 && first === null && seen_(view, "ffsd").length === 2 && seen_(pretty, "pretty").length === 2) first = t; if (t > 4) assert.equal(seen_(view, "ffsd").length, 2, `${t.toFixed(2)} s`); } });
+  assert.ok(first < 4, `at ${first} s`);
+});
+
+test("a line and kerbs that are seen only when the signal is on already join what was there", () => {
+  let there = 0;
+  both(6, { v: 15, told: () => null, car: (t) => ({ rightBlinker: t > 1.8 }), model: (t) => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, t < 2 ? 0.05 : 0.95, 0.05], roadEdges: [line(-6), line(6)], roadEdgeStds: t < 2 ? [2, 2] : [0.1, 0.1] }),
+    each: (pretty, view, t) => {
+      if (t > 1 && t < 2) assert.equal(seen_(view, "ffsd").length, 1);
+      if (t < 4) return; there++;
+      for (const [name, one] of [["ffsd", view], ["pretty", pretty]]) { const y = seen_(one, name); assert.ok(y.length === 2 && near(y[0], -2.2, 0.15) && near(y[1], 1.2, 0.15), `${name}, ${t.toFixed(2)} s: ${y}`); }
+      const { rims, lanes } = view.road.lines; assert.equal(lanes, 0);
+      rims.forEach((rim, i) => { const j = view.road.lines.along.findIndex((x) => x >= 5); assert.ok(rim.show > 0.9 && near(rim.dist[j], i ? 6.5 : 5.5, 0.4), `${i ? "right" : "left"} kerb, ${t.toFixed(2)} s: ${rim.show}, ${rim.dist[j]} m`); });
+    } });
+  assert.ok(there > 100);
+});
+
+test("lines that nobody sees any more go also while the signal is on, however seldom the model's pictures come", () => {
+  for (const [v, lost] of [[8, () => false], [8, (t) => (t * 20) % 60 < 9], [8, (t) => (t * 20) % 10 >= 1], [15, (t) => (t * 20) % 11 >= 1]]) {
+    const last = { ffsd: 0, pretty: 0 };
+    both(14, { v, told: () => null, silent: (t) => (t > 2 && lost(Math.round(t * 20) / 20) ? ["modelV2"] : []), car: (t) => ({ rightBlinker: t > 1.8 }), model: (t) => ({ laneLines: ASIDE.map(line), laneLineProbs: t < 2 ? [0.9, 0.95, 0.95, 0.9] : [0.05, 0.05, 0.05, 0.05] }),
+      each: (pretty, view, t) => { for (const [name, one] of [["ffsd", view], ["pretty", pretty]]) if (seen_(one, name).length) last[name] = t; } });
+    assert.ok(last.ffsd > (v < 10 ? 4 : 2) && last.ffsd < 8 && last.pretty > 4 && last.pretty < 8, `${v} m/s, ${lost}: ${JSON.stringify(last)}`);
+  }
+});
+
+test("a line that was told of as dashed and then as solid again stays solid when the signal comes on", () => {
+  let bad = 0;
+  drive(6, { told: () => null, types: (t) => [2, 2, t >= 1 && t < 2 ? 2 : 1, 2], car: (t) => ({ rightBlinker: t > 3 }), model: () => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, 0.95, 0.05] }), each: (view, t, _, input, st) => {
+    if (t < 0.02) drive.keeper = new LaneKeeper();
+    const out = drive.keeper.update(input, st, 50 + t, [2, 2, t >= 1 && t < 2 ? 2 : 1, 2]);
+    if (t > 3.2) { assert.equal(out.held, true); if (out.lanes.find((l) => lateralAt(l.points, 5) > 0).style !== "solid") bad++; }
+  } });
+  assert.equal(bad, 0);
+});
+
+test("no line is drawn twice when a lane change round a bend is over", () => {
+  for (const side of [1, -1]) {
+    const road = bent(35 * side, 6, side); let least = 9, when = 0;
+    both(11, { v: 6, told: () => null, model: road.model, car: (t) => ({ [side < 0 ? "leftBlinker" : "rightBlinker"]: t > 3 && t < 7 }), each: (pretty, _view, t) => {
+      if (t < 2) return; const y = pretty.lanes.filter((l) => l.opacity > 0.2).map((l) => lateralAt(l.points, 1)).sort((a, b) => a - b);
+      for (let i = 1; i < y.length; i++) if (y[i] - y[i - 1] < least) { least = y[i] - y[i - 1]; when = t; }
+    } });
+    assert.ok(least > 1.5, `${side}: ${least} m apart at ${when} s`);
+  }
+});
+
+test("a picture of the model that counts for nothing does not turn the camera either", () => {
+  const auto = new AutoView(); let most = 0;
+  drive(6, { v: 15, told: () => null, silent: (t) => (t > 2 ? ["modelV2"] : []), model: (t) => ({ timestampEof: (50 + t) * 1e9, position: line(0) }), also: (st, now, t) => { if (t > 2) st.onModel({ laneLines: [-5.1, -1.7, 1.7, 5.1].map(line), laneLineProbs: [0.9, 0.9, 0.9, 0.9], roadEdges: [line(-8), line(8)], position: line((x) => 0.25 * x), timestampEof: 51.9 * 1e9, meta: { laneChangeState: 2, laneChangeDirection: 2 } }, now); },
+    each: (view, t) => { auto.update({ kph: 54, reverse: false, width: 10.5, bend: 0, curve: curveAhead(view.way, view.speed, view.changing), speed: view.speed }, 1 / FPS); most = Math.max(most, Math.abs(auto.curve)); if (t > 2.2) assert.equal(view.changing, false); } });
+  assert.ok(most < 0.5 * Math.PI / 180, `${most * 180 / Math.PI} degrees`);
 });
 
 test("with the signal left on the lane still gets its width", () => {

@@ -17,6 +17,7 @@ const EDGE_JUMP_M = 0.9, EDGE_FOR = 3;           // an end of the road that is s
 const WAVER_S = 0.3, CALM_S = 0.8, SWING = [1, 2.4], SURE_M = 25, TAIL_M = 12, ASKEW = [0.45, 0.68];      // m/s across the road; the cosine of how far it has turned from us
 const ALONE = 1e4;                                // metres to the next dash, where each is drawn by itself
 const GLIDE = 4, WIDTH_RATE = 3, JOIN = 0.16;
+const BESIDE_M = 8, NEW_AT = 0.3;                 // while we may change lanes: a line that was not seen before is one of ours that near to its place (lanes)
 const LOOK_M = 60;                                // so far on we are past what a message saw of a line
 export const PASSED_M = [-2, 4];                  // metres to the end of our road: over them our own way goes on beyond it
 const MESSAGE_S = 0.1, OPENS_MPS = 30, CLOSED_M = 6, ENDLESS_M = 1000, CORNER_M = 1.5, OVER = 10;
@@ -300,10 +301,12 @@ export class SteadyLines extends RoadLines {
     for (let i = 1; i < this.total; i++) if (ax[i - 1] <= x && ax[i] > x) { const y = ay[i - 1] + (ay[i] - ay[i - 1]) * (x - ax[i - 1]) / (ax[i] - ax[i - 1]); if (!(Math.abs(y) >= Math.abs(best))) best = y; }
     return best;
   }
+  /** How far to the right place i is, seen from `pose` (c, s: of its heading). */
+  sideAt(i, pose, c, s) { return (this.bx[i] - pose.x) * s + (this.by[i] - pose.y) * c; }
   /** The model's picture (md, seen from `pose`) while we may be changing lanes: the road stays where it lies (lane_change.js). road: as the
    * model sees it, only for how it goes on far ahead. Returns false when we are not. */
   keep(change, md, pose, told, road) {
-    if (!this.total || !this.sure) { change.reset(); return false; }      // (nothing lies there but where we meant to go)
+    if (!this.total || !this.sure || !this.tracks.some((o) => o.on && o.target > 0)) { change.reset(); return false; }      // (nothing lies there but where we meant to go, or it is on its way out)
     const { bx, by, nx, ny, ax, ay, left_, total } = this, c = Math.cos(pose.h), s = Math.sin(pose.h);
     for (let i = 0; i < total; i++) { const dx = bx[i] - pose.x, dy = by[i] - pose.y; ax[i] = dx * c - dy * s; ay[i] = dx * s + dy * c; }
     const now = change.hear(md, pose.t, { ...told, width: this.width, wide: this.wide }, (x) => this.toldAt(x));
@@ -319,20 +322,32 @@ export class SteadyLines extends RoadLines {
     for (let i = 1; i < total - 1; i++) if (ax[i] > b) { const dx = bx[i + 1] - bx[i - 1], dy = by[i + 1] - by[i - 1], l = Math.hypot(dx, dy); if (l > 0.1) { nx[i] = -dy / l; ny[i] = dx / l; } }
     this.extend(road, pose, c, s, true);
     this.odd = 0; this.on = true; this.silent = 0;
-    if (change.crossed) for (const place of [0, 1]) {      // the lane that we went into has two lines, seen or not
+    // in the lane that we are in: a line that nobody saw until now, where it belongs, and once we went over into it both of them, seen or not
+    const own = this.toldAt(BESIDE_M);
+    for (const place of [0, 1]) {
+      const l = road?.sure ? road.lines.find((k) => k.place === place) : null, seen = l && Math.abs(lateral(ll[place + 1], BESIDE_M) - own - (place - 0.5) * this.wide) < NEW_AT * this.wide;
+      if (!seen && !change.crossed) continue;
       let o = this.tracks.find((k) => k.place === place);
-      if (!o) { o = { place, alpha: 0, past: null, beyond: false, target: 1, edge: 0, ends: false, on: true, looks: [], told: false }; this.look(o, 'dashed', 'white'); this.tracks.push(o); }
+      if (!o) { o = { place, alpha: 0, past: null, beyond: false, target: 1, edge: 0, ends: false, on: true, looks: [], told: false }; this.look(o, seen ? l.style : 'dashed', 'white'); this.tracks.push(o); }
       o.on = true; if (!(o.target > 0)) o.target = 1;
     }
     this.tracks.sort((a, b) => a.place - b.place);
+    // and so the kerbs; where the road ends and opens only a message told, and that is over
+    for (const rim of this.rims) if (!rim.on && Array.isArray(road?.[rim.side < 0 ? 'left' : 'right']?.[0])) {
+      for (let i = 0; i < this.total; i++) { road.middle.at(ax[i]); this.ends(road, i, ax[i], (road.middle.lateral - this.sideAt(i, pose, c, s)) / Math.sqrt(1 + road.middle.slope * road.middle.slope), 1, true, rim); }
+      rim.on = true;
+    }
+    const zero = this.along_(0);
+    for (const gaps of [this.openings, this.finish, this.rims[0].gaps, this.rims[1].gaps]) gaps.tell([], zero, true);
     return true;
   }
   /** Where the road ends beside place i, x metres ahead: the message measures from its own middle, `off` metres to the right of the place. */
-  ends(road, i, x, off, gain, fresh) {
+  ends(road, i, x, off, gain, fresh, only = null) {
     if (i === undefined) return 0;      // (RoadLines.ends asks for a side only)
     const { middle } = road;
     middle.at(x);
     for (const rim of this.rims) {
+      if (only && rim !== only) continue;
       const told = road[rim.side < 0 ? 'left' : 'right'], [dist, part] = told || [];
       if (!Array.isArray(dist) || dist.length !== middle.n || part?.length !== middle.n) { if (fresh) rim.hear(i, 5, 0, 1, true); else rim.sure[i] = 0; continue; }
       const { i: k, f } = middle, a = part[k], b = part[k + 1], known = (v) => v > 0.01, d = known(a) && known(b) ? dist[k] * (1 - f) + dist[k + 1] * f : known(a) ? dist[k] : known(b) ? dist[k + 1] : dist[k];

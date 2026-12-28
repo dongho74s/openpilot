@@ -2,7 +2,8 @@
 // external HUD's cluster have (lane_change.js), and the smoother draws them on from there. At any other time the model's own go through.
 import { CommaTime, EgoClock } from './ffsd_clock.js';
 import { ModelRoad, SteadyLines } from './ffsd_lines.js';
-import { LaneChange } from './lane_change.js';
+import { LaneChange, lateral } from './lane_change.js';
+import { offRoad } from './pretty_model.js';
 
 const LATE_S = 0.09, SPEED_LATE_S = 0.015, SURE_S = 1.5, MODEL_LIVE_S = 1.5, TO_M = 110;
 
@@ -23,8 +24,9 @@ export class LaneKeeper {
     if (!live) { road.reset(); this.change.reset(); this.kept = false; return input; }
     if (pictured) {
       const pose = { ...clock.at(this.at), t: this.at }, seen = this.model.read(md, types, road.width || 3.4);
+      if (seen) seen.lines = seen.lines.filter((l) => !offRoad(input.leftEdge, input.rightEdge, lateral(md.ll[l.place + 1], 10)));
       this.kept = road.keep(this.change, md, pose, { signal: +!!st.cs.rb - +!!st.cs.lb, speed: clock.v }, seen);
-      if (this.kept) { this.sureAt = t; road.width = road.wide; }
+      if (this.kept) { if (!this.change.unseen) this.sureAt = t; road.width = road.wide; }
       else if (seen?.sure) { this.sureAt = t; if (!road.hear(seen, pose)) { road.reset(); road.hear(seen, pose); } road.width = road.wide; } else if (t - this.sureAt > SURE_S) road.reset();
     }
     if (this.kept) { input.held = true; input.lanes = this.lanes(); }
@@ -42,7 +44,7 @@ export class LaneKeeper {
         points.push([on, dx * s + dy * c]);
         if (on > TO_M) break;
       }
-      if (points.length > 1) out.push({ points, style: o.looks.at(-1)?.style === 'solid' ? 'solid' : 'dashed' });
+      if (points.length > 1) out.push({ points, style: (o.next || o.looks.at(-1))?.style === 'solid' ? 'solid' : 'dashed' });
     }
     return out;
   }

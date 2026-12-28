@@ -31,16 +31,17 @@ function laneMiddle({ ll, lp }, width, x) {
 
 export class LaneChange {
   constructor() { this.reset(); }
-  /** hold: s, we may still be changing lanes; other: s for which the model is sure that the lanes are elsewhere; way: to which side, -1, 1
+  /** hold: s, we may still be changing lanes; other: s for which the model is sure that the lanes are elsewhere; unseen: s for which it has not seen the lines; way: to which side, -1, 1
    * or 0 (not known); crossed: we are over the line. */
   reset() { this.hold = 0; this.other = 0; this.unseen = 0; this.way = 0; this.crossed = false; this.at = null; }
   /** With each picture of the model (`md`: LiveState.md, taken at `at`). told: { signal (-1, 0, 1), speed, width, wide (that it is going to) }; held(x): how far to the
    * right the middle of our lane is x metres ahead, by all that was told before. null: we are not changing lanes. Else { lanes: so many to
    * the right we are now of where we were, by: so far to the right the road lies of where it was told, wider: m that the lane is }. */
   hear(md, at, { signal, speed, width, wide = width }, held) {
-    let dt = this.at === null ? 0 : at - this.at;
+    const since = this.at === null ? 0 : Math.max(0, at - this.at), unseen = Number.isFinite(laneMiddle(md, width, 0)) ? 0 : this.unseen + since;
+    let dt = since;
     if (!(dt > 0 && dt < STEP_MOST_S)) { this.reset(); dt = 0; }
-    this.at = at;
+    this.at = at; this.unseen = unseen;
     const here = held(0), back = held(-1.5), lean = Number.isFinite(back) ? (held(1.5) - back) / 3 : (held(1.5) - here) / 1.5, change = md.change || 0;
     if (!Number.isFinite(here + lean) || Math.abs(lean) > (change ? clamp(LEAN[2] / Math.max(speed, 1), LEAN[0], LEAN[1]) : LEAN[0]) || speed < SLOW_MPS) this.hold = 0;
     else this.hold = change || signal || Math.abs(here) > FROM * width ? HOLD_S : Math.max(0, this.hold - dt);
@@ -48,7 +49,6 @@ export class LaneChange {
     if (!(this.hold > 0)) { this.crossed = false; return null; }
     // only the signal is on, for now or for long, and we stay in the middle of our lane: then the model has the road right, however it bends
     const own = laneMiddle(md, width, 0), aside = Math.abs(laneMiddle(md, width, 1.5) - own) / 1.5 * speed;
-    this.unseen = Number.isFinite(own) ? 0 : this.unseen + dt;
     if (this.unseen > BLIND_S || (!change && Math.min(md.lp[1] ?? 0, md.lp[2] ?? 0) > 0.5 && Math.abs(own) < QUIET[0] * width && aside < QUIET[1] && Math.abs(here - own) < QUIET[2] * width)) return null;
     // until we are over the line that we go to, the model has it where it is, however unsure it is of it
     const near = held(LOOK_M), line = lateral(md.ll[way > 0 ? 2 : 1], LOOK_M) - (near + way * width / 2);

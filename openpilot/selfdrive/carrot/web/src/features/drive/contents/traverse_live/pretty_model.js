@@ -162,6 +162,12 @@ export function paintedLine(vp, points, start, end, width = LINE_WIDTH_M, least 
   return out;
 }
 
+/** Whether a line that is `lat` m to the right 10 m ahead lies beyond the road's edges ([[ahead, to the right], ...]). */
+export function offRoad(leftEdge, rightEdge, lat) {
+  const left = lateralAt(leftEdge, 10), right = lateralAt(rightEdge, 10);
+  return left !== null && right !== null && right - left > 2 && (lat < left - 0.3 || lat > right + 0.3);
+}
+
 /** The road between its edges, wide enough for every lane line on it: [[forward, left, right], ...]. */
 export function roadSides(leftEdge, rightEdge, center, lanes = [], samples = forwardSamples(ROAD_NEAR_M, SCENE_FAR_M)) {
   const out = [];
@@ -519,7 +525,7 @@ export function laneKeys(lanes) {
  *   RADAR_HOLD_S. */
 export class PrettySmoother {
   constructor() {
-    this.lastT = null; this.lines = new Map(); this.cars = new Map(); this.alias = new Map(); this.uid = 0; this.now = 0;
+    this.lastT = null; this.held = false; this.lines = new Map(); this.cars = new Map(); this.alias = new Map(); this.uid = 0; this.now = 0;
     this.accel = 0; this.alert = null; this.leadRadar = false; this.travel = 0;
     this.turnKey = null; this.turnStart = 0; this.turnProgress = 0;
     this.pathEnd = null;
@@ -535,7 +541,8 @@ export class PrettySmoother {
     this.lastT = now; this.now = now;
     this.travel += Math.max(0, (input.rollKph ?? input.speedKph) || 0) / 3.6 * Math.min(dt, 0.2);
     const targets = new Map(Object.entries(laneKeys(input.lanes || [])));
-    if (input.held) this.follow(targets);
+    if (input.held || this.held) this.follow(targets);      // (and once more when the model's own come again)
+    this.held = !!input.held;
     this.edgeStds = input.edgeStds ?? null;
     targets.set('EL', [input.leftEdge || [], 'solid']);
     targets.set('ER', [input.rightEdge || [], 'solid']);

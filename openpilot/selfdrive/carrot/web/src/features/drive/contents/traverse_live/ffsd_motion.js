@@ -266,7 +266,7 @@ class SteadyPaint extends RoadPaint {
       this.heardModel = told.md.n;
       const quiet = t - this.toldAt > MODEL_AFTER_S, road = quiet ? this.model.read(md, types, this.lines.width || 3.4) : null, pose = clock.at(view.modelAt);
       pose.t = view.modelAt;
-      if (quiet && this.lines.keep(this.change, md, pose, { signal: +!!st.cs.rb - +!!st.cs.lb, speed: clock.v }, road)) this.sureAt = t;
+      if (quiet && this.lines.keep(this.change, md, pose, { signal: +!!st.cs.rb - +!!st.cs.lb, speed: clock.v }, road)) { if (!this.change.unseen) this.sureAt = t; }
       else if (road?.sure) { this.road(road, pose); this.sureAt = t; }
       else if (quiet && !(this.lines.total && this.lines.sure && t - Math.max(this.toldAt, this.sureAt) < SURE_S)) {      // only where we mean to go: a lane's width along it
         if (!road) this.lines.lose(); else if (this.lines.total && this.lines.sure) this.instead(road, pose); else this.road(road, pose);
@@ -345,7 +345,7 @@ export class FfsdMotion {
     this.t = null; this.heard = { cs: 0, md: 0, rs: 0 }; this.leadAt = -99; this.signed = false; this.marks = null; this.takenAt = 0;
   }
   reach(near) { this.paint.reach(near); }
-  reset() { this.clock.reset(); this.paint.reset(); this.tracks.reset(); this.way = new Way(); this.stop = new WayStop(); this.heard = { cs: 0, md: 0, rs: 0 }; }
+  reset() { this.seen = { way: [], changing: false }; this.clock.reset(); this.paint.reset(); this.tracks.reset(); this.way = new Way(); this.stop = new WayStop(); this.heard = { cs: 0, md: 0, rs: 0 }; }
 
   /** The roadMarks that count now, or null. This is the one place where that is decided: what is not drawn does not tell how we go either. */
   marksNow({ marks, marksAt } = {}, t) {
@@ -385,7 +385,8 @@ export class FfsdMotion {
     if (pictured) heard.md = told.md.n;
     // (one that ends near ahead of us because we stop may point anywhere: the last one stays; not where it ends there because it turns off)
     if (live && pictured && along.length > 1 && (along[along.length - 1][0] > WAY_LEAST_M || turnsOff(along, Math.abs(clock.v) < 0.5) || !this.way.now)) this.way.hear(along, clock.at(modelAt), clock);
-    view.modelAt = modelAt; view.way = along; view.changing = !!st.md?.change; view.path = PATH_AT.map((x, k) => [x, this.way.y[k]]);
+    if (!live || pictured) this.seen = { way: along, changing: live && !!md.change };      // (a picture that counts for nothing does not turn the camera)
+    view.modelAt = modelAt; view.way = this.seen.way; view.changing = this.seen.changing; view.path = PATH_AT.map((x, k) => [x, this.way.y[k]]);
     const { road, roads } = this.paint.step(input.road || {}, marks, this.takenAt, st, types, view, t, dt), lines = road?.lines || null;
     view.road = road; view.roads = roads;
     // the cars; where radarState tells of nobody, or does not come, it is the model that says whom we follow: with each of its pictures, no
