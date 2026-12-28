@@ -1159,6 +1159,31 @@ def test_lines_that_are_seen_only_when_the_signal_is_on_already_are_drawn():
   assert sum(line.seen > 0.9 for line in drive.scene.ground.lines) == 2
 
 
+def test_what_is_seen_only_when_the_signal_is_on_already_joins_what_was():
+  drive, offs = Drive(15.0), (-5.6, -2.2, 1.2, 4.6)                  # the middle of our lane is 0.5 m to the left of us: that is no quiet road
+  drive.run(2.0, modelV2=lambda t: model(probs=(0.0, 0.95, 0.0, 0.0), stds=(2.0, 2.0), offs=offs))
+  ground = drive.scene.ground
+  assert sum(line.seen > 0.9 for line in ground.lines) == 1 and not any(ground.kerb_told)
+  drive.run(3.0, state={"right_signal": True}, modelV2=lambda t: model(stds=(0.1, 0.1), offs=offs))
+  drawn = sorted(float((ground.want + ground.off)[line.row, 12]) for line in ground.lines if line.seen > 0.9)
+  assert ground.changing.left > 0.0 and drawn == pytest.approx([-1.7, 1.7], abs=0.1) and min(ground.kerb) > 0.9 and ground.shifted == 0
+  at = drive.scene.motion.pose.seen(ground.point)
+  i = int(np.argmin(np.abs(at[:, 0] - 5.0)))
+  assert float(at[i, 1] + ground.want[0, i]) == pytest.approx(-6.0, abs=0.3) and float(at[i, 1] + ground.want[1, i]) == pytest.approx(6.0, abs=0.3)
+
+
+@pytest.mark.parametrize("every", [0.05, 0.5, 0.7])
+def test_lines_that_nobody_sees_any_more_go_also_when_the_pictures_come_seldom(every):
+  """The signal burns, and the model has lost the lines for good."""
+  drive = Drive(8.0)
+  drive.run(2.0, modelV2=lambda t: model(stds=(2.0, 2.0), offs=(-5.6, -2.2, 1.2, 4.6)))
+  for _ in range(round(9.0 / every)):
+    drive.run(0.05, state={"right_signal": True}, modelV2=lambda t: model(probs=(0.03,) * 4, stds=(2.0, 2.0), offs=(-5.6, -2.2, 1.2, 4.6)))
+    if every > 0.05:
+      drive.run(every - 0.05, state={"right_signal": True}, modelV2=None)
+  assert not any(line.seen > 0.1 for line in drive.scene.ground.lines)
+
+
 def test_a_road_that_is_all_behind_us_is_not_kept():
   drive = Drive(5.0)
   drive.run(2.0)

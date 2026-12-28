@@ -55,6 +55,7 @@ PROB_FAR = (0.35, 0.60)      # and of those one lane further
 EDGE_SURE = (0.05, 0.45)
 CHANGE_S, CHANGE_FROM, CHANGE_MPS, CHANGE_LEAN = 1.5, 0.25, 4.0, (0.2, 0.35, 1.7)     # Changing: how long it holds, from how many lanes aside on, no slower
 CHANGE_QUIET = 0.12, 0.15, 0.3               # only the signal: lanes aside and m/s to the side as the model has it, and lanes from there to where we have them
+CHANGE_NEW = 0.3              # and lanes from where it belongs: a line that was not seen before
 CHANGE_BLIND_S, BENDS_AT_M = 5.0, (2.0, 12.0)       # nothing is seen of the lines; there the road lies right
 OVER = 0.55, 0.7             # lanes from the middle of ours: we are in the next one; when nobody says that we go there
 UNDER_M, UNDER_HALF_M = 3.0, 1.0
@@ -414,8 +415,9 @@ class Changing:
   def on(self, step: float, changes: int, signal: int, speed: float, here: float, lean: float, width: float) -> bool:
     """here: m to the right that the middle of our lane is; lean: which way it runs there."""
     if not 0.0 < step < 0.5:
+      unseen = self.unseen
       self.__init__()
-      step = 0.0
+      self.unseen, step = unseen, 0.0
     most = max(CHANGE_LEAN[0], min(CHANGE_LEAN[1], CHANGE_LEAN[2] / max(speed, 1.0))) if changes else CHANGE_LEAN[0]
     if abs(lean) > most or speed < CHANGE_MPS:
       self.left = 0.0
@@ -716,10 +718,10 @@ class Ground:
     lean = float(np.diff(np.interp((-STEP_M, STEP_M), ahead, q[:, 1]))[0]) / (2.0 * STEP_M)
     left, right = L2.turn_signals(state)
     change, step, width = self.changing, model.t - self.model_t, self.width
+    change.unseen = 0.0 if lane[2] is not None else change.unseen + max(0.0, step)
     if not change.on(step, model.changes, int(right) - int(left), self.motion.speed, here, lean, width):
       return None
     x, ys, middle, seen = lane
-    change.unseen = change.unseen + step if middle is None else 0.0
     if change.unseen > CHANGE_BLIND_S or (middle is not None and change.quiet(model, np.interp((0.0, 1.5), x, middle), here, self.motion.speed, width)):
       return None
     line = change.line(step, float(np.interp(8.0, x, ys[2 if change.way > 0 else 1])) - near - change.way * width * 0.5, width)
@@ -736,6 +738,10 @@ class Ground:
     change.width = width = told + ((seen - told) * (1.0 - math.exp(-step)) if min(model.probs[1:3]) > 0.5 and 0.0 < step < 0.5 else 0.0)
     beside = self.want[:, at] * width / told + n * width
     lines = [(replace(line.told, place=line.place + n), float(beside[line.row])) for line in self.lines if line.told is not None]
+    for place in (0, 1):                     # one that nobody saw until now, where it belongs
+      off, seen = (place - 0.5) * width, _share(model.probs[1 + place], *PROB)
+      if seen > 0.0 and not any(abs(o - off) < SAME_LINE * width for _told, o in lines) and abs(float(np.interp(8.0, x, ys[1 + place])) - near - off) < CHANGE_NEW * width:
+        lines.append((M.LineTold(place, self._styles(state)[1 + place], "white", seen, False), off))
     if change.crossed:                       # the lane that we just went into has two lines, seen or not
       lines += [(M.LineTold(place, "dashed", "white", 1.0, False), (place - 0.5) * width) for place in (0, 1)
                 if not any(abs(off - (place - 0.5) * width) < SAME_LINE * width for _told, off in lines)]
@@ -751,8 +757,24 @@ class Ground:
     lateral = lateral + (bent - lateral) * ease - n * width + by
     kerbs = [np.stack([np.maximum((1.0 if i else -1.0) * (self.want[i] + n * width), 0.0), self.sight_told[i]], axis=1)[own] if self.kerb_told[i] else None
              for i in (0, 1)]
-    kerbs = [kerb if kerb is None else np.concatenate([kerb, np.repeat(kerb[-1:], len(beyond), axis=0)]) for kerb in kerbs]
+    kerbs = [self._model_kerb(model, i, at, lateral)[1] if kerb is None else np.concatenate([kerb, np.repeat(kerb[-1:], len(beyond), axis=0)])
+             for i, kerb in enumerate(kerbs)]
     return RoadTold(model.t, np.stack([at, lateral], axis=1), lines, (kerbs[0], kerbs[1]), width, False)
+
+  @staticmethod
+  def _model_kerb(model: ModelTold, i: int, x: np.ndarray, middle: np.ndarray) -> tuple:
+    """How far from the middle the model has the road's edge on that side, a little ahead, and the kerb there, None when it is not sure."""
+    if not model.edges:
+      return math.inf, None
+    edge, seen = model.edges[i], _share(model.sure[i], *EDGE_SURE)
+    off = (np.interp(x, edge[:, 0], edge[:, 1]) - middle) / np.hypot(1.0, _slope(middle, x)) * (1.0 if i else -1.0)
+    at = float(np.interp(OWN_AT_M, x, off)) if seen > 0.3 else math.inf
+    return at, np.stack([np.maximum(off, 0.0), np.full(len(x), seen)], axis=1) if seen > 0.0 and off.min() > -1.0 else None
+
+  @staticmethod
+  def _styles(state) -> tuple:
+    looks = L2.lane_keys(state.lanes)
+    return "solid", looks.get("L1", (None, "solid"))[1], looks.get("R1", (None, "dashed"))[1], "dashed"
 
   def _model_road(self, model: ModelTold, state) -> RoadTold | None:
     """The model's own lines and edges beside the middle of our lane, or of the way that it drives when it sees none. What the two
@@ -761,7 +783,6 @@ class Ground:
     if lane is None:
       return None
     x, ys, middle, width = lane
-    n = len(x)
     if middle is None:
       far = max(1.0, float(model.path[-1, 0]))
       if far < 20.0:
@@ -771,23 +792,13 @@ class Ground:
       slope = float(model.path[-1, 1] - back[1]) / max(1.0, float(model.path[-1, 0] - back[0]))
       middle = middle + np.maximum(0.0, x - far) * slope
     lean = 1.0 / np.hypot(1.0, _slope(middle, x))
-    kerbs, edges = [None, None], []
-    for i, (edge, sure) in enumerate(zip(model.edges, model.sure, strict=True)):
-      sign = 1.0 if i else -1.0
-      off = (np.interp(x, edge[:, 0], edge[:, 1]) - middle) * lean * sign
-      seen = _share(sure, *EDGE_SURE)
-      edges.append(float(np.interp(OWN_AT_M, x, off)) if seen > 0.3 else math.inf)
-      if seen > 0.0 and off.min() > -1.0:
-        kerbs[i] = np.stack([np.maximum(off, 0.0), np.full(n, seen)], axis=1)
-    lines, looks = [], L2.lane_keys(state.lanes)
-    styles = "solid", looks.get("L1", (None, "solid"))[1], looks.get("R1", (None, "dashed"))[1], "dashed"
+    edges, kerbs = zip(*(self._model_kerb(model, i, x, middle) for i in (0, 1)), strict=True)
+    lines, styles = [], self._styles(state)
     for i, prob in enumerate(model.probs):
       seen = _share(prob, *(PROB if i in (1, 2) else PROB_FAR))
       off = (ys[i] - middle) * lean
       at = float(np.interp(OWN_AT_M, x, off))
-      if seen <= 0.0 or (i in (0, 3) and (abs(at) < 1.2 * width or at < -edges[0] - 0.3 if edges else abs(at) < 1.2 * width)):
-        continue
-      if edges and at > edges[1] + 0.3:
+      if seen <= 0.0 or at > edges[1] + 0.3 or (i in (0, 3) and (abs(at) < 1.2 * width or at < -edges[0] - 0.3)):
         continue
       lines.append((M.LineTold(i - 1, styles[i], "white", seen, False), off))
     return RoadTold(model.t, np.stack([x, middle], axis=1), lines, (kerbs[0], kerbs[1]), width, False)
