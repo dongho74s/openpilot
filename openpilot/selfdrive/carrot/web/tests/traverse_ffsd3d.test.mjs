@@ -143,6 +143,16 @@ test("how far it turns with the curve ahead: 1.7 times the way 6 to 14 m on, les
   for (const none of [bend(12, 3), [], [[0, 0]], undefined]) assert.equal(curveAhead(none, 8), 0);
 });
 
+test("a lane change turns it no more than the road does; a turn into another road is one", () => {
+  const over = (u) => 3.4 * u * u * (3 - 2 * u);
+  for (const [v, long] of [[8, 3.5], [12, 4], [5, 4]]) for (const side of [-1, 1]) for (let t = -0.5; t < long; t += 0.1) {
+    const at = (s) => Math.max(0, Math.min(1, (t + s / v) / long)), u = at(0), lean = 3.4 * 6 * u * (1 - u) / long / v, c = Math.cos(lean), n = Math.sin(lean);
+    const way = Array.from({ length: 60 }, (_, s) => { const y = over(at(s)) - over(u); return [s * c + y * n, side * (y * c - s * n)]; });
+    assert.equal(Math.abs(curveAhead(way, v, true)), 0, `${v} m/s, ${t.toFixed(1)} s`);
+  }
+  for (const side of [-1, 1]) { const way = bend(side * 12, 30); assert.equal(curveAhead(way, 6, true), curveAhead(way, 6)); assert.ok(curveAhead(way, 6) * side > 0.3); }
+});
+
 test("in a curve the eye goes around our car to its outside: the back of the car stays where it is on the screen", () => {
   for (const [w, h] of SCREENS) for (const side of [-1, 1]) {
     const base = viewBase(scene(w, h)), tops = topPoses(base), auto = new AutoView(), rear = () => new Sight(base, auto.pose(base, tops)).at(0, M.REAR_M);

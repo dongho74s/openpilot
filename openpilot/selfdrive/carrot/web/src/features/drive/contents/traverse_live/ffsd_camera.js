@@ -71,6 +71,7 @@ export const ZOOM = Object.freeze({ auto: [0.8, 1.45], hand: [0.35, 3] });
 const JUNCTION_M = 60, JUNCTION_PAST_M = 3, JUNCTION_MOST = Math.log(1 / 0.62), JUNCTION_AIM = 0.75, JUNCTION = 2.2;      // (SLOW, JUNCTION: rates of a spring, 1/s)
 const TOP_PITCH = 78 * RAD, TOP_AHEAD_M = 25, REVERSE_BEHIND_M = 14, BEND_SIDE_M = 1.5, BEND_YAW = 4 * RAD;
 const CURVE_M = [6, 14], CURVE_S = 1.6, CURVE_LEAST_M = 4, CURVE_SHARE = 1.7, CURVE_MOST = 40 * RAD, CURVE_FREE = 4 * RAD, CURVE_LAG_S = 0.7;
+const CURVE_CHANGE = [12 * RAD, 20 * RAD];                                   // into the next lane: a way less to the side than that is no curve, more than that is one
 const CURVE_MPS = [[2.24, 0], [4.47, 1]], STILL_MPS = 0.3, STILL_S = 0.8;       // slower than that it stays as far round as it is, until we have stood for a while
 
 /** The road's width in metres: the lanes our way where they are known, else from one end of it to the other; null when neither is. */
@@ -88,15 +89,15 @@ export function bendAhead(view) {
   return clamp(turn + blink, -1, 1);
 }
 /** How far the camera turns with the curve we drive into (radians, to the right): more than the way itself does, but nothing while that is
- * nearly straight. way: [[ahead, to the right], ...] that the model means to go; speed: m/s. */
-export function curveAhead(way, speed) {
+ * nearly straight. way: [[ahead, to the right], ...] that the model means to go; speed: m/s; changing: into the next lane, which is no curve. */
+export function curveAhead(way, speed, changing = false) {
   let left = clamp(CURVE_S * Math.abs(speed), ...CURVE_M), gone = 0;
   for (let i = 1; i < (way?.length || 0); i++) {
     const [x0, y0] = way[i - 1], [x1, y1] = way[i], step = Math.hypot(x1 - x0, y1 - y0), u = step > left ? left / step : 1;
     gone += step * u; left -= step * u;
     if (u < 1 || i === way.length - 1) {
-      const turn = clamp(CURVE_SHARE * Math.atan2(lerp(y0, y1, u), Math.max(lerp(x0, x1, u), 0.3)), -CURVE_MOST, CURVE_MOST);
-      return gone < CURVE_LEAST_M ? 0 : Math.sign(turn) * Math.max(Math.abs(turn) - CURVE_FREE, 0);
+      const off = Math.atan2(lerp(y0, y1, u), Math.max(lerp(x0, x1, u), 0.3)), turn = clamp(CURVE_SHARE * off, -CURVE_MOST, CURVE_MOST), share = changing ? clamp((Math.abs(off) - CURVE_CHANGE[0]) / (CURVE_CHANGE[1] - CURVE_CHANGE[0]), 0, 1) : 1;
+      return gone < CURVE_LEAST_M ? 0 : Math.sign(turn) * Math.max(Math.abs(turn) - CURVE_FREE, 0) * share;
     }
   }
   return 0;

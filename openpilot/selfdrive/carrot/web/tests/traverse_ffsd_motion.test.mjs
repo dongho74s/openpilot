@@ -664,6 +664,55 @@ test("a change of lanes that is given up goes back to where it was, and counts f
   assert.deepEqual(places, [-1, 0, 1, 2]);
 });
 
+/** Straight, and from 3 s on round a bend (R: m, to the right); side: into the next lane from 4 s on, in 4 s. at: where a line k lanes to the right of our first lane's middle is x m ahead. */
+const bent = (R, V, side = 0) => {
+  const off = (t) => side * W * glide(t, 4, 4), pose = (t) => { const s = V * (t - 3), h = Math.max(0, s) / R, lean = (off(t + 0.02) - off(t - 0.02)) / 0.04 / V; return { x: Math.min(s, 0) + R * Math.sin(h) - Math.sin(h) * off(t), y: R * (1 - Math.cos(h)) + Math.cos(h) * off(t), h: h + lean }; };
+  const at = (t, k, x) => {      // along the line until it is x ahead
+    const p = pose(t), c = Math.cos(p.h), n = Math.sin(p.h), see = (s) => { const h = Math.max(0, s) / R, dx = Math.min(s, 0) + (R - k * W) * Math.sin(h) - p.x, dy = R - (R - k * W) * Math.cos(h) - p.y; return [dx * c + dy * n, dy * c - dx * n]; };
+    let a = V * (t - 3) - 5, b = a + Math.min(260, Math.abs(R) * 1.3 + 5); for (let i = 0; i < 40; i++) { const m = (a + b) / 2; if (see(m)[0] < x) a = m; else b = m; } return see(a)[1];
+  };
+  const model = (now) => {
+    const t = now - 0.09, own = Math.round(off(t) / W), sure = Math.abs(off(t) - own * W) < 0.45, times = [0, 0.1, 0.2, 0.4, 0.7, 1];
+    return { laneLines: [-1.5, -0.5, 0.5, 1.5].map((k) => line((x) => at(t, own + k, x))), laneLineProbs: sure ? [0.05, 0.9, 0.9, 0.05] : [0.05, 0.08, 0.08, 0.05], roadEdges: [line((x) => at(t, -2, x)), line((x) => at(t, 2, x))], roadEdgeStds: [0.3, 0.3],
+      position: line((x) => at(t, own, x)), orientationRate: { t: times, z: times.map((u) => (pose(t + u + 0.03).h - pose(t + u - 0.03).h) / 0.06) },
+      meta: side && now >= 3.8 && now < 8 ? { laneChangeState: 2, laneChangeDirection: side < 0 ? 1 : 2 } : { laneChangeState: 0, laneChangeDirection: 0 } };
+  };
+  return { at, model, off };
+};
+for (const [R, V] of [[400, 25], [-400, 25], [80, 10], [-80, 10]]) for (const signal of [-1, 1]) test(`with the signal to the ${signal < 0 ? "left" : "right"} on round a bend (${R} m, ${V} m/s) we stay in our lane, and the kerbs stay`, () => {
+  const road = bent(R, V); let worst = 0, rims = 9, other = 0;
+  both(9, { v: V, told: () => null, model: road.model, car: (t) => ({ [signal < 0 ? "leftBlinker" : "rightBlinker"]: t > 1.5 }), each: (pretty, view, t) => {
+    if (t < 1.5) return;
+    const own = linesOf.pretty(pretty).filter((l) => l.alpha > 0.85); assert.equal(own.length, 2, `pretty mode, ${t.toFixed(2)} s`);
+    for (const l of pretty.lanes) if (l.opacity > 0.85) other = Math.max(other, Math.min(...[-0.5, 0.5].map((k) => Math.abs(lateralAt(l.points, 20) - road.at(t, k, 20)))));
+    const { lines } = view.road; assert.equal(lines.lanes, 0, `${t.toFixed(2)} s`);
+    assert.equal(linesOf.ffsd(view).filter((l) => l.alpha > 0.85).length, 2, `${t.toFixed(2)} s`);
+    worst = Math.max(worst, Math.abs(lines.lateral(0.5, 20) - road.at(t, 0, 20)));
+    for (const rim of lines.rims) rims = Math.min(rims, rim.alpha ?? 1);
+  } });
+  assert.ok(worst < 0.6 && other < 1,      // (its smoother is as late without the signal)
+    `${worst} m, ${other} m in pretty mode`); assert.ok(rims > 0.9, `kerbs at ${rims}`);
+});
+for (const [R, V] of [[400, 25], [-400, 25], [120, 14], [-120, 14]]) for (const side of [-1, 1]) test(`into the next lane to the ${side < 0 ? "left" : "right"} round a bend (${R} m, ${V} m/s): one lane, and the road bends as it does`, () => {
+  const road = bent(R, V, side), lanes = new Set(); let worst = 0, end = null;
+  drive(13, { v: V, told: () => null, model: road.model, car: (t) => ({ [side < 0 ? "leftBlinker" : "rightBlinker"]: t > 3 && t < 7 }), each: (view, t) => {
+    if (t < 1.5) return;
+    const { lines } = view.road; lanes.add(lines.lanes); if (Math.abs(t - 6) < 1.8) assert.equal(view.changing, true); else if (t > 8.2) assert.equal(view.changing, false);
+    const y = lines.lateral(0.5, 20); worst = Math.max(worst, Math.min(...[0, side].map((k) => Math.abs(y - road.at(t, k, 20))))); if (t > 10) end = Math.abs(y - road.at(t, side, 20));
+  } });
+  assert.deepEqual([...lanes].sort(), [0, side].sort()); assert.ok(worst < 1.3 && end < 0.4, `${worst} m, ${end} m in the end`);
+});
+
+test("at walking pace, too, a change of lanes that is given up counts for none", () => {
+  for (const V of [5, 6]) for (const side of [-1, 1]) {
+    const off = (t) => side * W * 0.45 * Math.sin(Math.PI * Math.max(0, Math.min(1, (t - 3) / 4))) ** 2, way = (t) => (off(t + 0.02) - off(t - 0.02)) / 0.04 / V, times = [0, 0.1, 0.2, 0.4, 0.7, 1];
+    drive(11, { v: V, told: () => null, car: (t) => ({ [side < 0 ? "leftBlinker" : "rightBlinker"]: t > 3 && t < 7 }), model: (now) => { const t = now - 0.09, y = off(t), h = way(t), on = t > 3 && t < 7;
+      return { laneLines: [-1.5, -0.5, 0.5, 1.5].map((k) => line((x) => k * W - y - (on ? 0.4 : 1) * h * x)), laneLineProbs: Math.abs(y) < 0.3 * W ? [0.1, 0.9, 0.9, 0.1] : [0.05, 0.05, 0.05, 0.05], position: line(0),
+        orientationRate: { t: times, z: times.map((u) => (way(t + u + 0.03) - way(t + u - 0.03)) / 0.06) }, meta: { laneChangeState: on ? 2 : 0, laneChangeDirection: side < 0 ? 1 : 2 } }; },
+      each: (view, t) => { if (t > 2) assert.equal(view.road.lines.lanes, 0, `${V} m/s, ${t.toFixed(2)} s`); } });
+  }
+});
+
 test("a road where no line was ever seen is not kept while we turn off: the model's lines count from when it sees them", () => {
   let first = null;
   drive(6, { v: 7, told: () => null, car: () => ({ rightBlinker: true }), model: (t) => ({ laneLineProbs: t < 3 ? [0, 0, 0, 0] : [0.9, 0.9, 0.9, 0.9], position: line((x) => 0.4 * x) }), each: (view, t) => { if (first === null && linesOf.ffsd(view).some((l) => l.alpha > 0.5)) first = t; } });

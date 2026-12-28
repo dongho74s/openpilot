@@ -385,7 +385,7 @@ export class FfsdMotion {
     if (pictured) heard.md = told.md.n;
     // (one that ends near ahead of us because we stop may point anywhere: the last one stays; not where it ends there because it turns off)
     if (live && pictured && along.length > 1 && (along[along.length - 1][0] > WAY_LEAST_M || turnsOff(along, Math.abs(clock.v) < 0.5) || !this.way.now)) this.way.hear(along, clock.at(modelAt), clock);
-    view.modelAt = modelAt; view.way = along; view.path = PATH_AT.map((x, k) => [x, this.way.y[k]]);
+    view.modelAt = modelAt; view.way = along; view.changing = !!st.md?.change; view.path = PATH_AT.map((x, k) => [x, this.way.y[k]]);
     const { road, roads } = this.paint.step(input.road || {}, marks, this.takenAt, st, types, view, t, dt), lines = road?.lines || null;
     view.road = road; view.roads = roads;
     // the cars; where radarState tells of nobody, or does not come, it is the model that says whom we follow: with each of its pictures, no

@@ -115,7 +115,7 @@ export class FfsdRenderer extends PrettyRenderer {
     this.sight = null;
     if (!this.road3d) return false;
     const vp = this.layout.scene;
-    this.camera.update(vp, { kph: data.speedKph, reverse: data.gear === 'R', width: roadWidth(view), bend: bendAhead(view), junction: junctionAhead(view), curve: curveAhead(view.way, view.speed), speed: view.speed, reduced: this.reduced }, view.now);
+    this.camera.update(vp, { kph: data.speedKph, reverse: data.gear === 'R', width: roadWidth(view), bend: bendAhead(view), junction: junctionAhead(view), curve: curveAhead(view.way, view.speed, view.changing), speed: view.speed, reduced: this.reduced }, view.now);
     const sight = this.camera.sight();
     try {
       if (!this.road3d.draw({ view, pal, ego: data.ego, sight, vp, scale: this.layout.scale * this.dpr })) return false;

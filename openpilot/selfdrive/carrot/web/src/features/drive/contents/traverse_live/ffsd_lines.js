@@ -7,6 +7,7 @@ import { SCENE_FAR_M, aheadOnly, approach, lateralAt, sceneDepth, smooth, steady
 import { Gaps, runsWithout } from './pretty_sides.js';
 import { Follow, settle } from './ffsd_clock.js';
 import { dashAlpha, dashSoft, dashWide, edgeSoft } from './ffsd_blur.js';
+import { BENDS_AT_M, lateral } from './lane_change.js';
 import { soundMiddle } from './state.js';
 
 const STEP_M = 2.5, MOST = 100, BACK_MOST = 40, BACK_M = 56, ON_M = SCENE_FAR_M + 6, NEAR_X = 25;
@@ -309,7 +310,13 @@ export class SteadyLines extends RoadLines {
     if (!now) return false;
     if (now.lanes) this.over(now.lanes);
     this.wide += now.wider;
-    for (let i = 0; i < total; i++) { bx[i] += nx[i] * now.by; by[i] += ny[i] * now.by; left_[i] -= now.by; this.doubt[i] += drift(ax[i]); }
+    // it bends as the model has it, and which way it runs beside us is known better from what it did
+    const { ll } = md, theirs = (x) => (lateral(ll[1], x) + lateral(ll[2], x)) / 2, [a, b] = BENDS_AT_M, la = this.toldAt(a), sa = theirs(a), turn = ((this.toldAt(b) - la) - (theirs(b) - sa)) / (b - a), ease = 1 - Math.exp(-3 * now.dt);
+    for (let i = 0; i < total; i++) {
+      const more = ax[i] > b ? (la + (ax[i] - a) * turn + theirs(ax[i]) - sa - ay[i]) * (nx[i] * s + ny[i] * c) * ease * clamp((ax[i] - b) / 10, 0, 1) : 0, way = now.by + (Number.isFinite(more) ? more : 0);
+      bx[i] += nx[i] * way; by[i] += ny[i] * way; left_[i] -= way; this.doubt[i] += drift(ax[i]);
+    }
+    for (let i = 1; i < total - 1; i++) if (ax[i] > b) { const dx = bx[i + 1] - bx[i - 1], dy = by[i + 1] - by[i - 1], l = Math.hypot(dx, dy); if (l > 0.1) { nx[i] = -dy / l; ny[i] = dx / l; } }
     this.extend(road, pose, c, s, true);
     this.odd = 0; this.on = true; this.silent = 0;
     if (change.crossed) for (const place of [0, 1]) {      // the lane that we went into has two lines, seen or not
