@@ -17,18 +17,20 @@ A Jetson does not build it by itself: that took 90 s and 1.7 GB, and beside the 
 
 ## What it takes (2026-12-28)
 
-Orin NX 8 GB in MAXN_SUPER; the driving model at 20 Hz, the HLV cluster at 30 pictures a second with its map, the finder of road marks, and a
-real drive's recording. "As a Nano" is the same Jetson at the clocks of an Orin Nano Super (GPU 1020 MHz, CPU 1.728 GHz), 34 s each:
+Orin NX 8 GB in MAXN_SUPER; the driving model (Springbok NOO v8) asked 20 times a second by a parked comma four over the real USB link, the
+HLV cluster at 30 pictures a second with its map, the finder of road marks, and a real drive's recording. "As a Nano" is the same Jetson at
+the clocks of an Orin Nano Super (GPU 1020 MHz, CPU 1.728 GHz). 440 pictures each, in ms; p99 is what 1 in 100 exceeds:
 
-| driving model, ms | mean | p99 | max | max after the first 10 s |
-|---|---|---|---|---|
-| NX, without this | 28.0 | 30.2 | 30.9 | 30.5 |
-| NX, with it (the worst of three runs) | 28.3 | 41.9 | 44.6 | 44.6 |
-| as a Nano, without | 30.4 | 35.3 | 36.5 | 33.2 |
-| as a Nano, with it (the worst of three runs) | 31.4 | 47.0 | 49.1 | 49.1 |
+| driving model | on the Jetson: mean | p99 | max | with the way there and back: mean | p99 | max |
+|---|---|---|---|---|---|---|
+| NX, with this | 28.6 | 33.8 | 41.2 | 35.2 | 43.7 | 49.1 |
+| as a Nano, without | 31.0 | 33.3 | 35.4 | 37.9 | 42.9 | 46.7 |
+| as a Nano, with it | 31.3 | 37.2 | 44.0 | 38.2 | 44.9 | 51.7 |
 
-A look takes 12 ms on the NX and 13 ms as a Nano. In its first 15 seconds the program tries out when the driving model leaves the GPU
-alone (`Turns`), which is where the greatest times come from. It needs 400 MB. More than 50 ms would cost the driving model a picture.
+More than 50 ms there and back costs the driving model a picture. A look takes 12 ms on the NX and 13 ms as a Nano, up to 17 while the cluster
+draws. The two must not be at it at once, so a look begins when the driving model has just finished a picture (`Rest`), which it tells by how
+often that thread of `jetlink-server` has been woken up. As a Nano that leaves some 17 ms until the next picture, and the end of a look still
+reaches into it now and then. It needs 400 MB. Not tried: a real Orin Nano.
 
 ## How well it does
 

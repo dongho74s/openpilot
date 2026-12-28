@@ -2,9 +2,8 @@
 sensors tell nothing of them (a Bolt EUV knows only the one it follows), and those that a radar or a stock camera has missed. Drawing only.
 
 A program of its own beside hud_marks.py, which gives it every third picture, gets boxes back and goes on without them when this one has
-failed. It looks while the driving model does not. How well it does and what it takes: see cars/README.md.
+failed. It looks when the driving model has just finished. How well it does and what it takes: see cars/README.md.
 """
-from collections import deque
 import math
 import mmap
 import os
@@ -19,7 +18,7 @@ import time
 WIDE, HIGH = 672, 384  # what the network sees
 SIZE = 3 * HIGH * WIDE
 APART = 3              # pictures from one look to the next: 20 come in a second
-WHEN = struct.Struct('<d')   # a picture is there, and when it was taken
+LOOK = b'\n'           # a picture is there
 MOST = 100             # boxes
 COUNT = struct.Struct('<i')  # how many boxes follow, or
 READY = -1             # it can be given pictures now
@@ -138,7 +137,7 @@ class Eye:
       return
     try:
       k, above = shrink(picture, self.input)
-      self.process.stdin.write(WHEN.pack(picture.t))
+      self.process.stdin.write(LOOK)
       self.process.stdin.flush()
     except (OSError, ValueError, MemoryError) as exc:
       self._failed(exc)
@@ -227,55 +226,87 @@ def network(trt, log):
   return engine
 
 
-class Turns:
-  """When to look. The driving model is at work for half of every 50 ms, and whoever wants the GPU then holds it up. How long a look takes
-  tells: longer when the two are at it together. So each part of these 50 ms is tried, and then the one amid the fastest is kept to. The
-  display draws at times of its own and slows down a look now and then, so what counts is the fastest of a part's last ones. Others are
-  tried again once looks have become slower than they were, and one every now and then all the same: it may have had bad luck."""
-  PARTS, EVERY = 8, .05
-  FIRST, LAST, AGAIN = 2, 5, 6  # looks for a start, those that are remembered, and those until another part is tried
-  SELDOM = 60                   # and until one is although all is well: 9 s
-  SURE = 100                    # and not so seldom yet for the first 15 s: both of its first looks may have been held up
-  SLOWER = 1.12
-  ROUND, DRIFT = 100, .003       # 15 s
+class Rest:
+  """Tells when the driving model is done with a picture. It needs the GPU for half of every 50 ms, and would have to wait there if somebody
+  else was at work. How often the thread of its program that serves it has been woken up (/proc) shows how far it is: some 25 times within
+  1 ms as a picture comes in, once or twice as the GPU is done with it, and not at all in between. To read that costs the GPU nothing."""
+  SERVER = 'jetlink-server'
+  MANY = 4         # times in one go: a picture comes in
+  ONE_GO = .0012   # s without another time: that was all
+  LEAST_WORK = .008  # s from a picture until it can be done with it
+  EVERY, NEAR = .05, .008  # s from one picture to the next, and how unevenly it is done with them
+  LONGEST = .1     # s until we look all the same: a driving model that is at work is done in less
+  LEAST = 6        # times from one look to the next, three pictures later: a driving model is at work
+  AGAIN = 5.       # s until its program is searched for once more
 
-  def __init__(self):
-    self._forget(None)
+  def __init__(self, proc='/proc'):
+    self.proc, self.server, self.before, self.retry = Path(proc), None, {}, 0.
+    self.last = -math.inf  # when it was last done with a picture
 
-  def _forget(self, offset):
-    self.offset, self.count, self.part = offset, 0, 0       # offset: from the comma's clock to ours, whatever it was at first
-    self.took, self.least = [deque(maxlen=self.LAST) for _ in range(self.PARTS)], math.inf
-    self.soonest, self.before = math.inf, None
+  def _find(self):
+    for path in self.proc.iterdir():
+      if path.name.isdigit():
+        try:
+          if os.path.basename((path / 'cmdline').read_bytes().split(b'\0')[0]) == self.SERVER.encode():
+            return path / 'task'
+        except OSError:  # it has just ended
+          pass
+    return None
 
-  def start(self, t, now):
-    """t: when the picture was taken, by the comma's clock, which the driving model goes by; now: by ours. Returns when to look, by ours."""
-    offset = now - t
-    if self.offset is None or abs(offset - self.offset) > 1:
-      self._forget(offset)                                  # what was learned went by another clock
-    self.count += 1
-    self.soonest = min(self.soonest, offset)                # some pictures are held up on the way here, the soonest ones are not
-    if self.count % self.ROUND == 0:                        # and tell in the long run how the two clocks run apart
-      if self.before is not None:
-        self.offset += max(-self.DRIFT, min(self.DRIFT, self.soonest - self.before))
-      self.before, self.soonest = self.soonest, math.inf
-    fewest = min(range(self.PARTS), key=lambda i: len(self.took[i]))
-    if len(self.took[fewest]) < self.FIRST:
-      self.part = fewest
-    else:
-      took = [min(last) for last in self.took]
-      self.part = min(range(self.PARTS), key=lambda i: took[i] + (took[i - 1] + took[(i + 1) % self.PARTS]) / 2)
-      if self.count % self.AGAIN == 0 and took[self.part] > self.SLOWER * self.least:
-        self.part = self.count // self.AGAIN % self.PARTS
-      else:
-        rest = self.SELDOM if self.count > self.SURE else self.AGAIN
-        if self.count % rest == 0:
-          self.part = self.count // rest % self.PARTS
-    begin = t + self.offset + self.part * self.EVERY / self.PARTS
-    return begin + math.ceil((now - begin) / self.EVERY) * self.EVERY
+  def _woken(self):
+    """{thread: how often it has been woken up so far}"""
+    for _ in range(2):
+      try:
+        if self.server is not None:
+          return {path: int((path / 'schedstat').read_text().split()[2]) for path in self.server.iterdir()}
+      except (OSError, ValueError, IndexError):
+        self.server, self.retry = None, 0.  # it has been started anew
+      self.before = {}
+      if time.monotonic() < self.retry:
+        break
+      self.retry = time.monotonic() + self.AGAIN
+      try:
+        self.server = self._find()
+      except OSError:
+        pass
+    return {}
 
-  def done(self, took):
-    self.took[self.part].append(took)
-    self.least = min(took, 1.001 * self.least)              # when all has become slower for good, that is how it is in half a minute
+  def wait(self):
+    """returns as soon as the driving model is done with a picture, and at once if none is at work"""
+    if not self.before:
+      self.before = self._woken()
+      if self.before:
+        time.sleep(.15)
+    before, now = self.before, self._woken()
+    self.before = now
+    often = {path: count - before[path] for path, count in now.items() if path in before}
+    if often and often[thread := max(often, key=often.get)] >= self.LEAST:
+      try:
+        self._done(thread)
+      except (OSError, ValueError, IndexError):  # it has ended meanwhile
+        pass
+
+  def _done(self, thread):
+    with open(thread / 'schedstat', 'rb', buffering=0) as file:
+      last, end = int(os.pread(file.fileno(), 64, 0).split()[2]), time.monotonic() + self.LONGEST
+      woken, since, came = 0, 0., None  # came: when a picture has while we wait
+      while (now := time.monotonic()) < end:
+        count = int(os.pread(file.fileno(), 64, 0).split()[2])
+        if count != last:
+          since = since if woken else now
+          woken, latest, last = woken + count - last, now, count
+        elif woken and now - latest > self.ONE_GO:
+          if woken >= self.MANY:
+            came = latest
+          elif since - came > self.LEAST_WORK if came is not None else self._due(since):
+            self.last = since
+            return
+          woken = 0  # or the first part of a picture, whose others are late
+        time.sleep(.0005)
+
+  def _due(self, at):
+    """whether it should be done with one about then, by when it was with one of the last"""
+    return at - self.last < 1 and abs((at - self.last + self.EVERY / 2) % self.EVERY - self.EVERY / 2) < self.NEAR
 
 
 def serve(memory, out):
@@ -319,27 +350,23 @@ def serve(memory, out):
     context.set_tensor_address(name, int(at))
   shared = np.frombuffer(mmap.mmap(memory, SIZE, prot=mmap.PROT_READ), np.uint8).reshape(3, HIGH, WIDE)
 
-  turns = Turns()
+  rest = Rest()
 
-  def look(t):
+  def look():
     host['yuv'][0] = shared
     good(cuda.cudaMemcpyAsync(there['yuv'], host['yuv'].ctypes.data, host['yuv'].nbytes, cuda.cudaMemcpyKind.cudaMemcpyHostToDevice, stream))
     good(cuda.cudaStreamSynchronize(stream))
-    if t is not None:
-      time.sleep(max(0, min(turns.EVERY, turns.start(t, time.monotonic()) - time.monotonic())))
-    began = time.monotonic()
+    rest.wait()
     if not context.execute_async_v3(int(stream)):
       raise RuntimeError('It cannot look')
     good(cuda.cudaMemcpyAsync(host['found'].ctypes.data, there['found'], host['found'].nbytes, cuda.cudaMemcpyKind.cudaMemcpyDeviceToHost, stream))
     good(cuda.cudaStreamSynchronize(stream))
-    if t is not None:
-      turns.done(time.monotonic() - began)
     return boxes(host['found'][0])
-  look(None)  # the first one takes longer
+  look()  # the first one takes longer
   out.write(COUNT.pack(READY))
   out.flush()
-  while len(said := sys.stdin.buffer.read(WHEN.size)) == WHEN.size:
-    told = look(*WHEN.unpack(said))
+  while sys.stdin.buffer.read(len(LOOK)):
+    told = look()
     out.write(COUNT.pack(len(told)) + told.tobytes())
     out.flush()
 
