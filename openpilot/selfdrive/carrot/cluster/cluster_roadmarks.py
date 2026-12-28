@@ -29,6 +29,7 @@ MAX_MARK_M = 60.0        # nothing painted is longer or wider
 MAX_PIECES, MAX_CELLS = 6000, 1_500_000      # what cutting up all marks of a message may take: pieces, and steps on the way to them
 MAX_LINES, MAX_PLACE, MAX_CENTER_POINTS, MAX_OPEN = 24, 12, 200, 8
 MAX_LANE_COUNT, MAX_POSTS = 9, 120
+MAX_OTHERS, OTHERS = 40, ("car", "truck", "moto", "ped")
 MAX_SIDES, MAX_SIDE_POINTS = 8, 24
 FOR_GOOD_M = 1000.0      # an opening that ends there does not end
 LANE_MIN_M, LANE_MAX_M = 2.0, 6.0
@@ -112,6 +113,17 @@ class SideTold:
 
 
 @dataclass(frozen=True, slots=True)
+class Other:
+  """Somebody on the road: his near end, ahead of the camera and to the right."""
+  id: int
+  kind: str                             # car, truck, moto, ped
+  x: float
+  y: float
+  speed: float                          # m/s over the ground along our way
+  across: float = 0.0                   # and across it, to the right
+
+
+@dataclass(frozen=True, slots=True)
 class RoadMarksInput:
   """One message. eof, when its picture was taken, is by the comma's clock; at, the same, and received by this computer's (they
   differ on a Jetson)."""
@@ -133,6 +145,9 @@ class RoadMarksInput:
   sides: tuple[SideTold, ...] = ()
   mouths: tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float], ...]] = ((), ())      # as open, for the left and the right kerb
   end: float | None = None              # so far ahead our road ends; without a center only that it does
+  others: tuple[Other, ...] = ()        # who else is on the road, as the Jetson has seen them in the road camera's picture
+  others_t: float = 0.0                 # when: by the comma's clock, and by this computer's; 0: it does not look
+  others_at: float = 0.0
 
 
 def _get(obj, name: str):
@@ -175,6 +190,19 @@ def _posts(told) -> Iterable[Post]:
     x, y, height, alpha = (float(_get(post, name)) for name in ("x", "y", "height", "alpha"))
     if math.isfinite(x + y + height) and abs(x) < 300.0 and abs(y) < 100.0 and height > 0.05 and alpha > 0.0:
       yield Post(int(_get(post, "id")), x, y, min(height, 3.0), min(1.0, alpha), bool(_get(post, "striped")))
+
+
+def _others(told) -> Iterable[Other]:
+  names = set()
+  for one in told:
+    x, y, speed, across = (float(_get(one, part)) for part in ("x", "y", "speed", "across"))
+    name, kind = int(_get(one, "id")), str(_get(one, "kind"))
+    sound = math.isfinite(x + y + speed + across) and 0.0 < x < 200.0 and abs(y) < 60.0 and max(abs(speed), abs(across)) < 90.0
+    if sound and kind in OTHERS and name not in names:
+      names.add(name)
+      yield Other(name, kind, x, y, speed, across)
+      if len(names) >= MAX_OTHERS:
+        break
 
 
 def _curve(x: np.ndarray, y: np.ndarray, at: np.ndarray) -> np.ndarray:
@@ -300,10 +328,16 @@ def read_message(data, received: float, lag_s: float | None = None, at: float | 
     count = index = 0
   end = float(_added(data, "roadEnd", 0.0))
   made = received if at is None else at
+  eof, others_t, others = int(_get(data, "timestampEof")) * 1e-9, int(_added(data, "othersEof", 0)) * 1e-9, ()
+  if 0.0 <= eof - others_t <= PICTURE_MAX_S:
+    others = tuple(_others(_added(data, "others", ())))
+  else:
+    others_t = 0.0
   return RoadMarksInput(int(_get(data, "timestampEof")) * 1e-9, made - (0.1 if lag_s is None else lag_s), received, speed, yaw_rate, tuple(marks), lines,
                         width, center, kerbs, _spans(_added(data, "open", ())), count, index, tuple(_posts(_added(data, "posts", ()))),
                         tuple(_sides(_added(data, "sides", ()))), (_spans(_added(data, "leftOpen", ())), _spans(_added(data, "rightOpen", ()))),
-                        end if end != 0.0 and abs(end) < 300.0 else None)
+                        end if end != 0.0 and abs(end) < 300.0 else None, others, others_t,
+                        made - (0.1 if lag_s is None else lag_s) - (eof - others_t) if others_t else 0.0)
 
 
 # --- the car's way ---------------------------------------------------------------------------------------------------

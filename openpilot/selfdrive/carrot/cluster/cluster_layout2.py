@@ -129,6 +129,7 @@ LEAD_MATCH_SCORE = 4.0
 CAMERA_MATCH_FORWARD_M = 5.0
 CAMERA_MATCH_LATERAL_M = 1.8
 CAMERA_ONLY_SPEED_MPS = 10.0   # the camera gives no speed: moving with traffic (oncoming: toward us), as in the web
+SEEN_MAX_S, SEEN_BUMPER_M = 0.5, 1.52          # the Jetson says how far ahead of the camera somebody is, the radar how far ahead of the bumper
 KIND_HOLD_S = 0.6              # a drawn object changes kind only once the camera keeps the new class this long
 # A front-radar track the camera does not confirm is drawn only once it has been tracked this long without a break.
 # Barriers, tunnel walls and median strips return points for 0.1-0.5 s, sometimes with a moving speed, and each one
@@ -410,7 +411,8 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
   """Every radar track in range with its ground speed, plus the first lead (key "L1"). The track that is the lead
   is left out so the lead is drawn once, at the lead's own position; nothing is filtered by speed here.
   On a GM each takes the class of the camera object at its place (car, truck, moto, ped), and camera objects no
-  track matches are added (key "c<id>")."""
+  track matches are added (key "c<id>"). Last come those that only the Jetson has seen, in the road camera's picture
+  (key "v<id>"): on a car without such sensors that is everybody but the lead."""
   lead = lead_one(state)
   ego_mps = max(0.0, (state.speed_kph or 0.0) / 3.6)
   tracks = []
@@ -467,6 +469,32 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
       (state.left_blindspot and obj.lateral_m < -1.5) or (state.right_blindspot and obj.lateral_m > 1.5))
     out.append(CarCandidate(f"c{obj.object_id}", obj.forward_m, obj.lateral_m, speed_mps, blindspot=blindspot,
                             kind=obj.kind))
+  return out + _seen_candidates(state, out, ego_mps)
+
+
+def _seen_candidates(state: ClusterUiState, known: list[CarCandidate], ego_mps: float) -> list[CarCandidate]:
+  """Whom the Jetson has seen (state.road_marks.others) and no sensor tells of. Its directions are good, its distances are off by a
+  tenth: whoever is in line with a known one, and not much farther or nearer, is that one."""
+  marks = getattr(state, "road_marks", None)
+  if marks is None or not marks.others:
+    return []
+  age = time.monotonic() - marks.others_at
+  if not -0.1 < age < SEEN_MAX_S:
+    return []
+  out, met = [], set()
+  for one in marks.others:
+    forward_m = one.x - SEEN_BUMPER_M + (one.speed - ego_mps) * max(0.0, age)
+    if not 0.0 < forward_m < TRACK_MAX_FORWARD_M or abs(one.y) >= TRACK_MAX_LATERAL_M:
+      continue
+    same = next((i for i, car in enumerate(known) if i not in met and (car.kind == "ped") == (one.kind == "ped") and
+                 abs(one.y - car.lateral_m * (forward_m + SEEN_BUMPER_M) / (car.forward_m + SEEN_BUMPER_M)) < 1.3 + 0.015 * forward_m and
+                 abs(forward_m - car.forward_m) < 3.0 + 0.3 * forward_m), None)
+    if same is not None:
+      met.add(same)
+      continue
+    blindspot = one.kind != "ped" and forward_m < 8.0 and (
+      (state.left_blindspot and one.y < -1.5) or (state.right_blindspot and one.y > 1.5))
+    out.append(CarCandidate(f"v{one.id}", forward_m, one.y, one.speed, blindspot=blindspot, kind=one.kind))
   return out
 
 

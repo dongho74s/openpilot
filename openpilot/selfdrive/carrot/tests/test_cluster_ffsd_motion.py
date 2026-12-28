@@ -1216,3 +1216,77 @@ def test_with_the_signal_left_on_the_lane_still_gets_its_width():
   assert ground.changing.left > 0.0 and ground.width == pytest.approx(2.8, abs=0.08)
   drawn = sorted(float((ground.want + ground.off)[line.row, 12]) for line in ground.lines if line.seen > 0.9)
   assert drawn[-1] - drawn[0] == pytest.approx(2.8, abs=0.1)
+
+
+# --- whom only the Jetson sees ---------------------------------------------------------------------------------------
+def looks(*who, speed=10.0):
+  """roadMarks with others: (id, kind, x at first, y, his speed), seen by a Jetson six times a second"""
+  begin = []
+
+  def words(at):
+    begin.append(at) if not begin else None
+    t = begin[0] + math.floor((at - begin[0]) / 0.15) * 0.15
+    ahead = [dict(id=n, kind=kind, x=x + (v - speed) * (t - begin[0]), y=y, speed=v, across=0.0) for n, kind, x, y, v in who]
+    return message() | {"others": [one for one in ahead if one["x"] > 0.5], "othersEof": round((t - 0.12) * 1e9)}
+  return words
+
+
+def test_a_car_without_sensors_shows_whom_the_jetson_sees():
+  drive = Drive()
+  drive.run(1.0)
+  out = drive.run(4.0, marks=looks((1, "car", 30.0, 3.4, 12.0), (2, "truck", 50.0, -3.4, 10.0), (3, "ped", 45.0, 6.0, 0.0)))
+  who = sorted((max(car.kinds, key=lambda k: k[1])[0], round(car.y / 3)) for car in drive.scene.cars if car.alpha > 0.9)
+  assert who == [("car", 1), ("ped", 2), ("truck", -1)]
+  car = min((car for car in drive.scene.cars if car.y > 0 and car.speed > 0), key=lambda car: abs(car.x - 38.0))
+  assert car.x == pytest.approx(30.0 + 2.0 * 4.0, abs=1.5) and car.speed == pytest.approx(2.0, abs=1.0)
+  rows = [[c for c in frame[2] if c[1] > 2.0 and c[1] < 4.5] for frame in out[-40:]]
+  steps = [b[0][0] - a[0][0] for a, b in zip(rows, rows[1:], strict=False)]
+  assert all(0.0 < step < 0.25 for step in steps)                      # 2 m/s at 20 pictures a second: 0.1 m
+  assert not shown(drive.run(3.0))                                     # nobody looks any more
+
+
+def test_whom_a_sensor_knows_is_drawn_once_and_where_the_sensor_says():
+  """The Jetson is a tenth off, and to the side of him is another one that only it sees."""
+  drive = Drive()
+  radar = dict(liveTracks=lambda t: NS(), state=dict(radar_points=(RadarPoint("T7", 40.0, 0.0, "liveTracks", relative_speed_mps=0.0),)))
+  drive.run(2.0, **radar)
+  out = drive.run(4.0, marks=looks((1, "car", 46.0, 0.2, 10.0), (2, "car", 41.0, 3.5, 10.0)), **radar)
+  assert all(sum(car[2] > 0.0 for car in frame[2]) <= 2 for frame in out)
+  one, other = sorted(shown(out), key=lambda car: abs(car[1]))
+  assert one[0] == pytest.approx(40.0 + CARS.BUMPER_M, abs=1.0) and other[1] == pytest.approx(3.4, abs=0.6)
+  # the radar loses him: he goes on, and is still one
+  out = drive.run(3.0, marks=looks((1, "car", 46.0, 0.2, 10.0), (2, "car", 41.0, 3.5, 10.0)), liveTracks=lambda t: NS())
+  assert all(sum(car[2] > 0.5 for car in frame[2]) == 2 for frame in out)
+
+
+def test_the_lead_is_not_drawn_a_second_time():
+  drive = Drive()
+  state = dict(detected_vehicles=(LEAD,))
+  out = drive.run(4.0, radarState=lambda t: NS(), state=state, marks=looks((1, "car", 34.0, 0.0, 10.0)))
+  assert all(sum(car[2] > 0.0 for car in frame[2]) <= 1 for frame in out) and len(shown(out)) == 1
+
+
+@pytest.mark.parametrize("bad", [dict(x=NAN), dict(y=float("inf")), dict(speed=400.0), dict(across=NAN), dict(kind="ufo"), dict(x=-3.0)])
+def test_one_whom_the_jetson_tells_badly_does_not_stop_the_others(bad):
+  sound_one, words = looks((1, "car", 30.0, 3.4, 10.0)), None
+
+  def words(at):
+    said = sound_one(at)
+    return said | {"others": [said["others"][0] | {"id": 9} | bad, *said["others"]]}
+  drive = Drive()
+  assert len(shown(drive.run(3.0, marks=words))) == 1 and sound(drive.scene)
+
+
+def test_the_custom_cluster_shows_whom_the_jetson_sees_and_nobody_twice(monkeypatch):
+  """ClusterHudDisplayMode 3"""
+  monkeypatch.setattr(L2, "time", NS(monotonic=lambda: 50.0))
+  say = message() | {"timestampEof": round(49.9e9), "othersEof": round(49.8e9), "others": [
+    dict(id=1, kind="car", x=33.0, y=0.1, speed=10.0, across=0.0), dict(id=2, kind="truck", x=30.0, y=3.5, speed=10.0, across=0.0),
+    dict(id=3, kind="car", x=25.0, y=-3.5, speed=-12.0, across=0.0), dict(id=4, kind="ped", x=12.0, y=5.0, speed=0.0, across=0.0)]}
+  state = replace(BLANK, speed_kph=36.0, detected_vehicles=(), radar_points=(RadarPoint("T7", 30.0, 0.0, "liveTracks", absolute_speed_kph=36.0),),
+                  road_marks=M.read_message(say, 50.0, 0.1, 50.0))
+  cars = {car.key: car for car in L2.car_candidates(state)}
+  assert set(cars) == {"T7", "v2", "v3", "v4"}                          # the first one is the radar's
+  assert cars["v2"].kind == "truck" and cars["v4"].kind == "ped" and cars["v3"].forward_m == pytest.approx(25.0 - 1.52 - 22.0 * 0.2, abs=0.3)
+  monkeypatch.setattr(L2, "time", NS(monotonic=lambda: 51.0))
+  assert {car.key for car in L2.car_candidates(state)} == {"T7"}     # a second later it is no news any more
