@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import * as M from './pretty_model.js';
 import { lampLevels } from './pretty_ego.js';
 import { CHEVRON_STEP_M } from './ffsd_layout.js';
-import { EGO_MIDDLE_M, hushed } from './ffsd_camera.js';
+import { EGO_MIDDLE_M, carShare, hushed } from './ffsd_camera.js';
 import { warnAt, warnLines } from './ffsd_bsm.js';
 import { CAR_SCALE, CLEAR_M, EDGE_RISE, EDGE_WIDE_M, EGO_LENGTH_M, FFSD_SHAPE, KIND_SCALE, LAMP, NOSE_M, TURN_M } from './ffsd_look.js';
 import { DASH_GLSL, SHUTTER_S, dashSoft, edgeSoft, sweep, tailOf } from './ffsd_blur.js';
@@ -397,13 +397,17 @@ export class Road3d {
     const s = Math.sin(heading), c = Math.cos(heading), half = mesh.length / 2 * size, k = mesh.scale * size * (oncoming ? -1 : 1), up = mesh.scale * size;
     return matrix.set(s * k, -c * k, 0, lateral + s * half, 0, 0, up, 0, -c * k, -s * k, 0, -(forward + c * half), 0, 0, 0, 1);
   }
+  /** What a car is drawn as, and how large. */
+  bodyOf(car) {
+    const kind = KINDS.includes(car.kind) ? car.kind : 'car', mesh = this.want(`clay_${kind}`), size = KIND_SCALE[kind];
+    return { kind, mesh, length: (mesh?.length ?? 4.1) * size, width: M.KIND_SIZE_M[kind][0] * size };
+  }
   drawCars(view, pal, sight, vp) {
     let used = 0;
     const seen = [];
     for (const car of view.cars) {
-      const forward = car.depth - M.Z_NEAR, at = sight.at(car.lateral, forward + 2 * Math.cos(car.heading || 0));
-      const opacity = at.seen ? car.opacity * Math.sqrt(M.farFade(forward)) * M.sideFade(vp, at.x) * M.smooth(at.y, vp.quiet.top, vp.quiet.from) : 0;      // (all of it where the road ends)
-      if (opacity > 0.01) seen.push([at.depth, car, forward, opacity]);
+      const forward = car.depth - M.Z_NEAR, { kind, mesh, length, width } = this.bodyOf(car), opacity = car.opacity * Math.sqrt(M.farFade(forward)) * carShare(sight, vp, car, forward, length, width);
+      if (opacity > 0.01) seen.push([sight.at(car.lateral, forward + 2 * Math.cos(car.heading || 0)).depth, car, forward, opacity, { kind, mesh, length, width }]);
     }
     seen.sort((a, b) => b[0] - a[0]);
     const put = (mesh, car, forward, size, opacity, trail = false) => {
@@ -411,8 +415,8 @@ export class Road3d {
       this.stand(one.body.matrixWorld, mesh, car.lateral, forward, car.heading || 0, size, car.oncoming); one.first.matrixWorld.copy(one.body.matrixWorld);
       set4(one.tone, pal.scene[car.lead ? 'lead' : 'car']); one.opacity.value = opacity;
     };
-    for (const [, car, forward, opacity] of seen) {
-      const kind = KINDS.includes(car.kind) ? car.kind : 'car', mesh = this.want(`clay_${kind}`), heading = car.heading || 0, size = KIND_SCALE[kind], length = (mesh?.length ?? 4.1) * size, width = M.KIND_SIZE_M[kind][0] * size;
+    for (const [, car, forward, opacity, { kind, mesh, length, width }] of seen) {
+      const heading = car.heading || 0, size = KIND_SCALE[kind];
       this.patch(car.lateral, forward, heading, length, width, [0, 0, 0], pal.scene.shadow * opacity, 0.25, 0.42);
       if (car.glow > 0.01) this.patch(car.lateral, forward, heading, length, width, pal.bsm, 0.6 * car.glow * opacity, 0.2, 1.5);
       if (!mesh) continue;

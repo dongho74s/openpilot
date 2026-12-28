@@ -28,19 +28,22 @@ export class LaneKeeper {
       const pose = { ...clock.at(this.at), t: this.at }, seen = this.model.read(md, types, road.width || 3.4);
       this.seen = md.ll.map(tenAhead).filter((_, i) => this.model.lines[i]);      // (what it is not sure of is none)
       if (seen) seen.lines = seen.lines.filter((l) => !offRoad(input.leftEdge, input.rightEdge, tenAhead(md.ll[l.place + 1])));
-      this.kept = road.keep(this.change, md, pose, { signal: +!!st.cs.rb - +!!st.cs.lb, speed: clock.v }, seen);
+      const was = this.kept; this.kept = road.keep(this.change, md, pose, { signal: +!!st.cs.rb - +!!st.cs.lb, speed: clock.v }, seen);
+      if (this.kept && !was) for (const o of road.tracks) o.astray = NaN;
       if (this.kept) { if (!this.change.unseen) this.sureAt = t; road.width = road.wide; }
       else if (seen?.sure) { this.sureAt = t; if (!road.hear(seen, pose)) { road.reset(); road.hear(seen, pose); } road.width = road.wide; } else if (t - this.sureAt > SURE_S) road.reset();
     }
     if (this.kept) { input.held = true; input.lanes = this.lanes(input.leftEdge, input.rightEdge); }
     return input;
   }
-  /** Where the model has the line that lies at `side` metres to the right, 10 m ahead: where it has one near there, or as far aside as our own ones. */
-  theirs(side) {
+  /** Where the model has the line o that lies at `side` metres to the right, 10 m ahead: where it has one near there, as far from it as when it had
+   * one last, or as far aside as our own ones. */
+  theirs(o, side) {
     const by = side + this.change.aside;
-    let best = by, least = this.road.width / 2;
+    let best = NaN, least = this.road.width / 2;
     for (const l of this.seen) { const off = Math.min(Math.abs(l - by), Math.abs(l - side)); if (off < least) { best = l; least = off; } }
-    return best;
+    if (Number.isFinite(best)) o.astray = best - side;
+    return Number.isFinite(o.astray) ? side + o.astray : by;
   }
   /** The lines as our car sees them now: [{ points: [[ahead, to the right], ...], style }]. None beyond the road's edges, where the lines lie and as
    * the model has them just then. */
@@ -55,8 +58,8 @@ export class LaneKeeper {
         points.push([on, dx * s + dy * c]);
         if (on > TO_M) break;
       }
-      const side = lateralAt(points, 10);
-      if (points.length > 1 && !(offRoad(left, right, side) && offRoad(left, right, this.theirs(side)))) out.push({ points, style: (o.next || o.looks.at(-1))?.style === 'solid' ? 'solid' : 'dashed' });
+      const side = lateralAt(points, 10), there = this.theirs(o, side);
+      if (points.length > 1 && !(offRoad(left, right, side) && offRoad(left, right, there))) out.push({ points, style: (o.next || o.looks.at(-1))?.style === 'solid' ? 'solid' : 'dashed' });
     }
     return out;
   }

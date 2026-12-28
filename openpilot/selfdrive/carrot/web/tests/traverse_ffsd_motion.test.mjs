@@ -749,9 +749,9 @@ test("a line beyond a road's edge that is seen only later, or one that ends near
   }
 });
 
-test("the lines beside us go to the side without the outer one: that one is still left out where it lies beyond the road's edge", () => { for (const [lines, sure, edge] of [[[-5.6, -2.8, 0.6, 4.6], [0.05, 0.18, 0.18, 0.6], 3.9], [[-5.6, -2.2, 1.2, 3.6], [0.05, 0.95, 0.95, 0], 3.9], [[-5.6, -3.05, 0.35, 5.5], [0.05, 0.18, 0.18, 0.6], 3.75]]) {
+test("the lines beside us go to the side without the outer one: that one is still left out where it lies beyond the road's edge", () => { for (const [lines, sure, edge, less = null] of [[[-5.6, -2.8, 0.6, 4.6], [0.05, 0.18, 0.18, 0.6], 3.9], [[-5.6, -2.8, 0.6, 4.6], [0.05, 0.18, 0.18, 0.6], 3.9, 0.2], [[-5.6, -2.2, 1.2, 3.6], [0.05, 0.95, 0.95, 0], 3.9], [[-5.6, -3.05, 0.35, 5.5], [0.05, 0.18, 0.18, 0.6], 3.75]]) {
   let line_ = -9, road = -9, held = 0;
-  both(8, { v: 12, told: () => null, car: (t) => ({ rightBlinker: t > 2 }), model: (t) => ({ laneLines: (t < 2 ? [-5.6, -2.2, 1.2, 4.6] : lines).map(line), laneLineProbs: t < 2 ? [0.05, 0.95, 0.95, 0.6] : sure, roadEdges: t < 2 ? [] : [line(-5), line(edge)], roadEdgeStds: [0.1, 0.1] }),
+  both(8, { v: 12, told: () => null, car: (t) => ({ rightBlinker: t > 2 }), model: (t) => ({ laneLines: (t < 2 ? [-5.6, -2.2, 1.2, 4.6] : lines).map(line), laneLineProbs: t < 2 ? [0.05, 0.95, 0.95, 0.6] : less !== null && t > 3 && t < 6 ? [...sure.slice(0, 3), less] : sure, roadEdges: t < 2 ? [] : [line(-5), line(edge)], roadEdgeStds: [0.1, 0.1] }),
     each: (pretty, _view, t) => { if (t < 5) return; held++; line_ = Math.max(line_, ...pretty.lanes.filter((l) => l.opacity > 0.05).map((l) => lateralAt(l.points, 10))); road = Math.max(road, lateralAt(pretty.rightEdge, 10)); } });
   assert.ok(held > 100 && line_ < 3.9 && road < 4.4, `${lines}: a line at ${line_} m, the road to ${road} m`);
 } });
@@ -765,6 +765,13 @@ test("a line that comes back while the signal is on looks as it does now, not as
         assert.equal(pretty.lanes.find((l) => l.opacity > 0.5 && lateralAt(l.points, 5) > 0).style, "solid", `in pretty mode, gone for ${gone} s`); } });
     assert.ok(there > 50);
   }
+});
+
+test("what a message told of a line that came back stays for as far as it saw it, whatever the car says of it", () => {
+  let there = 0;
+  drive(8, { v: 15, types: () => [2, 2, 2, 2], told: (t) => (t > 2.6 && t < 4.9 ? { lines: LINES.map((l) => (l.place === 1 ? { ...l, style: "solid" } : l)) } : null), car: (t) => ({ rightBlinker: t > 2 }), model: (t) => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, t > 1.5 && t < 2.1 ? 0.05 : 0.95, 0.05] }),
+    each: (view, t) => { if (t < 5.2 || t > 7.5) return; there++; assert.equal(view.road.lines.tracks.find((o) => o.on && o.place === 1).looks.at(-1).style, "solid", `${t} s`); } });
+  assert.ok(there > 50);
 });
 
 test("a kerb of which nothing says how sure the model is of it is none", () => {

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import * as M from "../src/features/drive/contents/traverse_live/pretty_model.js";
-import { AutoView, Camera, EGO_LENGTH_M, EGO_MIDDLE_M, HAND, Sight, ZOOM, basePose, curveAhead, driveZoom, hushed, junctionAhead, roadWidth, topPoses, viewBase } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
+import { AutoView, Camera, EGO_LENGTH_M, EGO_MIDDLE_M, HAND, Sight, ZOOM, basePose, curveAhead, driveZoom, carShare, hushed, junctionAhead, roadWidth, topPoses, viewBase } from "../src/features/drive/contents/traverse_live/ffsd_camera.js";
 import { ffsdLayout } from "../src/features/drive/contents/traverse_live/ffsd_layout.js";
 import { CAR_SCALE } from "../src/features/drive/contents/traverse_live/ffsd_look.js";
 import { LAMPS, readMesh } from "../src/features/drive/contents/traverse_live/ffsd_mesh.js";
@@ -107,6 +107,26 @@ test("standing, the view does not move for what is on the screen anyway, or is g
     run(null, 0.4); run(8 - EGO_MIDDLE_M, 0.4);      // (neither of them for long enough)
     run(55 - EGO_MIDDLE_M, 0.1); assert.ok(near(y(55), far, 0.05), `${w}x${h}: gone for a moment`);
   }
+});
+test("a crosswalk far ahead that comes and goes does not keep the view from the one that is there all the time", () => {
+  for (const [w, h] of SCREENS) {
+    const run = (junction) => { const base = viewBase(scene(w, h)), tops = topPoses(base), auto = new AutoView(); let least = 9e9, most = -9e9;
+      for (let i = 0; i < 12 * 60; i++) { auto.update({ kph: 0, reverse: false, width: 10.2, bend: 0, speed: 0, junction: junction(i / 60) }, 1 / 60, tops); if (i > 9 * 60) { const y = new Sight(base, auto.pose(base, tops)).at(0, 28).y; least = Math.min(least, y); most = Math.max(most, y); } }
+      return [least, most]; };
+    const near_ = 28 - EGO_MIDDLE_M, [y] = run((t) => (t < 2 ? null : near_)), [least, most] = run((t) => (t < 2 ? null : t % 0.6 < 0.3 ? near_ : 38 - EGO_MIDDLE_M));
+    assert.ok(near(least, y, 0.5) && near(most, y, 0.5), `${w}x${h}: ${least} to ${most}, not ${y}`);
+  }
+});
+test("a car is there as long as one of its corners is well on the screen, and gone where the road is", () => {
+  for (const [w, h] of SCREENS) {
+    const vp = scene(w, h), base = viewBase(vp), auto = drive(new AutoView(), 35, 5), sight = new Sight(base, auto.pose(base, topPoses(base))), share = (lateral, forward, heading = 0) => carShare(sight, vp, { lateral, heading }, forward, 4.7, 1.9);
+    assert.equal(share(0, 12), 1, `${w}x${h}`); assert.equal(share(80, 5), 0); assert.equal(share(0, -60), 0);
+    let was = 1, half = 0; for (let x = 0; x < 40; x += 0.05) { const now = share(x, 1), left = sight.at(x - 0.95, 1 + 4.7).x; if (now < 1) assert.ok(left > vp.right - vp.fade - 1, `${w}x${h}: ${now} at ${left}`); assert.ok(now <= was + 1e-9 && was - now < 0.35); half += now > 0 && now < 1; was = now; }
+    assert.ok(half > 0 && was === 0, `${w}x${h}: and little by little`);
+  }
+  // the one that the blind spot's lamp tells of, on a tall screen
+  const vp = scene(390, 844), base = viewBase(vp), auto = new AutoView(); for (let i = 0; i < 150; i++) auto.update({ kph: 35, reverse: false, width: 10.2, bend: 0, speed: 9.7, junction: null }, 1 / 30, topPoses(base));
+  assert.equal(carShare(new Sight(base, auto.pose(base, topPoses(base))), vp, { lateral: 3.4 }, -4, 4.7, 1.9), 1);
 });
 test("a card that comes or goes while the view moves does not make it jump; what is on the screen of a plain stop does not move it", () => {
   for (const [w, h] of [[1170, 540], [768, 1024]]) {
