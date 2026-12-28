@@ -75,7 +75,7 @@ def boxes(found):
   vehicle = sure[:, 3] + sure[:, 4]  # it often cannot tell a van from a truck, but that there is one
   best = sure.argmax(1)
   value = np.where(best >= 3, np.minimum(vehicle, 1), sure.max(1))
-  keep = np.flatnonzero((value >= LEAST) & np.isfinite(found).all(1))
+  keep = np.flatnonzero((value >= LEAST) & np.isfinite(found).all(1) & np.isfinite(sure).all(1))
   keep = keep[np.argsort(-value[keep], kind='stable')][:600]
   middle, size, cell = found[keep, :2], np.exp(np.minimum(found[keep, 2:4], 8)), cells[keep]
   at, size = (middle + cell[:, :2]) * cell[:, 2:], size * cell[:, 2:] / 2
@@ -233,7 +233,7 @@ class Turns:
   display draws at times of its own and slows down a look now and then, so what counts is the fastest of a part's last ones. Others are
   tried again once looks have become slower than they were, and one every now and then all the same: it may have had bad luck."""
   PARTS, EVERY = 8, .05
-  FIRST, LAST, AGAIN = 1, 5, 6  # looks for a start, those that are remembered, and those until another part is tried
+  FIRST, LAST, AGAIN = 2, 5, 6  # looks for a start, those that are remembered, and those until another part is tried
   SELDOM = 60                   # and until one is although all is well: 9 s
   SLOWER = 1.12
   ROUND, DRIFT = 100, .003       # 15 s

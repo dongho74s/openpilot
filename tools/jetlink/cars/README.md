@@ -23,9 +23,9 @@ real drive's recording. "As a Nano" is the same Jetson at the clocks of an Orin 
 | driving model, ms | mean | p99 | max | max after the first 10 s |
 |---|---|---|---|---|
 | NX, without this | 28.0 | 30.2 | 30.9 | 30.5 |
-| NX, with it (the worst of two runs) | 28.1 | 36.1 | 44.7 | 32.5 |
+| NX, with it (the worst of two runs) | 28.2 | 41.8 | 44.5 | 42.6 |
 | as a Nano, without | 30.4 | 35.3 | 36.5 | 33.2 |
-| as a Nano, with it | 30.6 | 37.6 | 48.4 | 34.1 |
+| as a Nano, with it (the worst of two runs) | 31.1 | 41.8 | 48.6 | 46.6 |
 
 A look takes 12 ms on the NX and 13 ms as a Nano. In its first two seconds the program tries out when the driving model leaves the GPU
 alone (`Turns`), which is where the greatest times come from. It needs 400 MB. More than 50 ms would cost the driving model a picture.

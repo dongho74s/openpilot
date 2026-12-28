@@ -131,7 +131,8 @@ class Margin:
     self.on, self.inner, self.outer = np.zeros(n), np.zeros(n), np.zeros(n)     # hatched ground: how sure, and from where to where
     self.zero, self.hue = 0., None
     self.clear = np.zeros(n)                      # how sure there is none
-    self.shown, self.near, self.far, self.apart = np.zeros(n), np.zeros(n), np.zeros(n), False      # as it is told
+    self.shown, self.near, self.far = np.zeros(n), np.zeros(n), np.zeros(n)      # as it is told
+    self.apart = np.zeros(n)                      # where it has a line of its own on the near side, too
     self.edge = np.zeros(n)                       # the far side of it as it is drawn
 
   def move(self, way):
@@ -143,7 +144,7 @@ class Margin:
     self.rest -= n
     if n:
       new = slice(len(PLACES) - n, None) if n > 0 else slice(None, -n)
-      for v in (self.on, self.clear, self.shown, self.inner, self.outer, self.near, self.far, self.edge):
+      for v in (self.on, self.clear, self.shown, self.inner, self.outer, self.near, self.far, self.edge, self.apart):
         last = v[-1 if n > 0 else 0]
         v[:] = np.roll(v, -n)
         v[new] = 0. if v is self.on or v is self.clear or v is self.shown else last
@@ -241,11 +242,11 @@ class Margin:
 
   def lanes(self, seen, out, wide, known, way):
     """known: how many lanes are on this side beside us; a step has to go with that"""
-    if known is None:
+    ways = np.abs(self.HERE - (np.inf if known is None else known)) < .75
+    if not ways.any():                            # or there are more than are looked at
       self.weigh(None, 0., way)
       return
     seen = seen.reshape(-1, CELL, len(out)).mean(1)
-    ways = np.abs(self.HERE - known) < .75
     ways, level, flat = self.WAYS[ways], self.LEVEL[ways], self.FLAT[ways]
     j, x0, x1 = np.arange(len(AT)), ways[:, 2:3], ways[:, 3:4]
     lines, near = np.clip(self.lines / np.maximum(FAINT, 3 * np.median(self.lines, 1))[:, None], 0, 1), 1 / (1 + (np.maximum(AT, 0) / 30) ** 2)
@@ -313,21 +314,21 @@ class Margin:
       off = float(np.median(last[a:b] + GAP - inner))
       if off > AFAR:                              # the lanes are counted over it
         continue
-      self.apart = off < -AFAR
-      by = 0. if self.apart else off
+      apart = off < -AFAR
+      by = 0. if apart else off
       far = np.interp(at, at[a:b], last[a:b] + even(outer + by - last[a:b], EVENLY))
       for v in (far, far[::-1]):                  # it does not jut out
         for k in range(1, len(v)):
           v[k] = min(v[k], v[k - 1] + BROADER)
-      near = np.interp(at, at[a:b], inner) if self.apart else last + GAP
+      near = np.interp(at, at[a:b], inner) if apart else last + GAP
       share = np.clip(1 - (at - at[b - 1] - FADES[0]) / (FADES[1] - FADES[0]), 0, 1) * (at >= at[a])
       share[b:] *= np.cumsum(self.clear[b:] > .5) == 0
       new, ease = share > want, np.where(self.shown <= 0, 1., 1 - np.exp(-step / .35))
       want[new] = share[new]
       self.near[new] += (ease * (near - self.near))[new]
       self.far[new] += (ease * (far - self.far))[new]
-    if not self.apart:
-      self.near = last + GAP
+      self.apart[new] = apart
+    self.near = np.where(self.apart > .5, self.near, last + GAP)
     self.shown += np.clip(want - self.shown, -step / .5, step / .5)
     self.edge = self.far.copy()
     for a, b in runs(self.shown > 0):             # what is told anew does not make it uneven, either
@@ -353,15 +354,16 @@ class Margin:
     back = x - (far - near)                       # they lead back into the lane, half way between along and across
     h, inside = STRIPE / 2, RIM / 2 - .01         # and end at the rim, not on it
     left, right = (np.interp(back + v, at, rim) - inside for v in (h, -h))
-    near = near + inside * self.apart
+    apart = np.interp(at, at[on], self.apart[on])
+    near = near + inside * np.interp(x, at, apart)
     names, alpha = [('stripe', int(k)) for k in n], [np.interp(x, at, share)]
     rings = [np.stack([np.stack([x - h, near], 1), np.stack([x + h, near], 1), np.stack([back + h, left], 1), np.stack([back - h, right], 1)], 1)]
     n = np.arange((low + self.zero) // PIECE, (high + self.zero) // PIECE + 1)
     a, h = n * PIECE - self.zero, RIM / 2         # each as long as the others, also the first and the last: they fade, and none of them grows
     b = a + PIECE
-    for what, v in (('rim', rim), ('inner', here))[:2 if self.apart else 1]:
+    for what, v, of in (('rim', rim, share), ('inner', here, share * apart))[:2 if apart.max() > 0 else 1]:
       y0, y1 = np.interp(a, at, v), np.interp(b, at, v)
       names += [(what, int(k)) for k in n]
-      alpha.append(np.interp((a + b) / 2, at, share))
+      alpha.append(np.interp((a + b) / 2, at, of))
       rings.append(np.stack([np.stack([a, y0 - h], 1), np.stack([b, y1 - h], 1), np.stack([b, y1 + h], 1), np.stack([a, y0 + h], 1)], 1))
     return names, np.concatenate(alpha), np.concatenate(rings)

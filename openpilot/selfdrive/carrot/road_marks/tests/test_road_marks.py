@@ -56,6 +56,7 @@ class Road:
   def __init__(self, size, crosswalk=46., arrow=30., gutter=False, hatched=None, pocket=None):
     self.size, self.crosswalk, self.arrow, self.gutter, self.hatched, self.pocket = size, crosswalk, arrow, gutter, hatched, pocket
     self.yellow, self.double = YELLOW, .15      # the two lines of the double one: so far from its middle
+    self.beyond, self.pale = (1e9, 0.), (150, 127, 128)      # from there on they are so far from it; and the color of the gutter
     width, height = size
     self.view = np.array([[FOCAL[size], 0, width / 2], [0, FOCAL[size], height / 2], [0, 0, 1.]]) @ get_view_frame_from_road_frame(*ANGLES, HEIGHT)
     v, u = np.mgrid[0:height, 0:width]
@@ -75,7 +76,7 @@ class Road:
       color[where] = what
     if self.gutter:                                        # one line, and pale concrete beside it
       paint(np.abs(y - LANE / 2) < .075, YELLOW)
-      paint((y > LANE / 2 + .22) & (y < LANE / 2 + .45), (150, 127, 128))
+      paint((y > LANE / 2 + .22) & (y < LANE / 2 + .45), self.pale)
       paint(y > LANE / 2 + .45, (60, 128, 128))
     else:
       last = LANE / 2
@@ -86,7 +87,7 @@ class Road:
       if self.hatched:
         a, b = self.hatched
         paint((x > a) & (x < b) & (y > last + .3) & (y < last + 2.4) & ((x + y - last) % 2.5 < .4), YELLOW)
-      paint(np.abs(np.abs(y - last) - self.double) < .075, self.yellow)
+      paint(np.abs(np.abs(y - last) - np.where(x < self.beyond[0], self.double, self.beyond[1])) < .075, self.yellow)
     for line, solid in ((-LANE / 2, False), (-1.5 * LANE, True)):
       paint((np.abs(y - line) < .075) & (solid | (x % 8 < 3)), WHITE)
     inside = (y < LANE / 2 - .4) & (y > -1.5 * LANE + .3)
@@ -147,8 +148,11 @@ def driven(request, core):
   return road, drive(road, hud_marks.Finder(core))
 
 
-def test_a_line_beside_a_pale_gutter_is_no_double_line(core):
-  last = drive(Road(min(FOCAL), gutter=True), hud_marks.Finder(core))[-1][1]
+@pytest.mark.parametrize('pale', [(150, 127, 128), (150, 114, 134)])      # as it often is: some of the line's color is on it
+def test_a_line_beside_a_pale_gutter_is_no_double_line(core, pale):
+  road = Road(min(FOCAL), gutter=True)
+  road.pale = pale
+  last = drive(road, hud_marks.Finder(core))[-1][1]
   line, = (line for line in last['lines'] if line['place'] == 0)
   assert (line['style'], line['color'], line['alpha']) == ('solid', 'yellow', 1.)
 
@@ -176,6 +180,15 @@ def test_the_yellow_line_beyond_the_next_lane_is_yellow_and_as_many_as_it_is(cor
   lines = {line['place']: line for line in drive(road, hud_marks.Finder(core))[-1][1]['lines'] if line['alpha'] > .5}
   assert (lines[-1]['style'], lines[-1]['color']) == (style, 'yellow') and min(lines) == -1
   assert (lines[0]['style'], lines[0]['color']) == ('dashed', 'white')
+
+
+@pytest.mark.parametrize('one, other', [(('solid', 0.), ('doubleSolid', .15)), (('doubleSolid', .15), ('solid', 0.))])
+def test_where_one_yellow_line_becomes_two_or_two_one_it_is_told_soon_and_once(core, one, other):
+  road = Road(min(FOCAL), crosswalk=900., arrow=900.)
+  road.double, road.beyond = one[1], (50., other[1])
+  said = [(way, line['style']) for way, answer in drive(road, hud_marks.Finder(core), 260) for line in answer['lines'] if line['place'] == 0 and way > 24]
+  assert {style for way, style in said if way < 32} == {one[0]} and {style for way, style in said if way > 78} == {other[0]}
+  assert sum(a[1] != b[1] for a, b in zip(said, said[1:], strict=False)) == 1
 
 
 def test_while_we_stand_a_line_remains_what_it_was(core):

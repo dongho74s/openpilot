@@ -671,22 +671,31 @@ class RoadMarks:
 
   def twins(self, picture, uv_offset):
     """One yellow line of the road a look: is it two? From farther off than close_up(), also those of the lanes beyond, and where one of the two is worn"""
-    todo = [k for k, line in sorted(self.tidy.lines.items()) if line.look[1] == 'yellow' and line.alpha > .3]
+    lines = self.tidy.lines
+    todo = [k for k, line in sorted(lines.items()) if 'yellow' in (line.look[1], (line.other or line.look)[1]) and line.alpha > .3]
     if not todo or self.light < 25 or self.tidy.middle is None:
       return
     self.turned += 1
-    k = todo[self.turned % len(todo)]
-    two = self.pair(tidy.ALONG, self.tidy.middle + self.tidy.side(k), picture, uv_offset)
+    k = min(todo, key=lambda k: lines[k].pairs)     # one that is new
+    if lines[k].pairs > 2:                          # or, every other time, one that did not look as it is told
+      odd = [k for k in todo if lines[k].odd] if self.turned % 2 else []
+      k = (odd or todo)[self.turned // 2 % len(odd or todo)]
+      if self.tidy.driven < .5:                     # the same view again tells nothing new
+        return
+    way = self.tidy.middle + self.tidy.side(k) + lines[k].aside(tidy.ALONG)
+    two = self.pair(tidy.ALONG, way, picture, uv_offset)
     if two is not None:
-      line = self.tidy.lines[k]
-      # from far to the side the two often run into one: that they are two says more than that they are not
-      far = abs(float(np.interp(12., tidy.ALONG, self.tidy.middle + self.tidy.side(k)))) > 3
-      line.twin += (.1 if far and not two else .3) * (two - line.twin)
+      line = lines[k]
+      # one of the two may be worn, and from far to the side they run into one: that they are two says more than that they are not
+      far = abs(float(np.interp(12., tidy.ALONG, way))) > 3
+      line.twin = min(max(line.twin + (2.5 if two else -.7 if far else -1.), -1.), 4.)
+      line.pairs, line.odd = line.pairs + 1, bool(two) != (line.look[0] == 'doubleSolid')
 
   def pair(self, x, y, picture, uv_offset):
     """whether there is another yellow line close beside the yellow one there: None if there is none at all"""
-    near = max(8.2, 1.9 * abs(float(np.interp(12., x, y))))
-    ahead, across = np.arange(near, near + 10, .25), np.arange(-1., 1.01, .02)
+    side = abs(float(np.interp(12., x, y)))
+    near = max(8.2, 1.9 * side)
+    ahead, across = np.arange(near, near + 10, .25), np.arange(-1.3, 1.31, .02)
     way = np.interp(ahead, x, y)
     slope = np.gradient(way, .25)
     m, px, py = self.view, ahead[:, None] - slope[:, None] * across, way[:, None] + across
@@ -716,19 +725,20 @@ class RoadMarks:
     pick = np.clip(np.arange(n)[None] + shift[:, None] - 15, 0, n - 1)
     mean = np.median(windows[np.arange(len(rows)), shift], 0)
     tint, white = (np.median(np.take_along_axis(v[rows], pick, 1), 0) for v in (hue, light))
-    yellow = tint / (np.maximum(white, 0) + 8) - min(self.pale, 0.)
+    yellow = np.convolve(np.pad(tint / (np.maximum(white, 0) + 8), 1, mode='edge'), np.ones(3) / 3, 'valid') - min(self.pale, 0.)
     main = int(np.argmax(mean * (yellow > .15)))
     if mean[main] < .12 or yellow[main] < .15:
       return None
     for sign in (-1, 1):
-      k = main + sign * np.arange(9, 34)            # its middle 18 to 66 cm away
-      k = k[(k > 13) & (k < n - 14)]
-      if len(k) < 4:
+      k = [k for k in main + sign * np.arange(9, 30) if 4 <= k < n - 4]      # its middle 18 to 58 cm away
+      k = [k for k in k if mean[k] > max(.2 * mean[main], .07) and mean[k] >= .98 * mean[k - 4:k + 5].max()]
+      if not k:
         continue
-      other = int(k[np.argmax(mean[k] * (yellow[k] > .12))])
-      between, beyond = mean[min(main, other):max(main, other) + 1].min(), mean[other + sign * np.arange(6, 14)].min()
-      if yellow[other] > .12 and mean[other] > max(.22 * mean[main], .07) and between < .88 * mean[other] and beyond < .55 * mean[other]:
-        return 1.                                   # a line, not a curb or gutter, which are wide
+      other = max(k, key=lambda k: mean[k])
+      between, beyond = mean[min(main, other):max(main, other) + 1].min(), mean[np.clip(other + sign * np.arange(6, 14), 0, n - 1)].min()
+      # a line, not a curb, which is wide, and not the pale gutter beside a yellow line, which has some of its color
+      if yellow[other] > max(.12, .6 * yellow[main]) and between < (.88 if side > 3 else .75) * mean[other] and beyond < .55 * mean[other]:
+        return 1.
     return 0.
 
   def lane(self, line):

@@ -184,9 +184,11 @@ def test_one_seen_from_the_side_goes_neither_our_way_nor_toward_us():
 
 def test_the_others_are_beyond_the_yellow_line():
   center = [v for x in range(-10, 101, 5) for v in (x, .01 * x)]                   # to the right is positive
-  road = dict(center=center, laneWidth=3.4, laneIndex=2, lines=[dict(place=k, color='yellow' if k == -1 else 'white') for k in (-1, 0, 1)])
+  road = dict(center=center, laneWidth=3.4, laneIndex=2, lines=[dict(place=k, color='yellow' if k == -1 else 'white', alpha=1.) for k in (-1, 0, 1)])
   x, y = C.border(road)
   assert y[x == 0.][0] == pytest.approx(1.5 * 3.4) and y[x == 100.][0] == pytest.approx(1.5 * 3.4 - 1.)
+  _, y = C.border(dict(road, lines=[dict(place=0, color='yellow', alpha=1., bends=[10., 30., 0., -3.4])]))      # a lane begins on our side of it
+  assert y[x == 5.][0] == pytest.approx(.5 * 3.4 - .05) and y[x == 40.][0] == pytest.approx(1.5 * 3.4 - .4)
   _, y = C.border(dict(road, lines=[]))           # by the number of our lane
   assert y[2] == pytest.approx(1.5 * 3.4)
   assert C.border(dict(road, lines=[], laneIndex=0)) is None and C.border(dict(road, center=[])) is None

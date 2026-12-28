@@ -8,7 +8,7 @@ import pytest
 from openpilot.selfdrive.carrot.road_marks import margins
 from openpilot.selfdrive.carrot.road_marks.edges import Edge
 from openpilot.selfdrive.carrot.road_marks.margins import Margin, PLACES, Step
-from openpilot.selfdrive.carrot.road_marks.road import Road
+from openpilot.selfdrive.carrot.road_marks.road import AT as road_at, Road
 from openpilot.selfdrive.carrot.road_marks.tidy import ALONG, Line, Tidy
 
 LANE, LOOK = 3.4, 4.                  # m; so many are driven from one look to the next
@@ -168,6 +168,26 @@ def test_not_even_its_ends_reach_into_our_lane():
     margin.move(.7)
 
 
+def test_it_has_a_near_side_of_its_own_only_where_it_is_away_from_the_line():
+  margin = Margin(1)
+  for a, b, off in ((20, 42, 0.), (50, 72, LANE)):
+    margin.on[a:b], margin.inner[a:b], margin.outer[a:b] = 1., LANE / 2 + off, LANE / 2 + off + 2
+  for _ in range(20):
+    margin.tell(lambda x: np.full(np.shape(x), LANE / 2), .1)
+  names, alpha, rings = margin.pieces()
+  own, beside = ([(ring[:, 0].mean(), ring[:, 1].mean()) for name, share, ring in zip(names, alpha, rings, strict=True) if name[0] == what and share > .5]
+                 for what in ('inner', 'rim'))
+  assert own and min(x for x, _ in own) > PLACES[46] and min(y for _, y in own) > LANE
+  assert min(x for x, _ in beside) < PLACES[30]                                    # and there it has only that beyond the line
+
+
+def test_more_lanes_than_are_looked_at_are_no_trouble():
+  for known in (4, 6):
+    for _, margin in drive(Side(level=lambda x: np.full(np.shape(x), 4.)), 24., known=known):
+      margin.tell(lambda x: np.full(np.shape(x), LANE / 2), .1)
+      assert not margin.steps
+
+
 def test_it_comes_and_goes_slowly():
   margin = Margin(1)
   margin.on[20:60], margin.inner[:], margin.outer[:] = 1., LANE / 2, LANE / 2 + 2
@@ -220,6 +240,16 @@ def test_the_lanes_are_counted_anew_beside_the_place_where_one_begins(side, n, w
   road.votes[side][was[1] - 1 if side == 0 else was[0] - was[1]] = 60.
   road.passed(side, n)
   assert (road.count, road.index) == now and road.votes[side].argmax() == n
+
+
+def test_behind_a_crossing_all_that_is_beside_our_lane_is_seen_anew():
+  road, at = Road(None), road_at
+  road.here = [1.5 * LANE, LANE / 2, -LANE / 2, -1.5 * LANE]
+  for v in (road.paint, road.tint, road.known):
+    v[:] = 1.
+  road.beyond()
+  for v in (road.paint, road.tint, road.known):
+    assert (v[np.abs(at) < LANE / 2 + .7] == 1.).all() and (v[np.abs(at) > LANE / 2 + .9] < .3).all()      # and not only at the model's four lines
 
 
 @pytest.mark.parametrize('off', [-.09, -.04, .04, .09])

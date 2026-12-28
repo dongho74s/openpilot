@@ -15,6 +15,7 @@ from openpilot.selfdrive.carrot.road_marks.ways import along
 ALONG = np.arange(-10., 101., 5.)     # where the middle of the lane is told, metres ahead
 FIT = np.arange(0., 81., 4.)
 HOLD = .8                             # s something must look otherwise before it is shown so
+TWIN = .3                             # and one yellow line two, or two one: that is known from some looks by then
 KEEP = 6., 80.                        # s and m a line stays without a sign of it: for as long as the car stands
 PITCH = .9                            # from one bar of a crosswalk to the next
 APART = 8.                            # two crosswalks closer than this are one, placed anew: from further away it was placed worse
@@ -56,7 +57,8 @@ class Line:
     self.look, self.other, self.since, self.alpha = look, None, 0., 0.
     self.met = 0., 0.                             # when there was last a sign of it, and m since
     self.known = False                            # what it looks like was seen in the picture
-    self.twin = 0.                                # how sure it is that there are two yellow ones side by side
+    self.twin, self.pairs = 0., 0                 # what speaks for two yellow ones side by side (-1 to 4), and from how many looks
+    self.odd = False                              # at the last of them it was otherwise than it is told
     self.begin = self.end = None                  # it is only there from so far ahead, or up to there
     self.bends = None                             # x0, x1, y0, y1: it goes from so much to the left of its place to so much
 
@@ -64,6 +66,10 @@ class Line:
     self.begin, self.end = (v if v is None else v - way for v in (self.begin, self.end))
     if self.bends:
       self.bends = self.bends[0] - way, self.bends[1] - way, *self.bends[2:]
+
+  def aside(self, x):
+    """how much to the left of its place it is, so far ahead"""
+    return np.interp(x, self.bends[:2], self.bends[2:]) if self.bends else 0.
 
   def told(self):
     """as it is in the message: y right positive"""
@@ -79,7 +85,7 @@ class Line:
       self.other = None
     elif look != self.other:
       self.other, self.since = look, now
-    elif now - self.since > HOLD:
+    elif now - self.since > (TWIN if look[1] == self.look[1] == 'yellow' and {look[0], self.look[0]} == {'solid', 'doubleSolid'} else HOLD):
       self.look, self.other = look, None
 
 
@@ -329,7 +335,7 @@ class Tidy:
       marks.beyond()                              # there may be more lanes there, or fewer: only our own goes on
       for k, line in self.lines.items():
         if k not in (0, 1):
-          line.known, line.met = False, (-1e3, 1e3)
+          line.known, line.met, line.pairs, line.twin = False, (-1e3, 1e3), 0, min(line.twin, 1.)
     self.anew = False
     if self.over and not self.lost:
       self.straighten(marks, self.since)
@@ -478,6 +484,7 @@ class Tidy:
   def renewed(line, instead):
     out = Line(line.look)
     out.met, out.known, out.alpha = line.met, line.known, instead.alpha if instead is not None else line.alpha
+    out.twin, out.pairs = line.twin, line.pairs
     return out
 
   def road_lines(self, marks, x, probs, lines, edges, stds, road, now, moved):
@@ -533,8 +540,9 @@ class Tidy:
       ends_here = bool(road.count) and k in (first, last)
       if style == 'dashed' and (ends_here or color == 'yellow'):
         style = 'solid'
-      if style == 'solid' and color == 'yellow' and line is not None and line.twin > (.35 if line.look[0] == 'doubleSolid' else .6):
-        style = 'doubleSolid'
+      if color == 'yellow' and line is not None and (style == 'solid' or style == 'doubleSolid' and line.pairs > 3):      # what is seen of it close by lags
+        two = line.twin > (1. if line.look[0] == 'doubleSolid' else 2. if line.other and line.other[0] == 'doubleSolid' else 3.)
+        style = 'doubleSolid' if two else 'solid'
       want[k] = style, color, ends_here
     hatched = {k: margin.color for k, margin in ((first, self.margins[0]), (last, self.margins[1])) if margin.color}
     for k, color in hatched.items():

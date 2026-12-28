@@ -91,8 +91,9 @@ class Road:
 
   def beyond(self):
     """a crossing is behind us: how many lanes there are, and what is painted beside the next ones, is to be seen anew"""
-    for line in (0, 3):
-      self.forget(line)
+    others = (AT > self.here[1] + .8) | (AT < self.here[2] - .8)
+    for v in (self.paint, self.tint, self.known):
+      v[others] *= .2
     self.outer, self.shown, self.count, self.index = [], {}, 0, 0
     for v in (*self.votes, self.least):
       v *= .1

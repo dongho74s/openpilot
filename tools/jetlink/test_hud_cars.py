@@ -84,9 +84,10 @@ def test_nothing_that_is_no_number_comes_out():
   with np.errstate(all='ignore'):
     told = H.boxes(found)
   assert np.isfinite(told).all() and len(told) <= 2
-  endless = said((100, 200, 160, 240, .9, {2: np.inf}), (300, 200, 360, 240, .9, {2: .9}))
-  with np.errstate(all='ignore'):
-    assert [round(one[2]) for one in H.boxes(endless)] == [300]
+  for what in (np.inf, np.nan):
+    endless = said((100, 200, 160, 240, .9, {2: what}), (300, 200, 360, 240, .9, {2: .9}), (400, 200, 460, 240, .9, {2: .9, 5: what}))
+    with np.errstate(all='ignore'):
+      assert [round(one[2]) for one in H.boxes(endless)] == [300]
 
 
 PROGRAM = '''#!{python}
@@ -242,15 +243,15 @@ def test_it_learns_only_once_however_late_the_pictures_are(apart):
     due = n * .15
     now = 70. + due + .08 + rng.choice([0., .003, .02, .04])
     begin = turns.start(500. + due * (1 + apart), now)
-    tried += n >= 8 and turns.count % turns.AGAIN == 0 and turns.count % turns.SELDOM > 0 and turns.part == turns.count // turns.AGAIN % 8
+    tried += n >= 16 and turns.count % turns.AGAIN == 0 and turns.count % turns.SELDOM > 0 and turns.part == turns.count // turns.AGAIN % 8
     phase = (begin - 70. - due - .08) % .05
     common = max(0, .031 - phase) + max(0, phase + .012 - .05)
     turns.done(.012 + min(common, .012))
     held.append(common > .002)
-  assert np.mean(held[8:]) < .02 and sum(held[:40]) < 9
+  assert np.mean(held[16:]) < .02 and sum(held[:40]) < 17
 
 
-@pytest.mark.parametrize('unlucky', range(8))
+@pytest.mark.parametrize('unlucky', range(16))
 def test_bad_luck_in_its_first_looks_is_not_for_ever(unlucky):
   """the driving model takes 30 ms and a look 13: only one part is free. The display holds up one of the first looks, maybe the one there"""
   turns, rng, held = H.Turns(), np.random.default_rng(3), []

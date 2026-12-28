@@ -11,6 +11,8 @@ import math
 
 import numpy as np
 
+from openpilot.selfdrive.carrot.road_marks.calm import beside
+
 # length, width, height; how much the size of one differs from it (as a part of it)
 SIZES = {'car': (4.6, 2., 1.6, .07), 'truck': (7., 2.35, 2.9, .16), 'moto': (2., .85, 1.7, .10), 'ped': (.5, .65, 1.75, .10)}
 KINDS = tuple(SIZES)
@@ -221,12 +223,12 @@ def border(road):
   middle, wide, lines = road.get('center') or (), road.get('laneWidth') or 0., road.get('lines') or ()
   if len(middle) < 4 or not wide:
     return None
-  yellow = [line['place'] for line in lines if line['color'] == 'yellow' and line['place'] <= 0]
-  place = max(yellow) if yellow else 1 - road['laneIndex'] if road.get('laneIndex') else None
-  if place is None:
+  yellow = [line for line in lines if line['color'] == 'yellow' and line['place'] <= 0]
+  line = max(yellow, key=lambda line: line['place']) if yellow else {'place': 1 - road['laneIndex'], 'alpha': 1.} if road.get('laneIndex') else None
+  if line is None:
     return None
   at = np.asarray(middle, float).reshape(-1, 2)
-  return at[:, 0], (.5 - place) * wide - at[:, 1]
+  return at[:, 0], -beside(line, wide, at[:, 0])[0] - at[:, 1]
 
 
 def lower(x, heights, sure):
