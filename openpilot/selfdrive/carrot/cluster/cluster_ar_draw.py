@@ -645,7 +645,8 @@ class ArView:
       self.rpy = road.rpy
     self._turn(state, dt)
     self._map(state, wanted or around, clock, dt)
-    self.dark = float(self.pictures) if self.map_shown <= 0.0 else max(0.0, min(1.0, self.dark + (dt if self.pictures else -dt) / FADE_S))
+    if wanted or around:
+      self.dark = float(wanted) if self.map_shown <= 0.0 else max(0.0, min(1.0, self.dark + (dt if wanted else -dt) / FADE_S))
     if not wanted and self.shown < 1e-6:               # the mode begins anew with new pictures
       self.frame, self.road, self.until, self.shown = None, None, 0.0, 0.0
       if self.map_shown <= 0.0 and not around:
@@ -702,8 +703,8 @@ class ArView:
   def _goes(state, t: float) -> tuple[float, float | None]:
     """m/s, less than 0 in reverse, and rad/s to the right, None: nobody tells. t: now by the comma's clock."""
     told = state.ffsd
-    if state.ar is None and told is not None and told.car is not None and t - told.car[0] < TOLD_S:
-      return told.car[1], -told.turn[1] if told.turn is not None and t - told.turn[0] < TOLD_S else None
+    if state.ar is None and told is not None and told.car is not None and abs(t - told.car[0]) < TOLD_S:   # or the comma has begun anew
+      return told.car[1], -told.turn[1] if told.turn is not None and abs(t - told.turn[0]) < TOLD_S else None
     speed, yaw = (state.ar.speed, state.ar.yaw_rate if state.ar.yaw_known else None) if state.ar is not None else (state.speed_kph / 3.6, None)
     return -speed if RV.reversing(state) else speed, yaw
 

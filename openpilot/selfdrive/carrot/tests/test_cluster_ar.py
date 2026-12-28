@@ -1051,8 +1051,10 @@ def test_only_the_map_is_read_when_only_the_map_is_shown(monkeypatch):
   draw(20, True, False)                            # over to the mode with the pictures: the map stays
   assert [video.pictures for video in made] == [False, True] and made[0].closed and view.map_shown == 1.0 and view.dark == 1.0
   view.shown = 1.0
-  draw(1, False, True)                             # and back: the picture fades out first
-  assert len(made) == 2 and 0.0 < view.shown < 1.0
+  draw(1, False, True)                             # and back: the picture fades out first, and the dark under the map with it
+  assert len(made) == 2 and 0.0 < view.shown < 1.0 and 0.0 < view.dark < 1.0
+  draw(10, False, True)
+  assert view.shown == 0.0 == view.dark
   least = 1.0
   for _ in range(30):
     draw(1, False, True)
@@ -1062,12 +1064,21 @@ def test_only_the_map_is_read_when_only_the_map_is_shown(monkeypatch):
   assert view.video is None and view.ground is None and all(video.closed for video in made)
 
 
+def test_a_place_from_before_the_comma_began_anew_is_not_where_the_car_is():
+  car = MAP.CarOnMap()
+  old = MAP.Here(5000.0, tuple(PLACE), LATITUDE, 0.0, 10.0, 60.0)
+  assert not car.update(old, 20.0, 60.5, 10.0, 0.0) and car.lost
+  assert car.update(old._replace(t=19.5) if hasattr(old, "_replace") else replace(old, t=19.5), 20.0, 60.5, 10.0, 0.0)
+
+
 @pytest.mark.parametrize("car, turn, goes", [
   ((99.9, 12.0, 0.0), (99.9, 0.2), (12.0, -0.2)),
   ((99.9, -1.5, 0.0), (99.9, 0.2), (-1.5, -0.2)),            # back, by whatever says so
   ((99.9, 12.0, 0.0), (98.0, 0.2), (12.0, None)),            # its turning is not told any more
   ((99.9, 12.0, 0.0), None, (12.0, None)),
   ((98.0, 12.0, 0.0), (99.9, 0.2), (10.0, None)),            # what the panel shows is all that is known
+  ((99.9, 12.0, 0.0), (1000.0, 0.2), (12.0, None)),          # the comma has begun anew: that was before
+  ((1000.0, 12.0, 0.0), (99.9, 0.2), (10.0, None)),
   (None, None, (10.0, None))])
 def test_the_ffsd_cluster_tells_the_map_how_the_car_goes(car, turn, goes):
   import cluster_ar_draw as D

@@ -163,7 +163,7 @@ class CarOnMap:
     if self.last is not None and not -1.0 < t - self.last < GAP_S:
       self.reset()
     dt = max(0.0, t - self.last) if self.last is not None else 0.0
-    fresh = t - here.t < FIX_S
+    fresh = -1.0 < t - here.t < FIX_S            # the comma may have begun anew since
     if yaw_rate is None:
       yaw_rate, self.blind = 0.0, self.blind + (dt if abs(speed) > 0.3 else 0.0)
       self.seeing = t - dt if self.seeing is None else self.seeing

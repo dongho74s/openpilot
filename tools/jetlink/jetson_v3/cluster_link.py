@@ -227,14 +227,23 @@ def send_frame(proc, data, limit=1.5):
 class Road:
   """The road camera's recording, sent on as encoderd makes it for the drive: no more work here than to pass it on. And the
   roads around the car (hud_map.py), which only the AR view and the FFSD cluster show."""
-  def __init__(self, roads=True, pictures=True):
-    self.poller = self.sock = None
-    if pictures:
+  def __init__(self):
+    self.poller = self.sock = self.map = None
+    self.epoch, self.seq = time.monotonic_ns(), 0
+
+  def want(self, pictures, roads):
+    """One of them goes on as it was while the other comes or goes: the map knows the way through a tunnel, and pictures that begin
+    anew are none until the next whole one."""
+    if pictures and self.sock is None:
       from openpilot.cereal import messaging
       self.poller = messaging.Poller()
       self.sock = messaging.sub_sock('roadEncodeData', self.poller, conflate=False)
-    self.epoch, self.seq = time.monotonic_ns(), 0
-    self.map = hud_map.MapSource() if roads else None
+    elif not pictures:
+      self.poller = self.sock = None
+    if roads and self.map is None:
+      self.map = hud_map.MapSource()
+    elif not roads:
+      self.close()
 
   def ready(self, wait=0., way=0.):
     """What is there, or the first that comes within wait s. way: s that it takes to the panel at present."""
@@ -256,23 +265,23 @@ class Road:
     put_messages(pipe, ROAD, ((raw, self.epoch, first + n) for n, raw in enumerate(ready)), .1)
 
   def close(self):
-    if self.map is not None:
-      self.map.close()
+    known, self.map = self.map, None
+    if known is not None:
+      known.close()
 
 
 class RoadLink:
   """Road while the Jetson shows it or looks at it. It is an extra: when it fails, the rest of the cluster goes on without it."""
   def __init__(self):
-    self.road, self.retry = None, 0.
-    self.pictures = self.roads = True
+    self.road, self.retry, self.pictures = None, 0., False
     self.way = 0.  # s that the last snapshot and its answer took
 
   def want(self, pictures, roads=True):
-    if (pictures, roads) != (self.pictures, self.roads):
+    self.pictures = pictures
+    if not (pictures or roads):
       self.close()
-      self.pictures, self.roads = pictures, roads
-    if (pictures or roads) and self.road is None and time.monotonic() >= self.retry:
-      self._try(self._open)
+    elif self.road is not None or time.monotonic() >= self.retry:
+      self._try(lambda: self._show(pictures, roads))
 
   def pump(self, proc, wait=0.):
     """Whether it has waited for wait s, or until a picture came."""
@@ -281,8 +290,9 @@ class RoadLink:
       self.road.send(proc.stdin, ready)  # An error here is one of the link itself.
     return ready is not None and self.pictures
 
-  def _open(self):
-    self.road = Road(self.roads, self.pictures)
+  def _show(self, pictures, roads):
+    self.road = self.road or Road()
+    self.road.want(pictures, roads)
 
   def _try(self, action):
     try:

@@ -164,7 +164,7 @@ def test_the_road_is_sent_as_long_as_the_jetson_asks_for_it(monkeypatch):
   monkeypatch.setattr(link, 'Vehicle', lambda: SimpleNamespace(packet=lambda: b'x', close=lambda: None))
   monkeypatch.setattr(link, 'send_frame', lambda proc, data, limit=0: next(answers))
   monkeypatch.setattr(link, 'say_off', lambda proc, vehicle: None)
-  monkeypatch.setattr(link, 'Road', lambda roads, pictures: said.append('open') or SimpleNamespace(
+  monkeypatch.setattr(link, 'Road', lambda: said.append('open') or SimpleNamespace(want=lambda *what: None,
     ready=lambda wait, way: [b'picture'], send=lambda pipe, ready: said.append((pipe, *ready)), close=lambda: said.append('close')))
   link.session([], params)
   sent = 'pipe', b'picture'
@@ -186,8 +186,32 @@ def test_the_roads_around_go_without_the_pictures_when_only_they_are_shown(monke
   assert road.road is None and said[3:] == ['close']
 
 
+def test_the_map_goes_on_while_the_pictures_come_and_go_and_they_while_it_does(monkeypatch):
+  from types import ModuleType, SimpleNamespace
+  said, sockets = [], []
+  messaging = ModuleType('openpilot.cereal.messaging')
+  messaging.Poller = lambda: SimpleNamespace(poll=lambda ms: [])
+  messaging.sub_sock = lambda name, poller, conflate: sockets.append(name) or object()
+  import openpilot.cereal
+  monkeypatch.setitem(sys.modules, messaging.__name__, messaging)
+  monkeypatch.setattr(openpilot.cereal, 'messaging', messaging, raising=False)
+  monkeypatch.setattr(link.hud_map, 'MapSource', lambda: said.append('open') or SimpleNamespace(take=lambda: None, close=lambda: said.append('close')))
+  road = link.RoadLink()
+  road.want(True, True)
+  stream, sock = road.road.epoch, road.road.sock
+  road.want(False, True)                           # over to mode 5 before anything is looked for in the pictures
+  assert road.road.sock is None and said == ['open']
+  road.want(True, True)
+  sock = road.road.sock
+  road.want(True, False)
+  road.want(True, True)
+  assert road.road.epoch == stream and road.road.sock is sock and len(sockets) == 2 and said == ['open', 'close', 'open']
+  road.want(False, False)
+  assert road.road is None and said[3:] == ['close']
+
+
 @pytest.mark.parametrize('answer, mode, asked', [
-  (b'2', 5, []), (b'3', 5, [(True, False)]), (b'4\0\0\0\0', 5, [(True, True)]), (b'3', 4, [(True, True)]), (b'3', 3, []), (b'4\0\0\0\0', 3, [(False, True)])])
+  (b'2', 5, []), (b'3', 5, [(False, True)]), (b'4\0\0\0\0', 5, [(True, True)]), (b'3', 4, [(True, True)]), (b'3', 3, []), (b'4\0\0\0\0', 3, [(True, False)])])
 def test_what_is_sent_goes_by_what_the_panel_shows(monkeypatch, answer, mode, asked):
   from types import SimpleNamespace
   said, on = [], iter([True] * 3 + [False] * 2)
@@ -198,9 +222,10 @@ def test_what_is_sent_goes_by_what_the_panel_shows(monkeypatch, answer, mode, as
   monkeypatch.setattr(link, 'send_frame', lambda proc, data, limit=0: answer if data else b'2')
   monkeypatch.setattr(link, 'say_off', lambda proc, vehicle: None)
   monkeypatch.setattr(link, 'publish_marks', lambda raw: None)
-  monkeypatch.setattr(link, 'Road', lambda *what: said.append(what) or SimpleNamespace(ready=lambda wait, way: [], close=lambda: None))
+  monkeypatch.setattr(link, 'Road', lambda: SimpleNamespace(
+    want=lambda pictures, roads: said.append((pictures, roads)), ready=lambda wait, way: [], close=lambda: None))
   link.session([], params)
-  assert said == asked
+  assert list(dict.fromkeys(said)) == asked
 
 
 def test_a_camera_that_cannot_be_read_leaves_the_rest_as_it_is(monkeypatch, capsys):
@@ -210,7 +235,7 @@ def test_a_camera_that_cannot_be_read_leaves_the_rest_as_it_is(monkeypatch, caps
   def ready(wait, way):
     raise RuntimeError('no such stream')
   monkeypatch.setattr(link.time, 'monotonic', lambda: now[0])
-  monkeypatch.setattr(link, 'Road', lambda roads, pictures: opened.append(now[0]) or SimpleNamespace(ready=ready, close=lambda: closed.append(now[0])))
+  monkeypatch.setattr(link, 'Road', lambda: opened.append(now[0]) or SimpleNamespace(want=lambda *what: None, ready=ready, close=lambda: closed.append(now[0])))
   road = link.RoadLink()
   for _ in range(120):
     road.want(True)
@@ -218,7 +243,7 @@ def test_a_camera_that_cannot_be_read_leaves_the_rest_as_it_is(monkeypatch, caps
     now[0] += .1
   assert len(opened) == 2 == len(closed) and opened[1] >= opened[0] + 10. and 'no such stream' in capsys.readouterr().out
 
-  def broken(roads, pictures):
+  def broken():
     raise OSError('no memory')
   monkeypatch.setattr(link, 'Road', broken)
   now[0] += 20.
@@ -315,7 +340,7 @@ def test_old_pictures_are_not_sent():
   waiting[:] = [picture(.27)]                      # not old yet, but it will be when it gets there
   assert road.ready(way=.26) == [] and not waiting
   asked, held = [], link.RoadLink()
-  held.road, held.way = SimpleNamespace(ready=lambda wait, way: asked.append((wait, way)) or []), .26
+  held.road, held.way, held.pictures = SimpleNamespace(ready=lambda wait, way: asked.append((wait, way)) or []), .26, True
   assert held.pump(None, .01) and asked == [(.01, .26)]
 
 
