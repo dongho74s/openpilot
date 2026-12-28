@@ -738,11 +738,15 @@ class Ground:
     change.width = width = told + ((seen - told) * (1.0 - math.exp(-step)) if min(model.probs[1:3]) > 0.5 and 0.0 < step < 0.5 else 0.0)
     beside = self.want[:, at] * width / told + n * width
     lines = [(replace(line.told, place=line.place + n), float(beside[line.row])) for line in self.lines if line.told is not None]
-    for place in (0, 1):                     # one that nobody saw until now, where it belongs
+    for place in (0, 1):                     # one that nobody saw until now, where it belongs, or not as well as now
       off, seen = (place - 0.5) * width, _share(model.probs[1 + place], *PROB)
-      there = abs(float(np.interp(8.0, x, ys[1 + place])) - near - off) < CHANGE_NEW * width
-      if seen > 0.0 and there and not any(abs(o - off) < SAME_LINE * width for _told, o in lines):
+      if not (seen > 0.0 and abs(float(np.interp(8.0, x, ys[1 + place])) - near - off) < CHANGE_NEW * width):
+        continue
+      had = next((k for k, (_told, o) in enumerate(lines) if abs(o - off) < SAME_LINE * width), None)
+      if had is None:
         lines.append((M.LineTold(place, self._styles(state)[1 + place], "white", seen, False), off))
+      elif seen > lines[had][0].alpha:
+        lines[had] = (replace(lines[had][0], alpha=seen), lines[had][1])
     if change.crossed:                       # the lane that we just went into has two lines, seen or not
       lines += [(M.LineTold(place, "dashed", "white", 1.0, False), (place - 0.5) * width) for place in (0, 1)
                 if not any(abs(off - (place - 0.5) * width) < SAME_LINE * width for _told, off in lines)]
@@ -758,8 +762,8 @@ class Ground:
     lateral = lateral + (bent - lateral) * ease - n * width + by
     kerbs = [np.stack([np.maximum((1.0 if i else -1.0) * (self.want[i] + n * width), 0.0), self.sight_told[i]], axis=1)[own] if self.kerb_told[i] else None
              for i in (0, 1)]
-    kerbs = [self._model_kerb(model, i, at, lateral)[1] if kerb is None else np.concatenate([kerb, np.repeat(kerb[-1:], len(beyond), axis=0)])
-             for i, kerb in enumerate(kerbs)]
+    kerbs = [self._clearer(None if kerb is None else np.concatenate([kerb, np.repeat(kerb[-1:], len(beyond), axis=0)]),
+                           self._model_kerb(model, i, at, lateral)[1]) for i, kerb in enumerate(kerbs)]
     return RoadTold(model.t, np.stack([at, lateral], axis=1), lines, (kerbs[0], kerbs[1]), width, False)
 
   @staticmethod
@@ -771,6 +775,13 @@ class Ground:
     off = (np.interp(x, edge[:, 0], edge[:, 1]) - middle) / np.hypot(1.0, _slope(middle, x)) * (1.0 if i else -1.0)
     at = float(np.interp(OWN_AT_M, x, off)) if seen > 0.3 else math.inf
     return at, np.stack([np.maximum(off, 0.0), np.full(len(x), seen)], axis=1) if seen > 0.0 and off.min() > -1.0 else None
+
+  @staticmethod
+  def _clearer(had: np.ndarray | None, seen: np.ndarray | None) -> np.ndarray | None:
+    """The kerb that lies there, as clear as the model has it now; where it was hardly seen before, it is where the model has it."""
+    if had is None or seen is None:
+      return seen if had is None else had
+    return np.stack([np.where((had[:, 1] < 0.5) & (seen[:, 1] > had[:, 1]), seen[:, 0], had[:, 0]), np.maximum(had[:, 1], seen[:, 1])], axis=1)
 
   @staticmethod
   def _styles(state) -> tuple:

@@ -1172,6 +1172,18 @@ def test_what_is_seen_only_when_the_signal_is_on_already_joins_what_was():
   assert float(at[i, 1] + ground.want[0, i]) == pytest.approx(-6.0, abs=0.3) and float(at[i, 1] + ground.want[1, i]) == pytest.approx(6.0, abs=0.3)
 
 
+@pytest.mark.parametrize("prob, std", [(0.125, 1.875), (0.15, 1.8), (0.25, 1.3)])
+def test_what_was_hardly_seen_at_first_is_seen_as_well_as_the_model_does_later(prob, std):
+  drive, offs = Drive(15.0), (-5.6, -2.2, 1.2, 4.6)
+  drive.run(2.0, modelV2=lambda t: model(probs=(0.0, 0.95, 0.0, 0.0), stds=(2.0, 2.0), offs=offs))
+  drive.run(0.05, state={"right_signal": True}, modelV2=lambda t: model(probs=(0.0, 0.95, prob, 0.0), stds=(std, std), offs=offs))
+  drive.run(3.0, state={"right_signal": True}, modelV2=lambda t: model(probs=(0.0, 0.95, 0.95, 0.0), stds=(0.1, 0.1), offs=offs))
+  ground = drive.scene.ground
+  assert ground.changing.left > 0.0 and ground.shifted == 0
+  assert [line.alpha > 0.95 for line in ground.lines if line.seen > 0.9] == [True, True]
+  assert min(float(ground.kerb_now(i).max()) for i in (0, 1)) > 0.9
+
+
 @pytest.mark.parametrize("every", [0.05, 0.5, 0.7])
 def test_lines_that_nobody_sees_any_more_go_also_when_the_pictures_come_seldom(every):
   """The signal burns, and the model has lost the lines for good."""
