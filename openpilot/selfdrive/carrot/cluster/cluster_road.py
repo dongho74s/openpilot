@@ -471,9 +471,10 @@ def aside(eye: Eye, off: np.ndarray) -> np.ndarray:
   return 1.0 - (1.0 - left) * np.clip((np.abs(off) - near) / (far - near), 0.0, 1.0)
 
 
-def road_lines(eye: Eye, middle: Middle, strands: list[tuple[float, bool, tuple, float]], solid: list, dashed: list) -> list[tuple[np.ndarray, np.ndarray]]:
-  """All lines beside our lane's middle. strands: metres to its right, whether dashed, colour, alpha; solid and dashed: where
-  there is paint on the ones and on the others (cut_up)."""
+def road_lines(eye: Eye, middle: Middle, strands: list[tuple], solid: list, dashed: list, shape=None) -> list[tuple[np.ndarray, np.ndarray]]:
+  """All lines beside our lane's middle. strands: metres to its right, whether dashed, colour, alpha, and what else shape needs of
+  it; solid and dashed: where there is paint on the ones and on the others (cut_up); shape: None when all of them run beside it all
+  along, else what makes of (the strands, L x R places along the road, K x 1 x 1 metres, alphas, colours) the metres and alphas there."""
   out = []
   for dashes, runs in ((False, solid), (True, dashed)):
     mine = [strand for strand in strands if strand[1] == dashes and strand[3] > 0.004]
@@ -482,9 +483,10 @@ def road_lines(eye: Eye, middle: Middle, strands: list[tuple[float, bool, tuple,
     off, alpha = np.array([strand[0] for strand in mine])[:, None, None], np.array([strand[3] for strand in mine])[:, None, None]
     color = np.array([strand[2] for strand in mine], float)
     for s, seen in runs:
-      x, y, there = middle.beside(s, off)
+      at, left = (off, alpha) if shape is None else shape(mine, s, off, alpha, color)
+      x, y, there = middle.beside(s, at)
       size = (-1, s.shape[1])
-      level = (there * alpha * seen[:, None]).reshape(size)
+      level = (there * left * seen[:, None]).reshape(size)
       out.append(ribbon(eye, x.reshape(size), y.reshape(size), np.repeat(color, len(s), axis=0), level))
   return out
 
@@ -499,9 +501,10 @@ def beyond(eye: Eye, x: np.ndarray, points: np.ndarray, alpha: np.ndarray) -> np
 
 def road_edges(eye: Eye, middle: Middle, edges: list[tuple[float, float, float]], s: np.ndarray | None = None,
                share: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-  """The blurred bands just outside of the road's last lines: metres to the right of our middle, which side of it, alpha.
-  s: L x R, how far along the road, and how much is seen there; without it all of the grid."""
-  off, out, alpha = (np.array(v)[:, None, None] for v in zip(*edges, strict=True))
+  """The blurred bands just outside of the road's last lines: metres to the right of our middle, which side of it, alpha; the
+  first and the last may be one for each place along the road. s: L x R, how far along the road, and how much is seen there;
+  without it all of the grid."""
+  off, out, alpha = (np.array(v)[..., None] if np.ndim(v[0]) else np.array(v)[:, None, None] for v in zip(*edges, strict=True))
   if share is not None:
     alpha = alpha * share[..., None]
   x, y, seen = middle.beside(eye.grid[:, None] if s is None else s[..., None], off + out * np.array(eye.look.band_across))

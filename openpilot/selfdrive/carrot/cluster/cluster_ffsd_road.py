@@ -40,6 +40,7 @@ MARK_RATE, SIDE_RATE = 2.0, 1.6
 SPAN_RATE = 8.0, 2.0         # an opening's ends are told as they are to move; one without an end comes from afar in no time
 OPEN_SOFT_M, OPEN_SOFT_S = 2.0, 0.6      # what a line's end at an opening goes over, at least; and when that moves
 SAME_LINE = 0.45             # lanes: a line that is told nearer to one that is there is that one
+IN_PLACE = 0.3               # and one that bends is still in its place
 MARKS_HOLD_S = 0.4           # without the marks' road for longer than this it is the model's
 MODEL_STALE_S = 0.6
 LOOKS_S = 3.0                # for so long the lines keep the look that the marks told last
@@ -84,12 +85,14 @@ class RoadLine(M.Line):
   """One line of the road, and which row of the numbers beside the stations is its."""
   __slots__ = ("place", "row", "uid")
 
-  def __init__(self, told: M.LineTold, uid: int, row: int, seen: float) -> None:
-    super().__init__(told, seen)
+  def __init__(self, told: M.LineTold, uid: int, row: int, seen: float, course: M.Course | None = None) -> None:
+    super().__init__(told, seen, course)
     self.uid, self.row, self.place = uid, row, told.place
 
   def step(self, dt: float) -> bool:
     told = self.told
+    if self.past or self.course is not None:
+      self.run_on(dt, FADE_S)
     self.seen = L2.approach(self.seen, 0.0 if told is None else 1.0, dt, FADE_S)
     if told is not None:
       self.alpha += (told.alpha - self.alpha) * L2.ease(dt, ALPHA_S)
@@ -216,6 +219,7 @@ class Paint:
     self.rings: list[np.ndarray] = []                     # their corners, in the world
     self.middle = self.off = self.speed = np.zeros((0, 2))
     self.told = self.shown = self.left = np.zeros(0)       # left: of an arrow that our car drives over
+    self.faint = np.ones(0)                               # how much is seen of such paint at most
     self.under = np.zeros(0, bool)
     self.of = np.zeros(0, int)
     self.piece = np.zeros((0, 12))                        # as bars() has them, in the world
@@ -289,6 +293,7 @@ class Paint:
       middle, off, speed = (np.concatenate([a, b[gone]]) for a, b in ((middle, self.middle), (off, self.off), (speed, self.speed)))
       shown, left, under = (np.concatenate([a, b[gone]]) for a, b in ((shown, self.shown), (left, self.left), (under, self.under)))
     self.names, self.uids, self.kinds, self.colors, self.rings, self.cuts = names, uids, kinds, colors, rings, cuts
+    self.faint = np.array([M.FAINT.get(kind, 1.0) for kind in kinds], float)
     self.middle, self.off, self.speed, self.told, self.shown, self.left, self.under = middle, off, speed, told, shown, left, under
     self.of, self.piece = (np.concatenate(of), np.concatenate(cut)) if of else (np.zeros(0, int), np.zeros((0, 12)))
 
@@ -668,6 +673,10 @@ class Ground:
   def _own_lines(self, message: M.RoadMarksInput, model: ModelTold | None) -> list[M.LineTold]:
     """The lines beside us that the message does not have, because the picture did not show them, where the model is sure of one."""
     told = {line.place for line in message.lines}
+    for line in message.lines:                 # one that is told may run there before it bends to its place
+      aside = line.aside(OWN_AT_M) if line.shaped else None
+      if aside is not None:
+        told.add(round(line.place + aside / message.lane_width))
     if told >= {0, 1} or model is None or not model.lanes:
       return []
     out = []
@@ -890,7 +899,12 @@ class Ground:
       self.kerb_told[i] = True
     at = min(n - 1, max(0, round((self.at + OWN_AT_M) / STEP_M) - self.first))
     sides = [np.full(n, side) if isinstance(side, float) else np.interp(x, own, side) for _line, side in road.lines]
-    pairs = sorted((abs(drawn[line.row, at] - side[at]), i, k) for i, line in enumerate(self.lines) for k, side in enumerate(sides))
+    pairs = sorted((abs(drawn[line.row, at] - side[at]), i, k) for i, line in enumerate(self.lines) for k, side in enumerate(sides)
+                   if road.sure or line.course is None or road.lines[k][0].shaped)       # (the model has no line's place, but where it runs)
+    along = (self.first + np.arange(n)) * STEP_M
+
+    def stations(ahead: np.ndarray) -> np.ndarray:
+      return np.interp(ahead, x, along) + np.minimum(0.0, ahead - x[0]) + np.maximum(0.0, ahead - x[-1])
     whose: dict[int, RoadLine] = {}
     taken = set()
     for away, i, k in pairs:
@@ -900,10 +914,11 @@ class Ground:
     lines = []
     for k, ((told, _side), side) in enumerate(zip(road.lines, sides, strict=True)):
       line, row = whose.get(k), len(way)
+      course = M.Course(told, stations) if road.sure and told.shaped else None
       want.append(side)
       if line is None:
         self.uid += 1
-        line = RoadLine(told, self.uid, row, 0.0)
+        line = RoadLine(told, self.uid, row, 0.0, course)
         way.append(nothing)
         speed.append(nothing)
       else:
@@ -911,6 +926,8 @@ class Ground:
         speed.append(self.speed[line.row])
         if not road.sure and self.motion.last - self.marks_at < LOOKS_S:       # what it looks like is still known better than from there
           told = replace(told, style=max(line.styles, key=line.styles.get), color=max(line.colors, key=line.colors.get))
+        if road.sure:
+          line.tell(told, course)
       line.told, line.place = told, told.place
       lines.append((line, row))
     for i, line in enumerate(self.lines):
@@ -1020,9 +1037,18 @@ class Ground:
     n = n / math.hypot(*n)
     return float(-(d[i] @ n)), math.atan2(-n[0], n[1]), n
 
-  def has_lane(self, lane: int) -> bool:
-    """0: ours. Whether there is a line on either side of it."""
-    return any(line.place in (lane, lane + 1) and line.seen > 0.3 for line in self.lines)
+  def courses(self) -> list[M.Course | None]:
+    """Of each line that does not just run in its place, or did not a moment ago; empty: there is none."""
+    return [look.course for line in self.lines if line.course is not None or line.past for look in (line, *line.past)]
+
+  def has_lane(self, lane: int, x: float) -> bool:
+    """0: ours. Whether there is a line on either side of it, so far ahead: a lane may begin or end on the way."""
+    for line in self.lines:
+      if line.place in (lane, lane + 1) and line.seen > 0.3:
+        aside = 0.0 if line.course is None else line.course.aside(self.at + x)
+        if aside is not None and abs(aside) < IN_PLACE * self.width:
+          return True
+    return False
 
   def sample(self, s: np.ndarray) -> Sample:
     """The places s along the road, by its stations."""
@@ -1246,7 +1272,11 @@ def stretched(message: M.RoadMarksInput, k: float) -> M.RoadMarksInput:
 
   def spans(told):
     return tuple((a * k, b if b >= M.FOR_GOOD_M else b * k) for a, b in told)
-  return replace(message, marks=tuple(replace(m, xy=m.xy * by, cx=m.cx * k) for m in message.marks),
+
+  def line(told):
+    begin, end = (v if abs(v) >= M.FOR_GOOD_M else v * k for v in (told.begin, told.end))
+    return replace(told, begin=begin, end=end, bends=tuple((x0 * k, x1 * k, y0, y1) for x0, x1, y0, y1 in told.bends)) if told.shaped else told
+  return replace(message, lines=tuple(map(line, message.lines)), marks=tuple(replace(m, xy=m.xy * by, cx=m.cx * k) for m in message.marks),
                  center=None if message.center is None else message.center * by, open=spans(message.open),
                  posts=tuple(replace(p, x=p.x * k) for p in message.posts),
                  sides=tuple(replace(s, near=s.near * by, far=s.far * by, inner=s.inner * by) for s in message.sides),

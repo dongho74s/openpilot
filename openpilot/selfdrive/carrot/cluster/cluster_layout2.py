@@ -15,7 +15,7 @@ import bisect
 import math
 import time
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 try:
@@ -129,6 +129,8 @@ LEAD_MATCH_SCORE = 4.0
 CAMERA_MATCH_FORWARD_M = 5.0
 CAMERA_MATCH_LATERAL_M = 1.8
 CAMERA_ONLY_SPEED_MPS = 10.0   # the camera gives no speed: moving with traffic (oncoming: toward us), as in the web
+SEEN_ROUND_S = 0.5            # it has to say for so long that he goes the other way
+SEEN_STILL_MPS = 4.0          # what the Jetson says of the speed of one that stands still is seldom more
 SEEN_MAX_S, SEEN_BUMPER_M = 0.5, 1.52          # the Jetson says how far ahead of the camera somebody is, the radar how far ahead of the bumper
 KIND_HOLD_S = 0.6              # a drawn object changes kind only once the camera keeps the new class this long
 # A front-radar track the camera does not confirm is drawn only once it has been tracked this long without a break.
@@ -395,6 +397,8 @@ class CarCandidate:
   kind: str = "car"
   confirmed: bool = True    # False: a radar track the camera does not cover, drawn after RADAR_HOLD_S
   zone: bool = False        # a stand-in for a car the blind-spot zone reports
+  seen: bool = False        # the Jetson sees him in the picture: drawn also when he stands still
+  faces: int = 0            # and says that he goes our way (1) or comes toward us (-1); 0: his speed tells
 
 
 def camera_kind_at(objects, forward_m: float, lateral_m: float) -> tuple[int, str] | None:
@@ -474,35 +478,50 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
 
 def _seen_candidates(state: ClusterUiState, known: list[CarCandidate], ego_mps: float) -> list[CarCandidate]:
   """Whom the Jetson has seen (state.road_marks.others) and no sensor tells of. Its directions are good, its distances are off by a
-  tenth: whoever is in line with a known one, and not much farther or nearer, is that one."""
+  tenth: whoever is in line with a known one, and not much farther or nearer, is that one (the best pairs first). In known he is
+  marked as seen then, and has the class it saw when the car's camera has not told one."""
   marks = getattr(state, "road_marks", None)
   if marks is None or not marks.others:
     return []
   age = time.monotonic() - marks.others_at
   if not -0.1 < age < SEEN_MAX_S:
     return []
-  out, met = [], set()
+  seen, pairs = [], []
   for one in marks.others:
-    forward_m = one.x - SEEN_BUMPER_M + (one.speed - ego_mps) * max(0.0, age)
-    if not 0.0 < forward_m < TRACK_MAX_FORWARD_M or abs(one.y) >= TRACK_MAX_LATERAL_M:
+    forward_m, lateral_m = one.x - SEEN_BUMPER_M + (one.speed - ego_mps) * max(0.0, age), one.y + one.across * max(0.0, age)
+    if not 0.0 < forward_m < TRACK_MAX_FORWARD_M or abs(lateral_m) >= TRACK_MAX_LATERAL_M:
       continue
-    same = next((i for i, car in enumerate(known) if i not in met and (car.kind == "ped") == (one.kind == "ped") and
-                 abs(one.y - car.lateral_m * (forward_m + SEEN_BUMPER_M) / (car.forward_m + SEEN_BUMPER_M)) < 1.3 + 0.015 * forward_m and
-                 abs(forward_m - car.forward_m) < 3.0 + 0.3 * forward_m), None)
-    if same is not None:
-      met.add(same)
+    for i, car in enumerate(known):
+      if (car.kind == "ped") != (one.kind == "ped") or abs(car.speed_mps) < STATIONARY_MPS and not car.lead and abs(one.speed) > SEEN_STILL_MPS:
+        continue      # (a radar echo that stands still beside the road is nobody who drives)
+      aside = abs(lateral_m - car.lateral_m * (forward_m + SEEN_BUMPER_M) / (car.forward_m + SEEN_BUMPER_M)) / (1.3 + 0.015 * forward_m)
+      far = abs(forward_m - car.forward_m) / (3.0 + 0.3 * forward_m)
+      if aside < 1.0 and far < 1.0:
+        pairs.append((aside + far, len(seen), i))
+    seen.append((one, forward_m, lateral_m))
+  met, told = set(), set()
+  for _off, n, i in sorted(pairs):
+    if n in met or i in told:
+      continue
+    met.add(n)
+    told.add(i)
+    kind = known[i].kind if camera_kind_at(state.camera_objects or (), known[i].forward_m, known[i].lateral_m) else seen[n][0].kind
+    known[i] = replace(known[i], kind=kind, confirmed=True, seen=True)
+  out = []
+  for n, (one, forward_m, lateral_m) in enumerate(seen):
+    if n in met:
       continue
     blindspot = one.kind != "ped" and forward_m < 8.0 and (
-      (state.left_blindspot and one.y < -1.5) or (state.right_blindspot and one.y > 1.5))
-    out.append(CarCandidate(f"v{one.id}", forward_m, one.y, one.speed, blindspot=blindspot, kind=one.kind))
+      (state.left_blindspot and lateral_m < -1.5) or (state.right_blindspot and lateral_m > 1.5))
+    out.append(CarCandidate(f"v{one.id}", forward_m, lateral_m, one.speed, blindspot=blindspot, kind=one.kind, seen=True, faces=one.faces))
   return out
 
 
 def scene_cars(state: ClusterUiState) -> list[SceneCar]:
   """One frame on its own (no smoothing): moving tracks and the lead, far to near. Stationary returns left out."""
   cars = [SceneCar(c.lateral_m, c.forward_m, car_depth(c.forward_m, c.lateral_m), lead=c.lead,
-                   oncoming=c.speed_mps < 0.0 and not c.lead, blindspot=c.blindspot, kind=c.kind)
-          for c in car_candidates(state) if c.lead or abs(c.speed_mps) >= STATIONARY_MPS]
+                   oncoming=(c.faces < 0 if c.faces else c.speed_mps < 0.0) and not c.lead, blindspot=c.blindspot, kind=c.kind)
+          for c in car_candidates(state) if c.lead or c.seen or abs(c.speed_mps) >= STATIONARY_MPS]
   cars.sort(key=lambda car: car.depth, reverse=True)
   return cars
 
@@ -680,6 +699,7 @@ class SmoothCar:
   kind: str = "car"        # drawn as; kind_cand must hold KIND_HOLD_S before it replaces kind
   kind_cand: str = "car"
   kind_since: float = 0.0
+  round_t: float = 0.0     # when he last went the way he is drawn
   born: float = 0.0        # when this track started; an unconfirmed one fades in only after RADAR_HOLD_S
   confirmed: bool = True
   zone: bool = False       # has been a blind-spot stand-in: links to a tracked car across BSM_TAKEOVER_FORWARD_M
@@ -890,7 +910,7 @@ class Layout2Smoother:
               float(getattr(state, "right_blindspot_kph", 0.0) or 0.0)))
     for index, (lit, zone_state, kph) in enumerate(zones):
       sign = -1.0 if index == 0 else 1.0
-      covered = any(not c.zone and 1.6 < sign * c.lateral_m < 6.0 and -8.0 < c.forward_m < BSM_COVER_FORWARD_M
+      covered = any(not c.zone and c.kind != "ped" and 1.6 < sign * c.lateral_m < 6.0 and -8.0 < c.forward_m < BSM_COVER_FORWARD_M
                     for c in candidates)
       if not lit or covered:
         self.zone_forward[index] = None
@@ -1003,10 +1023,10 @@ class Layout2Smoother:
       fast = abs(c.speed_mps)
       if car is None:
         self.uid += 1
-        moving = c.lead or fast >= MOVING_SHOW_MPS
+        moving = c.lead or c.seen or fast >= MOVING_SHOW_MPS
         car = SmoothCar(c.forward_m, c.lateral_m, c.speed_mps, 1.0 if snap and moving else 0.0, moving,
-                        c.speed_mps < -ONCOMING_MPS and not c.lead, 1.0 if c.blindspot else 0.0, c.lead, uid=self.uid,
-                        hist=[], kind=c.kind, kind_cand=c.kind, kind_since=now, born=now,
+                        (c.faces < 0 if c.faces else c.speed_mps < -ONCOMING_MPS) and not c.lead, 1.0 if c.blindspot else 0.0, c.lead, uid=self.uid,
+                        hist=[], kind=c.kind, kind_cand=c.kind, kind_since=now, born=now, round_t=now,
                         confirmed=c.confirmed or c.lead)
         if not car.confirmed:
           car.vis = 0.0
@@ -1014,8 +1034,13 @@ class Layout2Smoother:
         car.forward += (c.forward_m - car.forward) * ease(dt, CAR_TAU_FORWARD_S)
         car.lateral += (c.lateral_m - car.lateral) * ease(dt, CAR_TAU_LATERAL_S)
         car.speed += (c.speed_mps - car.speed) * ease(dt, CAR_TAU_SPEED_S)
-        car.moving = c.lead or fast >= (MOVING_HIDE_MPS if car.moving else MOVING_SHOW_MPS)
-        if c.speed_mps < -ONCOMING_MPS:
+        car.moving = c.lead or c.seen or fast >= (MOVING_HIDE_MPS if car.moving else MOVING_SHOW_MPS)
+        if c.faces and not c.lead:
+          if (c.faces < 0) == car.oncoming:
+            car.round_t = now
+          elif now - car.round_t > SEEN_ROUND_S or car.vis <= 0.0:
+            car.oncoming = c.faces < 0
+        elif c.speed_mps < -ONCOMING_MPS:
           car.oncoming = not c.lead
         elif c.speed_mps > ONCOMING_MPS:
           car.oncoming = False

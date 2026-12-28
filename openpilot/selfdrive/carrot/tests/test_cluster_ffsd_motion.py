@@ -21,7 +21,8 @@ import cluster_layout2 as L2
 import cluster_road as R
 import cluster_roadmarks as M
 from cluster_models import CameraObject, DetectedVehicle, HudTrafficSignal, ModelPathPoint, RadarPoint
-from test_cluster_road import box, mark, message, road
+from test_cluster_road import WIDTH, box, mark, message, pocket, road, steady_pocket
+from test_cluster_road import line as said_line
 
 BLANK = road(lanes=(), model_path=())
 EYE = R.Sight(C.Pose(0.0, R.pitch_for(F.BUMPER_Y[0], F.HORIZON_Y[0]), 0.0), F.BUMPER_Y[0])
@@ -1270,6 +1271,62 @@ def test_whom_a_sensor_knows_is_drawn_once_and_where_the_sensor_says():
   assert all(sum(car[2] > 0.5 for car in frame[2]) == 2 for frame in out)
 
 
+def facing(told, who, seconds=5.0, speed=10.0, **say):
+  """How each is drawn picture by picture: degrees to the right of our way, for those that have come. told(t, i): what more is said of who i"""
+  drive, base, out = Drive(speed=speed), looks(*who, speed=speed), []
+
+  def words(at):
+    said = base(at)
+    return said | {"others": [one | told(at, one["id"]) for one in said["others"]]}
+  for _ in range(round(seconds / 0.05)):
+    drive.run(0.05, marks=words, **say)
+    out.append({car.x: math.degrees(math.atan2(car.right, car.ahead)) for car in drive.scene.cars if car.alpha > 0.3})
+  return [list(frame.values()) for frame in out if frame]
+
+
+@pytest.mark.parametrize("faces, x, y, own", [(1, 30.0, 3.4, 12.0), (1, 25.0, 3.4, 0.0), (-1, 70.0, -3.6, -4.0), (-1, 40.0, -3.6, 9.0)])
+def test_who_faces_us_or_our_way_does_not_turn_round(faces, x, y, own):
+  """whatever his speed is said to be: that is not known well"""
+  shake = np.random.default_rng(3).normal(0.0, 2.5, 400)
+  drawn = facing(lambda t, i: dict(faces=faces, speed=own + shake[int(t * 6.0) % 400], across=0.4 * shake[int(t * 6.0 + 200) % 400]), [(1, "car", x, y, own)])
+  off = np.abs(np.array([d for frame in drawn for d in frame]))
+  assert len(off) > 40 and ((off < 25.0).all() if faces > 0 else (off > 155.0).all())
+
+
+def test_who_is_taken_for_one_of_ours_at_first_does_not_spin():
+  """Then he is told the other way round, and that is right: he is drawn so at once, and does not swing round across the road."""
+  begin = []
+
+  def told(t, _i):
+    begin.append(t) if not begin else None
+    return dict(faces=1 if t - begin[0] < 1.5 else -1)
+  drawn = np.array([frame[0] for frame in facing(told, [(1, "car", 75.0, -3.6, -4.0)])])
+  assert abs(drawn[0]) < 25.0 and abs(drawn[-1]) > 155.0 and not ((np.abs(drawn) > 25.0) & (np.abs(drawn) < 155.0)).any()
+  assert (np.abs(np.diff(np.abs(drawn))) > 90.0).sum() == 1
+
+
+@pytest.mark.parametrize("across", [6.0, -6.0])
+def test_who_crosses_is_seen_from_the_side(across):
+  drive, looked = Drive(speed=0.0), []
+
+  def words(at):
+    looked.append(at) if not looked else None
+    t = at - looked[0]
+    return message() | {"others": [dict(id=1, kind="car", x=25.0, y=across * (t - 2.0), speed=0.0, across=across, faces=0)],
+                        "othersEof": round((at - 0.12) * 1e9)}
+  drive.run(2.0, marks=words, carState=lambda t: NS(vEgo=0.0, aEgo=0.0, gearShifter="drive"))
+  car, = (car for car in drive.scene.cars if car.alpha > 0.9)
+  assert math.degrees(math.atan2(car.right, car.ahead)) == pytest.approx(math.copysign(90.0, across), abs=20.0)
+
+
+def test_one_whom_a_sensor_knows_and_the_jetson_tells_twice_is_one():
+  drive = Drive()
+  radar = dict(liveTracks=lambda t: NS(), state=dict(radar_points=(RadarPoint("T7", 30.0, 3.4, "liveTracks", relative_speed_mps=0.0),)))
+  drive.run(1.0, **radar)
+  out = drive.run(4.0, marks=looks((1, "car", 30.5, 3.4, 10.0), (2, "car", 32.0, 3.0, 10.0)), **radar)
+  assert all(sum(car[2] > 0.0 for car in frame[2]) <= 1 for frame in out) and len(shown(out)) == 1
+
+
 def test_the_lead_is_not_drawn_a_second_time():
   drive = Drive()
   state = dict(detected_vehicles=(LEAD,))
@@ -1301,3 +1358,133 @@ def test_the_custom_cluster_shows_whom_the_jetson_sees_and_nobody_twice(monkeypa
   assert cars["v2"].kind == "truck" and cars["v4"].kind == "ped" and cars["v3"].forward_m == pytest.approx(25.0 - 1.52 - 22.0 * 0.2, abs=0.3)
   monkeypatch.setattr(L2, "time", NS(monotonic=lambda: 51.0))
   assert {car.key for car in L2.car_candidates(state)} == {"T7"}     # a second later it is no news any more
+
+
+# --- a lane that begins, and one that ends ---------------------------------------------------------------------------
+PLAIN = {"modelV2": lambda t: model(offs=(-1.5 * WIDTH, -0.5 * WIDTH, 0.5 * WIDTH, 1.5 * WIDTH))}
+
+
+def painted(scene):
+  """[(whether dashed, whether yellow, x, y, alpha)] of all lines that are drawn, as bright as they are in the middle of the road."""
+  drawn = SC.Drawn()
+  SC.lines(scene, EYE, SC.solid_rows(scene, EYE), drawn)
+  return [(dashes, color[2] < 0.5 * color[0], p[:, 0], p[:, 1], alpha / R.aside(EYE, p[:, 1]))
+          for dashes, lines in ((False, drawn.solid), (True, drawn.dashed)) for p, alpha, color, _most in lines]
+
+
+def past_a_pocket(drive, start, seconds, frame, fps=50, words=pocket, **more):
+  """Up to where a lane opens, start m ahead at first, and past it. frame(how far it is still away) is called at each picture."""
+  begun = drive.now
+  say = PLAIN | {"marks": lambda at: message(speed=drive.speed, lines=words(start - drive.speed * (at - 0.1 - begun)))} | more
+  for _ in range(round(seconds * fps)):
+    drive.run(1.0 / fps, fps=fps, **say)
+    frame(start - drive.speed * (drive.scene.motion.t - begun))
+
+
+@pytest.mark.parametrize("off", [0.0, 0.5])
+def test_a_lane_that_opens_stays_on_the_ground_and_comes_and_goes_softly(off):
+  drive, frames, told, wrong = Drive(20.0), [], [], np.random.default_rng(3)
+  drive.run(2.0, **PLAIN, marks=lambda _t: message(speed=20.0, lines=pocket(99.0)))
+
+  def frame(z):
+    if any(line.course is not None and line.course.bends for line in drive.scene.ground.lines):
+      told.append(drive.now)
+    frames.append((z, drive.now - told[0] - 0.05 if told else -1.0, painted(drive.scene)))
+  past_a_pocket(drive, 60.0, 6.0, frame, words=lambda z: pocket(z, lambda: wrong.uniform(-off, off)))
+  steady_pocket([one for one in frames if one[0] > -40.0], 1.0, 0.02, off)
+  ground = drive.scene.ground
+  assert sorted(line.place for line in ground.lines) == [-1, 0, 1] and not ground.courses()
+  assert all(line.styles == {"dashed" if line.place == 0 else "solid": 1.0} for line in ground.lines)
+
+
+def test_the_dashes_of_a_line_that_begins_are_level_with_the_others():
+  drive = Drive(20.0)
+
+  def begins(t):
+    return 20.0 - 20.0 * (t - 102.9)
+  drive.run(3.0, **PLAIN, marks=lambda t: message(speed=20.0, lines=[said_line(0, "dashed", begin=begins(t - 0.1), end=1000.0), said_line(1, "dashed")]))
+  one, other = ([line for line in painted(drive.scene) if line[0] and np.median(line[3]) * side > 0.0] for side in (-1.0, 1.0))
+  assert len(one) == len(other) == 1 and np.abs(one[0][2] - other[0][2]).max() < 1e-9
+  x, a, b, at = one[0][2], one[0][4], other[0][4], begins(drive.scene.motion.t)
+  assert (a[x < at - 1.0] == 0.0).all() and np.allclose(a[x > at + 1.0], b[x > at + 1.0]) and b[x < at - 1.0].max() > 0.9
+
+
+def test_a_lane_is_there_only_where_its_lines_are():
+  """In the pocket's lane nobody is pulled into its middle before it is there, and in the one that ends not behind its end."""
+  drive = Drive(0.0)
+  lines = [said_line(-1, "solid", "yellow", bends=[20.0, 40.0, WIDTH, 0.0]), said_line(0, "dashed", begin=36.0, end=1000.0),
+           said_line(1, "dashed", begin=-1000.0, end=50.0), said_line(2, edge=True, bends=[30.0, 60.0, 0.0, -WIDTH])]
+  drive.run(3.0, **PLAIN, marks=lambda _t: message(lines=lines))
+  has = drive.scene.ground.has_lane
+  assert [has(-1, x) for x in (5.0, 25.0, 45.0)] == [False, False, True]
+  assert [has(1, x) for x in (5.0, 25.0, 45.0, 70.0)] == [True, True, True, False] and all(has(0, x) for x in (5.0, 45.0)) and not has(3, 5.0)
+
+
+def test_the_models_line_is_not_drawn_beside_one_that_is_told_there():
+  drive = Drive(20.0)
+  drive.run(1.0, **PLAIN, marks=lambda _t: message(speed=20.0, lines=pocket(99.0)))
+  seen = []
+  past_a_pocket(drive, 44.0, 2.0, lambda z: seen.append([line for line in drive.scene.ground.lines if line.seen > 0.01]), words=lambda z: pocket(z)[::2])
+  assert all(len(lines) <= 3 for lines in seen) and {line.place for line in seen[60]} == {-1, 1}
+
+
+def test_without_the_marks_a_shape_goes_softly_and_nothing_slides():
+  """The Jetson is silent in the middle of it: the model's lines take over."""
+  drive, seen = Drive(10.0), []
+  drive.run(1.0, **PLAIN, marks=lambda _t: message(speed=10.0, lines=pocket(99.0)))
+  past_a_pocket(drive, 30.0, 1.0, lambda z: None)
+  drive.marks = None
+  for _ in range(150):
+    drive.run(0.02, fps=50, **PLAIN)
+    near = [(float(np.interp(4.0, x, y)), float(np.interp(4.0, x, alpha))) for dashed, _yellow, x, y, alpha in painted(drive.scene) if not dashed]
+    seen.append(sum(alpha for y, alpha in near if abs(y + 0.5 * WIDTH) < 0.15))
+    assert all(min(abs(abs(y) - 0.5 * WIDTH), abs(abs(y) - 1.5 * WIDTH)) < 0.2 for y, alpha in near if alpha > 0.05)
+  assert seen[-1] > 0.9 and min(seen) > 0.5 and np.abs(np.diff(seen)).max() < 0.12 and not drive.scene.ground.courses()
+
+
+@pytest.mark.parametrize("to", [1, -1])
+def test_we_change_lanes_beside_a_lane_that_opens(to):
+  """From the middle of the line on the message counts from the next lane: what bends goes on to do so where it is on the ground."""
+  drive, seen, speed = Drive(10.0), [], 10.0
+  drive.run(1.5, **PLAIN, marks=lambda _t: message(speed=speed, lines=pocket(40.0)))
+  begun = drive.now
+
+  def side(t):
+    s = min(1.0, max(0.0, t - 0.5) / 3.0)
+    return to * WIDTH * s * s * (3.0 - 2.0 * s)
+
+  def words(at):
+    y, z = side(at - 0.1 - begun), 40.0 - speed * (at - 0.1 - begun)
+    over = round(y / WIDTH)
+    lines = [{**one, "place": one["place"] - over} for one in pocket(z)]
+    return message(speed=speed, lines=lines, center=[v for x in range(-10, 101, 5) for v in (float(x), WIDTH * over - y)])
+  for _ in range(250):
+    drive.run(0.02, fps=50, marks=words, modelV2=lambda _t: model(probs=(0.1,) * 4), state={"left_signal": to < 0, "right_signal": to > 0})
+    ground = drive.scene.ground
+    seen.append([line.uid for line in ground.lines if line.course is not None and line.course.bends])
+  assert all(len(uids) == 1 for uids in seen) and len({uid for uids in seen for uid in uids}) == 1      # the same line all the while
+  assert not any(line.past for line in ground.lines)
+  assert [line.place for line in ground.lines if line.course is not None and line.course.bends] == [-1 - to]
+
+
+def test_hatches_are_fainter_than_other_paint_and_stay_sharp():
+  most = {}
+  for speed in (0.0, 20.0):
+    for kind in ("hatch", "symbol"):
+      drive = Drive(speed)
+
+      def words(t, kind=kind, speed=speed):
+        x = 10.0 + speed * (102.0 - (t - 0.1))
+        return message(speed=speed, lines=pocket(99.0), marks=[mark(7, kind, box(x, x + 0.45, -4.0, -2.0), "yellow")])
+      drive.run(2.0, **PLAIN, marks=words)
+      most[speed, kind] = SC.marks(drive.scene, EYE)[1][..., 3].max() / 255.0
+  assert most[0.0, "hatch"] == pytest.approx(M.FAINT["hatch"] * most[0.0, "symbol"], abs=0.01) and 0.6 < most[0.0, "hatch"] < 0.75
+  assert most[20.0, "hatch"] > 0.95 * most[0.0, "hatch"] and most[20.0, "symbol"] < 0.8 * most[0.0, "symbol"]
+
+
+@pytest.mark.parametrize("bad", [dict(bends=[20.0, 10.0, 3.5, 0.0]), dict(bends=[10.0, NAN, 3.5, 0.0]), dict(begin=NAN), dict(end=math.inf),
+                                 dict(begin=1e300, end=1e301), dict(bends=[1e30, 1e31, 3.5, 0.0])], ids=str)
+def test_a_line_told_badly_does_not_stop_the_road(bad):
+  drive = Drive()
+  drive.run(1.0, **PLAIN, marks=lambda _t: message(lines=[said_line(0, **bad), said_line(1)]))
+  assert sound(drive.scene) and [line.course is None for line in drive.scene.ground.lines if line.place in (0, 1)][:2] == [True, True]

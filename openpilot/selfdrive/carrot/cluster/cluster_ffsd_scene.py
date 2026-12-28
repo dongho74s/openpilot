@@ -17,14 +17,14 @@ try:
   from cluster_ffsd_cars import Seen, Traffic, ahead_of_us
   from cluster_ffsd_road import BUMPER_M, OPEN_SOFT_M, Glide, Ground, Route
   from cluster_ffsd_world import Motion, told_of
-  from cluster_roadmarks import STRANDS
+  from cluster_roadmarks import STRANDS, courses, joined, with_corners
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_road as R
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_camera import Spring
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_cars import Seen, Traffic, ahead_of_us
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_road import BUMPER_M, OPEN_SOFT_M, Glide, Ground, Route
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_world import Motion, told_of
-  from openpilot.selfdrive.carrot.cluster.cluster_roadmarks import STRANDS
+  from openpilot.selfdrive.carrot.cluster.cluster_roadmarks import STRANDS, courses, joined, with_corners
 
 SHUTTER_S = 1.0 / 12.0
 STILL_M, BLUR_MAX_M = 0.9, 2.4         # a dash's end goes over this length while we stand, and at most
@@ -32,6 +32,7 @@ PIXELS = 1.5                           # and over as many pixels, however far aw
 DASH_THIN = 0.35                       # as wide as this share of it where it begins
 MARK_STILL_M, MARK_BLUR, MARK_BLUR_MAX_M, MARK_LEAST = 0.25, 0.6, 1.2, 0.6
 SIDE_BLUR_MAX_M, SIDE_LEAST = 0.8, 0.45
+BEND_BLUR_M = 0.06                     # a line that bends goes aside slowly: it is to stay a line, and hatches are to stay hatches
 FEATHER_PX = 1.5
 DASH_ROWS = np.array([-1.0, -0.66, -0.36, -0.08, 0.2, 0.52, 1.0])       # of a dash's end, as shares of half of its length
 DASH_ROWS_FAR = np.array([-1.0, -0.35, 0.3, 1.0])
@@ -191,18 +192,24 @@ def share_left(s: np.ndarray, spans: list[tuple[float, float, float, float]], so
 
 class Places:
   """Places along our road that lines are drawn through: how far along (R), and what there is of the road there."""
-  __slots__ = ("pixel", "s", "seen", "soft")
+  __slots__ = ("pixel", "s", "seen", "sharp", "soft")
 
-  def __init__(self, scene: Scene, eye: R.Sight, s: np.ndarray, soft: float) -> None:
+  def __init__(self, scene: Scene, eye: R.Sight, s: np.ndarray, soft: float, told: list | None = None) -> None:
+    """told: courses of lines, with whose corners there are more of them."""
+    gap = np.abs(np.gradient(s, axis=-1)) if s.ndim == 1 else np.zeros(1)
+    if told:
+      more = with_corners(s, told)
+      s, gap = more, np.interp(more, s, gap)
     self.s, self.seen = s, scene.ground.sample(s)
     self.pixel = eye.deep(np.maximum(self.seen.p[..., 0], eye.least)) ** 2 / (eye.focal * eye.eye[2])      # metres along the road
-    gap = np.abs(np.gradient(s, axis=-1)) if s.ndim == 1 else np.zeros(1)
     self.soft = np.maximum(np.sqrt(soft * soft + (PIXELS * self.pixel) ** 2), 1.5 * gap)
+    self.sharp = PIXELS * self.pixel                                 # nothing along the road may change over less than this
 
 
 def solid_rows(scene: Scene, eye: R.Sight) -> Places:
   ground = scene.ground
-  return Places(scene, eye, ground.at + eye.grid, max(OPEN_SOFT_M, min(BLUR_MAX_M, math.hypot(scene.motion.speed * SHUTTER_S, STILL_M))))
+  soft = max(OPEN_SOFT_M, min(BLUR_MAX_M, math.hypot(scene.motion.speed * SHUTTER_S, STILL_M)))
+  return Places(scene, eye, ground.at + eye.grid, soft, ground.courses())
 
 
 def dash_rows(scene: Scene, eye: R.Sight) -> tuple[Places, np.ndarray]:
@@ -234,7 +241,7 @@ class Drawn:
   def __init__(self) -> None:
     self.bands: list[tuple] = []                  # (points, alpha, on which side the road is not: 1 to the right as it runs)
     self.kerbs: list[tuple] = []                  # the same, with a line there
-    self.solid: list[tuple] = []                  # (points, alpha, colour)
+    self.solid: list[tuple] = []                  # (points, alpha, colour, how far it may be blurred to its sides, m)
     self.dashed: list[tuple] = []
     self.width: np.ndarray | None = None          # of the dashed ones at each point
 
@@ -264,7 +271,8 @@ class Drawn:
       least = np.repeat([R.KERB_MIN_PX] * kerbs + [R.LINE_MIN_PX] * len(paint), size)
       if self.dashed:
         width[-len(self.dashed) * len(self.width):] = np.tile(self.width, len(self.dashed))
-      points, colors = strands(eye, rows, p, n, width, color, alpha * share, side_blur(aside_speed(scene.motion, p, n)), least)
+      blur = np.minimum(side_blur(aside_speed(scene.motion, p, n)), np.repeat([SIDE_BLUR_MAX_M] * kerbs + [line[3] for line in paint], size))
+      points, colors = strands(eye, rows, p, n, width, color, alpha * share, blur, least)
       out.append((points, colors, np.flatnonzero(rows.within)))
     return out
 
@@ -273,14 +281,16 @@ def lines(scene: Scene, eye: R.Sight, solid: Places, drawn: Drawn) -> None:
   """All painted lines along our road."""
   ground, look = scene.ground, eye.look
   mine = {False: [], True: []}
+  shaped = bool(ground.courses())
   for line in ground.lines:
-    alpha = line.seen * line.alpha * ground.known
-    whole = sum(line.colors.values())
-    color = [sum(look.paint[name][i] * share for name, share in line.colors.items()) / whole for i in range(3)]
-    for style, share in line.styles.items():
-      for aside, dashes in STRANDS[style]:
-        if alpha * share > 0.004:
-          mine[dashes].append((line.row, aside * R.DOUBLE_M, color, alpha * share))
+    for drawn_as in (line, *line.past):
+      alpha = line.seen * line.alpha * ground.known * drawn_as.share
+      whole, goes = sum(drawn_as.colors.values()), drawn_as is not line or line.told is None
+      color = [sum(look.paint[name][i] * share for name, share in drawn_as.colors.items()) / whole for i in range(3)]
+      for style, share in drawn_as.styles.items():
+        for aside, dashes in STRANDS[style]:
+          if alpha * share > 0.004:
+            mine[dashes].append((line.row, aside * R.DOUBLE_M, color, alpha * share, drawn_as.course, goes))
   beside, gaps = ground.beside_now(), ground.open_now()
   for dashes, told in mine.items():
     if not told:
@@ -292,11 +302,17 @@ def lines(scene: Scene, eye: R.Sight, solid: Places, drawn: Drawn) -> None:
     else:
       places, share, soft = solid, 1.0, solid.soft
     share = share * share_left(places.s, gaps, soft)
-    row, aside, color, alpha = zip(*told, strict=True)
+    row, aside, color, alpha, course, goes = zip(*told, strict=True)
     off = places.seen.along(beside[list(row)]) + np.array(aside)[:, None]
+    alpha = np.array(alpha)[:, None]
+    if shaped:
+      bent, left = courses(course, places.s, places.sharp)
+      off = off + bent
+      alpha = joined(off, alpha * left, np.array(color), goes)
     p, there = places.seen.beside(off)
-    alpha = np.array(alpha)[:, None] * share * there * R.aside(eye, off)
-    (drawn.dashed if dashes else drawn.solid).extend(zip(p, alpha, color, strict=True))
+    alpha = alpha * share * there * R.aside(eye, off)
+    most = [BEND_BLUR_M if one is not None and one.bends else SIDE_BLUR_MAX_M for one in course]
+    (drawn.dashed if dashes else drawn.solid).extend(zip(p, alpha, color, most, strict=True))
 
 
 def kerbs(scene: Scene, eye: R.Sight, solid: Places, drawn: Drawn) -> None:
@@ -309,12 +325,18 @@ def kerbs(scene: Scene, eye: R.Sight, solid: Places, drawn: Drawn) -> None:
       continue
     left = share_left(solid.s, ground.mouths_now(i), solid.soft)
     if ground.kerb[i] > 0.0:
-      ends.append((beside[i], sign, solid.seen.along(ground.kerb_now(i)) * left, drawn.kerbs))
+      ends.append((beside[i], sign, solid.seen.along(ground.kerb_now(i)) * left, drawn.kerbs, None))
     for line in last:
-      ends.append((beside[line.row], sign, line.edge * line.seen * line.alpha * ground.known * (1.0 - ground.kerb[i]) * left, drawn.bands))
+      for look in (line, *line.past):
+        alpha = line.edge * line.seen * line.alpha * ground.known * (1.0 - ground.kerb[i]) * left * look.share
+        ends.append((beside[line.row], sign, alpha, drawn.bands, look.course))
   if ends:
-    p, there = solid.seen.beside(solid.seen.along(np.stack([off for off, _sign, _alpha, _to in ends])))
-    for i, (_off, sign, alpha, to) in enumerate(ends):
+    off, course = solid.seen.along(np.stack([end[0] for end in ends])), [end[4] for end in ends]
+    bent, there_too = courses(course, solid.s, solid.sharp) if any(one is not None for one in course) else (0.0, None)
+    p, there = solid.seen.beside(off + bent)
+    if there_too is not None:
+      there = there * there_too
+    for i, (_off, sign, alpha, to, _course) in enumerate(ends):
       to.append((p[i], alpha * there[i], sign))
   end = ground.end_now()
   if end is not None and end[1] > 0.0:                             # the far kerb of the road that ours meets there
@@ -340,7 +362,7 @@ def side_roads(scene: Scene, eye: R.Sight, drawn: Drawn) -> None:
     joined += [(near[0], far[0], alpha[0])]
     at = side.told.line_from
     if at < len(near) - 2:
-      drawn.solid.append(((near[at:] + far[at:]) * 0.5, alpha[at:], eye.look.paint["yellow"]))
+      drawn.solid.append(((near[at:] + far[at:]) * 0.5, alpha[at:], eye.look.paint["yellow"], SIDE_BLUR_MAX_M))
   if ground.joined > 0.0 and len(joined) == 2:
     a, b = joined[0][1], joined[1][1]
     (x, y), (u, v) = b - a, joined[0][0] - a                       # the near side of it is where the road is
@@ -370,7 +392,7 @@ def marks(scene: Scene, eye: R.Sight) -> tuple[np.ndarray, np.ndarray, np.ndarra
   paint, now = ground.paint, ground.now
   if not len(paint.of) or ground.amount <= 0.0:
     return None
-  shown = (ground.amount * paint.shown * paint.left)[paint.of]
+  shown = (ground.amount * paint.shown * paint.left * paint.faint)[paint.of]
   use = shown > 0.004
   if not use.any():
     return None
@@ -389,7 +411,8 @@ def marks(scene: Scene, eye: R.Sight) -> tuple[np.ndarray, np.ndarray, np.ndarra
   k = len(piece)
   deep = np.maximum(eye.deep(np.maximum(start[..., 0].mean(axis=0), eye.least)), 1.0)
   pixel = deep * deep / (eye.focal * eye.eye[2])
-  blur = min(MARK_BLUR_MAX_M, MARK_STILL_M + MARK_BLUR * abs(scene.motion.speed) * SHUTTER_S)
+  hatch = paint.faint[of] < 1.0
+  blur = np.where(hatch, MARK_STILL_M, min(MARK_BLUR_MAX_M, MARK_STILL_M + MARK_BLUR * abs(scene.motion.speed) * SHUTTER_S))
   soft = np.sqrt(blur * blur + pixel * pixel)
   outer, inner = (length + soft) * 0.5, np.abs(length - soft) * 0.5
   at = outer[..., None] + (inner - outer)[..., None] * MARK_ROWS
@@ -402,6 +425,7 @@ def marks(scene: Scene, eye: R.Sight) -> tuple[np.ndarray, np.ndarray, np.ndarra
   across = across / wide
   metre = eye.metre(np.maximum(sides[0][..., 0], eye.least))[..., None]
   moved = side_blur(aside_speed(scene.motion, sides[0], across))[..., None]
+  moved = np.where(hatch[:, None, None], np.minimum(moved, wide), moved)
   rim = np.hypot(moved, FEATHER_PX / metre) * 0.5
   ends = piece[:, 10:12, None, None]
   left, right = rim * ends[:, 0], rim * ends[:, 1]

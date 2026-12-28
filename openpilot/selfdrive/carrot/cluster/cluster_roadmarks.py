@@ -28,12 +28,14 @@ MAX_MARKS, MAX_POINTS, MAX_MARK_POINTS = 200, 6000, 64
 MAX_MARK_M = 60.0        # nothing painted is longer or wider
 MAX_PIECES, MAX_CELLS = 6000, 1_500_000      # what cutting up all marks of a message may take: pieces, and steps on the way to them
 MAX_LINES, MAX_PLACE, MAX_CENTER_POINTS, MAX_OPEN = 24, 12, 200, 8
+MAX_BENDS, MAX_BEND_M = 8, 40.0
 MAX_LANE_COUNT, MAX_POSTS = 9, 120
 MAX_OTHERS, OTHERS = 40, ("car", "truck", "moto", "ped")
 MAX_SIDES, MAX_SIDE_POINTS = 8, 24
 FOR_GOOD_M = 1000.0      # an opening that ends there does not end
 LANE_MIN_M, LANE_MAX_M = 2.0, 6.0
-KINDS = ("crosswalk", "stopLine", "arrow", "symbol")
+KINDS = ("crosswalk", "stopLine", "arrow", "symbol", "hatch")
+FAINT = {"hatch": 0.74}  # of how much is seen of other paint: ground that nobody may drive on is full of it
 COLORS = ("white", "yellow", "blue")
 # a style's strands from left to right: how far from the line's middle, as part of the space between two of them; dashed
 STRANDS = {"solid": ((0.0, False),), "dashed": ((0.0, True),), "doubleSolid": ((-0.5, False), (0.5, False)),
@@ -49,6 +51,12 @@ NEAR_M = -7.5            # the panel's lower edge
 FAN_LENGTH_M, FAN_WIDTH_M = 6.0, 1.5  # larger marks are cut up, so that the scene's fades run across them
 CUT_LENGTH_M, CUT_WIDTH_M = 1.6, 1.2
 
+COURSE_RATE = 3.0        # 1/s: where a line bends, begins or ends goes to where a new message has it a little elsewhere
+COURSE_SAME_M = 8.0, 1.0  # along the road and across it: further away it is another one
+ROUND_M = 2.5            # a line bends over this length to either side of the corner
+TIP_M = 1.0              # and comes and goes over that one where it begins and ends
+MORE_ROWS = 48           # places that are added for that, at most
+ONE_LINE_M, ONE_COLOR = 0.1, 12.0      # two lines nearer to each other than this, of colours that are as alike, are one
 CENTER_STEP_M = 2.5
 LANE_CHANGE_AT_M = 10.0  # where a new message's lane is compared with the one before
 OPEN_SAME_M = 4.0
@@ -87,6 +95,21 @@ class LineTold:
   color: str
   alpha: float
   edge: bool            # the road ends here
+  begin: float = -FOR_GOOD_M      # it is there from so many metres ahead
+  end: float = FOR_GOOD_M         # up to there
+  bends: tuple[tuple[float, float, float, float], ...] = ()      # x0, x1, y0, y1: up to x0 it runs y0 m to the right of its place, from x1
+  #                                                                on y1, and straight over in between; the next one goes on from there
+
+  @property
+  def shaped(self) -> bool:
+    """Whether it does not just run in its place all along."""
+    return bool(self.bends) or self.begin > -FOR_GOOD_M or self.end < FOR_GOOD_M
+
+  def aside(self, x: float) -> float | None:
+    """How far to the right of its place it runs that far ahead; None: it is not there."""
+    if not self.begin <= x <= self.end:
+      return None
+    return float(np.interp(x, [v for bend in self.bends for v in bend[:2]], [v for bend in self.bends for v in bend[2:]])) if self.bends else 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +144,7 @@ class Other:
   y: float
   speed: float                          # m/s over the ground along our way
   across: float = 0.0                   # and across it, to the right
+  faces: int = 0                        # 1: he goes our way, also when he stands just now, -1: toward us, 0: across it, or not told
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,7 +224,8 @@ def _others(told) -> Iterable[Other]:
     sound = math.isfinite(x + y + speed + across) and 0.0 < x < 200.0 and abs(y) < 60.0 and max(abs(speed), abs(across)) < 90.0
     if sound and kind in OTHERS and name not in names:
       names.add(name)
-      yield Other(name, kind, x, y, speed, across)
+      faces = int(_added(one, "faces", 0))
+      yield Other(name, kind, x, y, speed, across, (faces > 0) - (faces < 0))
       if len(names) >= MAX_OTHERS:
         break
 
@@ -297,6 +322,25 @@ def stations(p: np.ndarray) -> np.ndarray:
   return way - np.interp(0.0, p[:, 0], way)
 
 
+def _extent(line) -> tuple:
+  """Where a line begins and ends, and its bends. One that is not told well is there all along, in its place."""
+  whole = -FOR_GOOD_M, FOR_GOOD_M, ()
+  begin, end, flat = float(_added(line, "begin", 0.0)), float(_added(line, "end", 0.0)), _added(line, "bends", ())
+  if begin == 0.0 == end:
+    begin, end = whole[:2]
+  if not (math.isfinite(begin) and math.isfinite(end)) or len(flat) % 4 or len(flat) > 4 * MAX_BENDS:
+    return whole
+  begin, end = max(begin, -FOR_GOOD_M), min(end, FOR_GOOD_M)
+  if not begin < end:
+    return whole
+  if not len(flat):
+    return begin, end, ()
+  at = np.array(list(flat), float).reshape(-1, 4)
+  if not (np.abs(at[:, :2]).max() <= FOR_GOOD_M and np.abs(at[:, 2:]).max() <= MAX_BEND_M and (np.diff(at[:, :2].reshape(-1)) >= 0.0).all()):
+    return whole
+  return begin, end, tuple(map(tuple, at.tolist()))
+
+
 def _lines(told) -> Iterable[LineTold]:
   places = set()
   for i, line in enumerate(told):
@@ -305,7 +349,7 @@ def _lines(told) -> Iterable[LineTold]:
     place, alpha, style, color = int(_get(line, "place")), float(_get(line, "alpha")), str(_get(line, "style")), str(_get(line, "color"))
     if alpha > 0.0 and abs(place) <= MAX_PLACE and place not in places and style in STRANDS and color in COLORS:
       places.add(place)
-      yield LineTold(place, style, color, min(1.0, alpha), bool(_get(line, "edge")))
+      yield LineTold(place, style, color, min(1.0, alpha), bool(_get(line, "edge")), *_extent(line))
 
 
 def read_message(data, received: float, lag_s: float | None = None, at: float | None = None) -> RoadMarksInput | None:
@@ -527,18 +571,172 @@ def without(runs: list[tuple[float, float, float]], gaps: list[tuple[float, floa
   return runs
 
 
-class Line:
-  """One line of the road. seen: how much of it has come; styles and colors: how much of it is drawn in which."""
-  __slots__ = ("alpha", "colors", "edge", "seen", "styles", "told")
+class Course:
+  """Where a line that does not just run in its place begins, bends and ends: by the way along the road, so that all of it stays on
+  the ground while we drive. What a new message has a little elsewhere goes there with time."""
+  __slots__ = ("bends", "kind", "off", "speed", "told")
 
-  def __init__(self, told: LineTold, seen: float) -> None:
+  def __init__(self, told: LineTold, along) -> None:
+    """along: which way along the road is that far ahead."""
+    begins, ends, self.bends = told.begin > -FOR_GOOD_M, told.end < FOR_GOOD_M, len(told.bends)
+    at = np.array([told.begin, told.end, *(v for bend in told.bends for v in bend[:2])], float)
+    aside = [v for bend in told.bends for v in bend[2:]]
+    at = np.where(np.abs(at) < FOR_GOOD_M, along(at), at * 1e3)
+    self.told = np.concatenate([at, aside])
+    self.off = self.speed = np.zeros(len(self.told))
+    self.kind = begins, ends, tuple(int(np.sign(round(b - a, 1))) for a, b in zip(aside[::2], aside[1::2], strict=True))
+
+  def same(self, other: Course | None) -> bool:
+    if other is None or other.kind != self.kind:
+      return False
+    n, off = 2 + 2 * self.bends, np.abs(other.told - self.told)
+    return bool((off[:n] < COURSE_SAME_M[0]).all() and (off[n:] < COURSE_SAME_M[1]).all())
+
+  def tell(self, other: Course) -> None:
+    self.off, self.told = self.off + self.told - other.told, other.told
+
+  def step(self, dt: float) -> None:
+    push, fade = self.speed + COURSE_RATE * self.off, math.exp(-COURSE_RATE * dt)          # critically damped
+    self.off, self.speed = (self.off + push * dt) * fade, (self.speed - COURSE_RATE * push * dt) * fade
+
+  def corners(self) -> tuple:
+    """Where it begins and ends, how far aside it is at first, and [(where it bends, by how much)]."""
+    now = (self.told + self.off).tolist()
+    at, aside = now[2:2 + 2 * self.bends], now[2 + 2 * self.bends:]
+    if not at:
+      return now[0], now[1], 0.0, ()
+    corners = []
+    for i in range(0, len(at), 2):
+      size = max(0.1, at[i + 1] - at[i])
+      lean = (aside[i + 1] - aside[i]) / size
+      corners += [(at[i], lean), (at[i] + size, -lean)]
+    return now[0], now[1], aside[0], corners
+
+  def aside(self, s: float) -> float | None:
+    """LineTold.aside(), there along the way."""
+    begin, end, first, corners = self.corners()
+    return first + sum(lean * max(0.0, s - at) for at, lean in corners) if begin <= s <= end else None
+
+
+def with_corners(s: np.ndarray, told: list[Course | None]) -> np.ndarray:
+  """The places s along the road, and some more where one of these bends, begins or ends. Those stay on the ground as it does."""
+  at, corners, step = [], (-2, -1, 0, 1, 2), ROUND_M * 0.5
+  for course in told:
+    if course is not None:
+      begin, end, _first, bends = course.corners()
+      at += [begin] * course.kind[0] + [end] * course.kind[1] + [x for x, _lean in bends]
+  more = {round(x / step) + i for x in at for i in corners if s[1] < x < s[-2]}
+  more = np.array(sorted(more)[:MORE_ROWS], float) * step
+  return np.sort(np.concatenate([s, more[(more > s[1]) & (more < s[-2])]]))
+
+
+def courses(told: list[Course | None], s: np.ndarray, soft: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+  """Of so many lines at the places s along the road: how far to the right of its place each runs, and how much of it is there.
+  soft: over how many metres an end goes there at least."""
+  out, left = np.zeros((len(told), *s.shape)), np.ones((len(told), *s.shape))
+  tip, half = np.maximum(TIP_M, soft), ROUND_M
+  first_of, at, lean = [], [], []
+  for i, course in enumerate(told):
+    if course is None:
+      continue
+    begin, end, first, corners = course.corners()
+    if course.kind[0]:
+      left[i] = _rise((s - begin) / tip)
+    if course.kind[1]:
+      left[i] *= 1.0 - _rise((s - end) / tip)
+    out[i] = first
+    if corners:
+      first_of.append((i, len(at), len(at) + len(corners)))
+      at += [x for x, _lean in corners]
+      lean += [k for _x, k in corners]
+  if at:                                         # straight on both sides of a corner, and round in between
+    wide = (-1,) + (1,) * s.ndim
+    u = s - np.array(at).reshape(wide)
+    into = np.minimum(np.maximum(u + half, 0.0), 2.0 * half)
+    over = (into * into / (4.0 * half) + np.maximum(u - half, 0.0)) * np.array(lean).reshape(wide)
+    for i, a, b in first_of:
+      out[i] += over[a:b].sum(axis=0)
+  return out, left
+
+
+def _rise(t: np.ndarray) -> np.ndarray:
+  """0 up to half of 1 before 0, 1 from there after it on."""
+  t = np.minimum(np.maximum(t + 0.5, 0.0), 1.0)
+  return t * t * (3.0 - 2.0 * t)
+
+
+def joined(off: np.ndarray, alpha: np.ndarray, colors: np.ndarray, goes: list[bool]) -> np.ndarray:
+  """Lines at their places off, one row each: where one that goes lies in the very place of one that comes and looks like it, all of
+  it is drawn as that one. Two half seen lines over each other are less than a whole one, and it would flicker."""
+  for i in np.flatnonzero(goes):
+    for k in np.flatnonzero(~np.array(goes)):
+      if np.abs(colors[i] - colors[k]).max() < ONE_COLOR:
+        share = alpha[i] * np.minimum(np.maximum(2.0 - np.abs(off[i] - off[k]) / ONE_LINE_M, 0.0), 1.0)
+        share = np.minimum(share, np.maximum(0.0, 1.0 - alpha[k]))
+        alpha[k] += share
+        alpha[i] -= share
+  return alpha
+
+
+@dataclass(slots=True)
+class Look:
+  """How a line was drawn before it got another course: that goes as the new one comes."""
+  course: Course | None
+  styles: dict[str, float]
+  colors: dict[str, float]
+  share: float
+
+
+class Line:
+  """One line of the road. seen: how much of it has come; styles and colors: how much of it is drawn in which; course: None when
+  it runs in its place all along; past: the looks that go."""
+  __slots__ = ("alpha", "colors", "course", "edge", "past", "seen", "styles", "told")
+
+  def __init__(self, told: LineTold, seen: float, course: Course | None = None) -> None:
     self.told: LineTold | None = told
     self.seen, self.alpha, self.edge = seen, told.alpha, float(told.edge)
     self.styles, self.colors = {told.style: 1.0}, {told.color: 1.0}
+    self.course, self.past = course, []
+
+  def tell(self, told: LineTold, course: Course | None) -> None:
+    """A course that is only a little elsewhere is the same one. With another one all of its look goes over to the new one, in its
+    place: nothing slides across the road."""
+    self.told = told
+    if course is None and self.course is None:
+      return
+    if self.course is not None and self.course.same(course):
+      self.course.tell(course)
+      return
+    before = next((look for look in self.past if (look.course is None if course is None else course.same(look.course))), None)
+    share = self.share
+    if before is not None:
+      self.past.remove(before)
+    self.past.append(Look(self.course, self.styles, self.colors, share))
+    if before is None:
+      self.course, self.styles, self.colors = course, {told.style: 1.0}, {told.color: 1.0}
+    else:
+      self.course, self.styles, self.colors = before.course, before.styles, before.colors
+      if course is not None:
+        self.course.tell(course)
+
+  @property
+  def share(self) -> float:
+    """How much of the way over from its looks of before is gone."""
+    return 1.0 - sum(look.share for look in self.past)
+
+  def run_on(self, dt: float, fade_s: float) -> None:
+    for look in (self, *self.past):
+      if look.course is not None:
+        look.course.step(dt)
+    for look in self.past:
+      look.share -= dt / fade_s
+    self.past = [look for look in self.past if look.share > 0.0]
 
   def step(self, dt: float) -> bool:
     """False: it has gone."""
     told = self.told
+    if self.past or self.course is not None:
+      self.run_on(dt, FADE_S)
     self.seen = L2.approach(self.seen, 0.0 if told is None else 1.0, dt, FADE_S)
     if told is not None:
       self.alpha += (told.alpha - self.alpha) * L2.ease(dt, MARK_FADE_S)
@@ -1025,6 +1223,11 @@ class RoadMarksView:
       gaps.append(gap)
     return gaps
 
+  def _by_way(self, message: RoadMarksInput, x: np.ndarray) -> np.ndarray:
+    """What is so far ahead of the camera, by the way driven."""
+    at = message.center[:, 0]
+    return np.interp(x, at, stations(message.center)) + np.minimum(0.0, x - at[0]) + np.maximum(0.0, x - at[-1]) + self.pose.travel
+
   def _road(self, message: RoadMarksInput) -> None:
     """The message's lines, the road's ends and the curve that they run beside. Over a line the car gets into another lane: the message then
     counts the places from there, and its curve is that lane's. On the screen the lines stay where they are."""
@@ -1060,16 +1263,45 @@ class RoadMarksView:
         kerb = Kerb(now, float(first))
       self.kerbs[i] = kerb
     told = {line.place: line for line in message.lines}
+    own = {place: Course(line, lambda x: self._by_way(message, x)) for place, line in told.items() if line.shaped}
     for place, line in self.lines.items():
-      line.told = told.pop(place, None)
+      if place in told:
+        line.tell(told.pop(place), own.get(place))
+      else:
+        line.told = None
     for place, line in told.items():
-      self.lines[place] = Line(line, float(first))
+      self.lines[place] = Line(line, float(first), own.get(place))
 
   def middle(self) -> np.ndarray:
     """n x 2: where the middle of our lane is seen now."""
     p = self.now.seen(self.center)
     p[:, 1] += self.slide
     return p
+
+  def courses(self) -> list[Course | None]:
+    """Of each line that does not just run in its place, or did not a moment ago; empty: there is none."""
+    return [look.course for line in self.lines.values() if line.course is not None or line.past for look in (line, *line.past)]
+
+  def seen_at(self, place: int, s: float) -> float:
+    """How much is seen of a line that runs in that place there, so far ahead, whichever it is."""
+    most = 0.0
+    for own, line in self.lines.items():
+      aside = 0.0 if line.course is None else line.course.aside(s + self.now.travel)
+      if aside is not None and abs(own - place + aside / max(self.width, 1.0)) < 0.3:
+        most = max(most, line.seen * line.share)
+    return most
+
+  def rim(self, right: bool, s: np.ndarray) -> np.ndarray:
+    """How far to the right of the middle of our lane the outermost line is that is there at each of the places s ahead."""
+    out, sign = None, 1.0 if right else -1.0
+    for place in sorted((place for place in self.lines if (place > 0) == right), key=abs):
+      line = self.lines[place]
+      looks = line, *line.past
+      aside, left = courses([look.course for look in looks], s + self.now.travel, np.zeros(len(s)))
+      share = np.array([look.share for look in looks])[:, None]
+      at, there = (place - 0.5) * self.width + (aside * share).sum(axis=0), (left * share).sum(axis=0) * line.seen
+      out = at if out is None else out + sign * np.maximum(sign * (at - out), 0.0) * there
+    return np.full(len(s), sign * 0.5 * self.width) if out is None else out
 
   def open_now(self, gaps: list[Gap] | None = None) -> list[tuple[float, float, float]]:
     """[(from, to, how far it has opened)] along the road ahead, for the lines or for others. Where it ends there is nothing more."""

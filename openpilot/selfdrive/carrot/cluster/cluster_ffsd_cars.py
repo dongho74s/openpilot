@@ -42,12 +42,17 @@ PUSH = {"car": (2.5, 0.8), "truck": (2.0, 0.6), "moto": (3.0, 1.2), "ped": (1.2,
 PUSH_TURN, PUSH_TURN_RPS = 4.0, (0.05, 0.2)       # more across where we turn: whoever is there turns as well
 LANE_IN_M, LANE_OVER_S, PULL_RATE = 0.45, 0.5, 3.0
 TURN_MAX = math.radians(60.0)  # a second
+TURN_ROOM_M, TURN_STILL = 5.5, math.radians(4.0)      # nobody turns on the spot: the circle he can drive; a second, to follow the road when he stands
+ROUND_S, ROUND_MPS = 0.5, 3.0  # the other way round only once he has been going that way for so long, so fast
+CROSSES = math.radians(35.0)   # more than that off the road's way: he crosses it, or turns off
+SEEN_SHAKES = math.radians(12.0)   # the way of one that only the Jetson sees is no better known
 TURN_RATE = 5.0
 HEADING_MPS = (2.0, 6.0)
 PED_MPS = 0.4
 WALK_MAX_MPS = 3.5
 SEEN_HOLD_S, SEEN_BETTER_S = 0.7, 0.5         # what the Jetson sees comes 6 times a second, and is not asked where a sensor has spoken in this time
 SEEN_FAR, SEEN_ASIDE_M = 0.3, 1.3           # its distances are off by a tenth, seldom by more; its directions are good
+SEEN_TWICE = 1.0, 0.1        # two in one picture that are no farther apart, across and of the distance, are one
 SEEN_ROOM = 0.12, 0.015     # of the distance: how much farther off one that a sensor knows may be, and still be him
 ZONE_S = 0.1
 ZONE_GAP_S = 0.5             # a lamp that goes out for less than this tells of the same one
@@ -130,6 +135,9 @@ class Track:
   lead_t: float = -math.inf
   zone_t: float = -math.inf
   seen_t: float = -math.inf
+  faces: int = 0                              # as the Jetson says (cluster_roadmarks.Other)
+  back: bool | None = None                    # he drives toward us, as he is drawn
+  back_since: float | None = None             # since when he goes the other way
   lane: int | None = None
   over_since: float | None = None
   pull: tuple[Spring, Spring] = field(default_factory=lambda: (Spring(), Spring()))      # to his lane, on the ground
@@ -217,7 +225,7 @@ class Traffic:
     self.zone_over = [(over + lanes * ground.width if abs(lanes) == 1 else 0.0 if lanes else over) * math.exp(-ZONE_OVER_RATE * dt) for over in self.zone_over]
     for i, name in enumerate(("left", "right")):
       sign, said = (-1.0, 1.0)[i], getattr(state, f"{name}_blindspot_state", "none")
-      beside = [track for track in self.tracks if 1.6 < sign * track.place[1] < 6.0 and -9.0 < track.place[0] < ZONE_COVER_M]
+      beside = [track for track in self.tracks if FAMILY[track.kind] != "ped" and 1.6 < sign * track.place[1] < 6.0 and -9.0 < track.place[0] < ZONE_COVER_M]
       seen = any(self.motion.t - max(track.measured, track.seen_t) < 0.5 and track.shown for track in beside)
       lit = getattr(state, f"{name}_blindspot")
       if lit:
@@ -348,16 +356,19 @@ class Traffic:
         if aside < 1.0 and far < 1.0 or he and not better and aside < 4.0 and far < 2.0:      # it has followed him from picture to picture
           pairs.append((aside + far - 0.5 * he - 0.5 * better, i, track, better))
     pairs.sort(key=lambda pair: pair[:2])
-    done, taken = set(), set()
+    done, taken, known = set(), set(), []
     for _far, i, track, better in pairs:
       if i in done or track.uid in taken:
         continue
       done.add(i)
       taken.add(track.uid)
+      if better:
+        known.append(marks.others[i])
       self._sees(track, marks.others[i], pose, t, better)
-    beside = {i for _far, i, _track, better in pairs if better}
     for i, one in enumerate(marks.others):
-      if i not in done and i not in beside and one.x < FAR_M + 5.0 and abs(one.y) < CAMERA_SIDE_M:      # in line with one that a sensor knows: him again
+      twice = any(FAMILY[he.kind] == FAMILY[one.kind] and abs(he.y - one.y) < SEEN_TWICE[0] and abs(math.log(he.x / one.x)) < SEEN_TWICE[1] + 1.0 / one.x
+                  for he in known)
+      if i not in done and not twice and one.x < FAR_M + 5.0 and abs(one.y) < CAMERA_SIDE_M:
         self._sees(self._new(self._seen_as(one, t), pose), one, pose, t, False)
 
   @staticmethod
@@ -379,7 +390,7 @@ class Traffic:
           track.across.c = 9.0
     if track.camera_t < t - 1.0:                # else the stock camera knows what he is
       self._class(track, heard)
-    track.seen_t = t
+    track.seen_t, track.faces = t, one.faces
 
   def _overtakes(self, track: Track, heard: Heard, pose) -> bool:
     """Whether the lamp tells of one who comes from behind, and he is farther on than it can say: he drove on while it was out for a
@@ -536,12 +547,12 @@ class Traffic:
       going = beside and track.shown and t - track.last < 1.6
       seen = t - track.seen_t < SEEN_HOLD_S
       known = lead or camera or zone or radar or seen or going
-      if known and track not in sure and not zone:
+      if known and track not in sure and not zone and track.kind != "ped":      # (who walks is nobody's echo)
         only = t - track.measured > SEEN_BETTER_S
         more = (SEEN_ROOM[0] * x, SEEN_ROOM[1] * x) if x > 0.0 and only else (0.0, 0.0)
         # (one that is not in the last picture, and beside where he was somebody new: it is him, and the Jetson has lost him for a moment)
         for other in sure + [one for one in self.tracks if only and one.seen_t > track.seen_t and one not in sure]:
-          room = SAME_KIND_M.get(other.kind)
+          room = SAME_KIND_M.get(other.kind) if other.seen_t != track.seen_t or not seen else None      # (in one picture they are two)
           if room is not None and abs(other.place[0] - x) < room[0] + more[0] and abs(other.place[1] - y) < room[1] + more[1]:
             known = False
             break
@@ -578,7 +589,7 @@ class Traffic:
       elif t - track.over_since > LANE_OVER_S:
         track.lane, track.over_since = lane, None
       mine = track.lane + ground.shifted
-      if FAMILY[track.kind] == "vehicle" and ground.has_lane(mine) and self._runs_along(track, turn) and not zone:
+      if FAMILY[track.kind] == "vehicle" and ground.has_lane(mine, x) and self._runs_along(track, turn) and not zone:
         middle = mine * ground.width
         want = max(middle - LANE_IN_M, min(middle + LANE_IN_M, off)) - off
         ahead, aside = float(right[0]) * want, float(right[1]) * want
@@ -609,18 +620,45 @@ class Traffic:
         return
       want = way
     else:
-      off = _short(way - ground)
-      back = abs(off) > math.pi / 2 if speed > HEADING_MPS[0] else abs(_short(track.heading - ground)) > math.pi / 2
-      line = ground + (math.pi if back else 0.0)
-      k = min(1.0, max(0.0, (speed - HEADING_MPS[0]) / (HEADING_MPS[1] - HEADING_MPS[0])))
-      off = _short(way - line)
-      off = math.copysign(max(0.0, abs(off) - math.radians(2.0)), off)       # what the sensors shake is no turn
-      want = line + off * k * k * (3.0 - 2.0 * k)
+      only, new = self.motion.t - track.measured > SEEN_BETTER_S and self.motion.t - track.seen_t < 1.0, track.back is None
+      crosses = only and track.faces == 0
+      line = ground + math.pi * self._back(track, speed * math.cos(way - ground), ground, only)
+      off, aside = _short(way - line), speed * math.sin(way - ground)
+      if crosses and speed < HEADING_MPS[0]:
+        # he is seen from the side: where he creeps to, or else where he looks already, or away from the side where he stands
+        looks = _short(track.heading - ground)
+        side = aside if abs(aside) > 0.4 else looks if abs(math.sin(looks)) > 0.5 and not new else -track.place[1]
+        want = ground + math.copysign(math.pi / 2, side)
+      elif speed < HEADING_MPS[0]:
+        # he stands, or nearly: he looks where he did, along the road if that was his way
+        want = line if abs(_short(track.heading - line)) < CROSSES or only or new or track.vis <= 0.0 else track.heading
+      else:
+        if abs(off) > math.radians(110.0) or only and not crosses and abs(off) > CROSSES:
+          off = 0.0                             # (not his way: how fast he goes is not known better)
+        off = math.copysign(max(0.0, abs(off) - (SEEN_SHAKES if only and not crosses else math.radians(2.0))), off)      # what the sensors shake is no turn
+        k = min(1.0, (speed - HEADING_MPS[0]) / (HEADING_MPS[1] - HEADING_MPS[0]))
+        want = line + off * k * k * (3.0 - 2.0 * k)
     step = _short(want - track.heading)
-    if track.vis <= 0.0:
+    if track.vis <= 0.0 or track.kind != "ped" and (new or abs(step) > math.radians(130.0)):      # (the other way round: no car turns like that)
       track.heading = want
     else:
-      track.heading += max(-TURN_MAX * dt, min(TURN_MAX * dt, step * (1.0 - math.exp(-TURN_RATE * dt))))
+      most = (TURN_MAX if track.kind == "ped" else min(TURN_MAX, speed / TURN_ROOM_M + TURN_STILL)) * dt
+      track.heading += max(-most, min(most, step * (1.0 - math.exp(-TURN_RATE * dt))))
+
+  def _back(self, track: Track, along: float, ground: float, only: bool) -> bool:
+    """Whether he drives toward us. along: his speed the way the road goes."""
+    toward = track.faces < 0 if only and track.faces else along < 0.0 if abs(along) > ROUND_MPS else None
+    if track.back is None:
+      track.back = abs(_short(track.heading - ground)) > math.pi / 2 if toward is None else toward
+    if toward is None or toward == track.back:
+      track.back_since = None
+    elif track.vis <= 0.0:
+      track.back = toward
+    elif track.back_since is None:
+      track.back_since = self.motion.t
+    elif self.motion.t - track.back_since > ROUND_S:
+      track.back, track.back_since = toward, None
+    return track.back
 
   def _kind(self, track: Track, t: float, dt: float) -> None:
     if len(track.kinds) > 1 or track.kind not in track.kinds:

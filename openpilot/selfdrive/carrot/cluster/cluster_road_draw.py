@@ -22,14 +22,15 @@ try:
   import cluster_layout3 as L3
   import cluster_road as R
   from cluster_ar_draw import Canvas
-  from cluster_roadmarks import STRANDS, RoadMarksView, SignalRule, SignalView, without
+  from cluster_roadmarks import FAINT, STRANDS, RoadMarksView, SignalRule, SignalView, courses, joined, with_corners, without
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
   from openpilot.selfdrive.carrot.cluster import cluster_layout2_draw as L2D
   from openpilot.selfdrive.carrot.cluster import cluster_layout3 as L3
   from openpilot.selfdrive.carrot.cluster import cluster_road as R
   from openpilot.selfdrive.carrot.cluster.cluster_ar_draw import Canvas
-  from openpilot.selfdrive.carrot.cluster.cluster_roadmarks import STRANDS, RoadMarksView, SignalRule, SignalView, without
+  from openpilot.selfdrive.carrot.cluster.cluster_roadmarks import (FAINT, STRANDS, RoadMarksView, SignalRule, SignalView, courses, joined, with_corners,
+                                                                    without)
 
 CLAY = Path(__file__).resolve().parent / "assets" / "clay_vehicles.npz"
 CLAY_LENGTH_M = {"car": 4.12, "truck": 5.01, "moto": 2.0, "ped": 0.3}
@@ -339,11 +340,12 @@ class RoadDrawMixin:
   def _road_rims(self, eye, middle, marks) -> list[tuple[float, np.ndarray | float, np.ndarray | float]]:
     """Where our road reaches to on the left and on the right: (which side, metres to the right of the middle of our lane, how
     much of that end is known), the latter two one number or one for each row of the grid."""
-    rims = []
+    rims, shaped = [], bool(marks.courses())
     for place, out, kerb in zip(marks.sides, (-1.0, 1.0), marks.kerbs, strict=True):
       line = marks.lines.get(round(place))
       edge = line.edge * line.seen if line is not None else 0.0
-      off = (place - 0.5) * marks.width + out * R.EDGE_OUT_M * edge
+      last = marks.rim(out > 0.0, eye.grid) if shaped and (kerb is None or kerb.shown < 1.0) else (place - 0.5) * marks.width
+      off = last + out * R.EDGE_OUT_M * edge
       if kerb is not None:
         there, seen = out * middle.along(eye.grid, kerb.off), middle.along(eye.grid, kerb.seen)
         off, edge = off + (there - off) * kerb.shown, (edge + (seen - edge) * kerb.shown)[:, None]
@@ -365,17 +367,27 @@ class RoadDrawMixin:
 
   def _road_told_ends(self, canvas, eye, middle, marks, amount: float) -> None:
     """The kerbs, or the bands beside the last lines. Where a road goes off there are none: its own are there."""
-    edges = [[], []]
+    edges, shaped = [[], []], bool(marks.courses())
     for place, line in marks.lines.items():
       kerb = marks.kerbs[int(place > 0)]
       alpha = line.edge * line.seen * line.alpha * amount * (1.0 - (kerb.shown if kerb is not None else 0.0))
       if alpha > 0.0:
-        edges[int(place > 0)].append(((place - 0.5) * marks.width, 1.0 if place > 0 else -1.0, alpha))
+        edges[int(place > 0)].append(((place - 0.5) * marks.width, 1.0 if place > 0 else -1.0, alpha, (line, *line.past)))
+
+    def beside(edges, s):
+      """The last lines there: s places along the road, or L x R of them."""
+      if not shaped:
+        return [edge[:3] for edge in edges]
+      out = []
+      for off, side, alpha, looks in edges:
+        aside, left = courses([look.course for look in looks], s + marks.now.travel, finest(eye, s))
+        out += [(off + a, side, alpha * look.share * b) for look, a, b in zip(looks, aside, left, strict=True)]
+      return out
     outs = np.array([-1.0, 1.0])
     gaps = [marks.open_now(mouths) for mouths in marks.mouths]
     if not gaps[0] and not gaps[1]:
       if edges[0] or edges[1]:
-        canvas.grid(*R.road_edges(eye, middle, edges[0] + edges[1]))
+        canvas.grid(*R.road_edges(eye, middle, beside(edges[0] + edges[1], eye.grid)))
       known = [i for i in (0, 1) if marks.kerbs[i] is not None]
       if known:
         off = np.stack([outs[i] * middle.along(eye.grid, marks.kerbs[i].off) for i in known])
@@ -387,8 +399,9 @@ class RoadDrawMixin:
       for s, share in R.cut_up(eye, without([(eye.near, R.FAR_M, 1.0)], gaps[i])):
         s = np.clip(s, s[:, 1:2], s[:, -2:-1])                    # no soft ends: another kerb goes on there
         seen = np.repeat(share[:, None], s.shape[1], axis=1)
-        for off, out, alpha in edges[i]:
-          canvas.grid(*R.road_edges(eye, middle, [(off, out, alpha)] * len(s), s, seen))
+        for off, out, alpha in beside(edges[i], s):
+          each = zip(off, alpha, strict=True) if shaped else [(off, alpha)] * len(s)
+          canvas.grid(*R.road_edges(eye, middle, [(a, out, b) for a, b in each], s, seen))
         if kerb is not None:
           alpha = middle.along(s, kerb.seen) * seen * (kerb.shown * amount)
           for points, tint in R.kerbs(eye, middle, s, outs[i] * middle.along(s, kerb.off), np.full(len(s), outs[i]), alpha):
@@ -401,14 +414,23 @@ class RoadDrawMixin:
         canvas.grid(points, tint)
 
   def _road_told_lines(self, canvas, eye, middle, marks, solid, dashed, amount: float) -> None:
-    strands = []
+    strands, told = [], marks.courses()
     for place, line in marks.lines.items():
-      at, alpha = (place - 0.5) * marks.width, line.seen * line.alpha * amount * eye.look.line_alpha
-      whole = sum(line.colors.values())
-      color = [sum(eye.look.paint[name][i] * share for name, share in line.colors.items()) / whole for i in range(3)]
-      for style, share in line.styles.items():
-        strands += [(at + off * R.DOUBLE_M, dashes, color, alpha * share) for off, dashes in STRANDS[style]]
-    for points, tint in R.road_lines(eye, middle, strands, solid, dashed):
+      for look in (line, *line.past):
+        at, alpha = (place - 0.5) * marks.width, line.seen * line.alpha * amount * eye.look.line_alpha * look.share
+        whole, goes = sum(look.colors.values()), look is not line or line.told is None
+        color, more = [sum(eye.look.paint[name][i] * share for name, share in look.colors.items()) / whole for i in range(3)], (look.course, goes)
+        for style, share in look.styles.items():
+          strands += [(at + off * R.DOUBLE_M, dashes, color, alpha * share, *(more if told else ())) for off, dashes in STRANDS[style]]
+
+    def shape(mine, s, off, alpha, color):
+      aside, left = courses([strand[4] for strand in mine], s + marks.now.travel, finest(eye, s))
+      off = off + aside
+      return off, joined(off, alpha * left, color, [strand[5] for strand in mine])
+    if told:
+      way = marks.now.travel
+      solid = [(with_corners(one + way, told)[None] - way, share[None]) for s, seen in solid for one, share in zip(s, seen, strict=True)]
+    for points, tint in R.road_lines(eye, middle, strands, solid, dashed, *([shape] if told else [])):
       canvas.grid(points, tint)
 
   def _road_ground(self, canvas, eye, view, state, amount: float, ground: bool = True) -> None:
@@ -638,6 +660,11 @@ class RoadDrawMixin:
       self.__dict__.pop(name, None)
 
 
+def finest(eye, s: np.ndarray) -> np.ndarray:
+  """Over how many metres along the road something may change there at least: a pixel or two."""
+  return 0.25 * np.interp(s, eye.grid, np.gradient(eye.grid))
+
+
 def unseen_lines(lanes, middle: R.Middle, marks: RoadMarksView) -> list:
   """The lines beside us that the message does not have, because the picture did not show them, as the model sees them: only
   where it is sure of one. [(points, style, opacity)]"""
@@ -645,6 +672,8 @@ def unseen_lines(lanes, middle: R.Middle, marks: RoadMarksView) -> list:
   for place in (0, 1):
     line = marks.lines.get(place)
     missing = 1.0 - (line.seen if line is not None else 0.0)
+    if missing > 0.0 and marks.courses():            # another one may run there before it bends to its place
+      missing = min(missing, 1.0 - marks.seen_at(place, OWN_LINE_M))
     if missing <= 0.0:
       continue
     want = float(np.interp(OWN_LINE_M, R.GRID, middle.side((place - 0.5) * marks.width)))
@@ -656,4 +685,4 @@ def unseen_lines(lanes, middle: R.Middle, marks: RoadMarksView) -> list:
 
 
 def paint_color(mark, paint=R.PAINT) -> tuple[float, float, float, float]:
-  return (*paint.get(mark.color, paint["white"]), R.MARK_ALPHA)
+  return (*paint.get(mark.color, paint["white"]), R.MARK_ALPHA * FAINT.get(mark.kind, 1.0))

@@ -34,8 +34,8 @@ def mark(name, kind, xy, color="white", alpha=1.0):
   return dict(id=name, kind=kind, color=color, alpha=alpha, xy=xy)
 
 
-def line(place, style="solid", color="white", alpha=1.0, edge=False):
-  return dict(place=place, style=style, color=color, alpha=alpha, edge=edge)
+def line(place, style="solid", color="white", alpha=1.0, edge=False, **more):
+  return dict(place=place, style=style, color=color, alpha=alpha, edge=edge, **more)
 
 
 # the second of four lanes, the center line left of the first, one oncoming lane
@@ -51,6 +51,58 @@ def message(eof=100.0, speed=0.0, yaw=0.0, marks=(), lines=(), count=0, index=0,
   return dict(frameId=1, timestampEof=int(eof * 1e9), valid=valid, speed=speed, yawRate=yaw, marks=list(marks), lines=list(lines),
               laneCount=count, laneIndex=index, posts=list(posts), laneWidth=WIDTH, center=center if center is not None else middle() if lines else [],
               open=list(gaps), **more)
+
+
+OPENS_M = 20.0
+
+
+def pocket(z, off=lambda: 0.0):
+  """Left of us a lane begins, which opens from z m ahead on: our yellow line goes on to the left of it, and a dashed one begins between
+  it and ours. It is told of from 45 m before it on until it is behind us. off: how wrong a place of it is told."""
+  if z > 45.0:
+    return [line(0, "solid", "yellow"), line(1, edge=True)]
+  if z < -45.0:
+    return [line(-1, "solid", "yellow"), line(0, "dashed"), line(1, edge=True)]
+  a = z + off()
+  return [line(-1, "solid", "yellow", bends=[a, a + OPENS_M + off(), WIDTH, 0.0]), line(0, "dashed", begin=z + 16.0 + off(), end=1000.0), line(1, edge=True)]
+
+
+def pocket_line(z, x):
+  """Where the yellow one is, x m ahead."""
+  return -0.5 * WIDTH - WIDTH * np.clip((x - z) / OPENS_M, 0.0, 1.0)
+
+
+def steady_pocket(frames, full, dt, off=0.0):
+  """frames: (z, since when the lane is told of, s, [(whether dashed, whether yellow, x, y, alpha) of each line]) every dt. The lines stay where they
+  are on the ground; one look of a line goes as the other one comes, and where both are the same nothing is seen of that."""
+  ahead, before, on_ground = np.array([6.0, 10.0, 16.0, 24.0, 34.0]), None, {}
+  for z, since, lines in frames:
+    yellow = [(np.interp(ahead, x, y), np.interp(ahead, x, alpha) / full) for dashed, is_yellow, x, y, alpha in lines if is_yellow and not dashed]
+    old, new = np.full(len(ahead), -0.5 * WIDTH if z > -20.0 else -1.5 * WIDTH), pocket_line(z, ahead)
+    seen = sum(alpha for _y, alpha in yellow)
+    same = (np.abs(old - new) < 0.02) & (np.abs(ahead - z) > 3.0) & (np.abs(ahead - z - OPENS_M) > 3.0)
+    assert (seen[same] > 0.97).all() and (seen < 1.03).all() and (seen > 0.7).all(), (z, seen)
+    for y, alpha in yellow:                                                # nothing is on its way from one place to the other
+      assert (np.minimum(np.abs(y - old), np.abs(y - new)) < 0.16 + 0.3 * off)[alpha > 0.05].all(), (z, y)
+    if since > 0.6:
+      y, alpha = max(yellow, key=lambda one: one[1].min())
+      assert (alpha > 0.97).all() and (np.abs(y - new) < 0.16 + 0.3 * off).all(), (z, y, new)
+    if before is not None:
+      assert np.abs(seen - before).max() < 0.35 * dt / 0.1                # it does not flash
+    before = seen
+    for dashed, is_yellow, x, y, alpha in lines:                           # at one place on the ground all along
+      if is_yellow and not dashed and since > 0.0 and min(alpha) >= 0.0 and np.ptp(y) > 0.5:
+        now = np.interp(ahead - z, x - z, y)
+        last = on_ground.get("yellow")
+        if last is not None:
+          here = np.interp(last[0], x - z, y)
+          use = (last[0] > x.min() - z + 1.0) & (last[0] < 60.0 - z)
+          assert np.abs(here - last[1])[use].max(initial=0.0) < 0.012 + 0.05 * off, z
+        on_ground["yellow"] = ahead - z, now
+    dash = [(x, alpha) for dashed, is_yellow, x, y, alpha in lines if dashed and not is_yellow and np.abs(np.median(y) + 0.5 * WIDTH) < 0.1]
+    for x, alpha in dash:
+      if -45.0 < z < 45.0 and since > 0.0:
+        assert (alpha[x < z + 16.0 - 1.6 - 2.5 * off] <= 1e-3 * full).all(), z            # none where it has not begun
 
 
 def told(eof=100.0, lag=0.0, **parts):
@@ -319,6 +371,99 @@ def test_over_into_the_next_lane_the_lines_stay_where_they_are():
   assert np.abs(np.diff(y)).max() < 0.06 and y[0] == pytest.approx(5.25, abs=0.01) and y[-1] == pytest.approx(5.25 - 4.06, abs=0.25)
   assert {v[1] for v in seen} == {6} and min(v[2] for v in seen) == 1.0                 # and none of them went or came
   assert 1 in view.lines and view.lines[1].told.color == "blue" and view.sides == pytest.approx([-3.0, 2.0], abs=0.01)
+
+
+def test_a_line_may_begin_end_and_bend():
+  from openpilot.cereal import log
+  data = message(lines=[line(-1, "solid", "yellow", bends=[20.0, 40.0, 3.5, 0.0, 60.0, 80.0, 0.0, -3.5]), line(0, "dashed", begin=36.0, end=1000.0),
+                        line(1, begin=-1000.0, end=70.0), line(2)])
+  with log.Event.from_bytes(log.Event.new_message(roadMarks=data).to_bytes()) as event:
+    a = M.read_message(event.roadMarks, 5.0, 0.08)
+  for got in (a, M.read_message(json.loads(json.dumps(data)), 5.0, 0.08)):
+    one, two, three, four = got.lines
+    assert one.bends == ((20.0, 40.0, 3.5, 0.0), (60.0, 80.0, 0.0, -3.5)) and (one.begin, one.end) == (-1000.0, 1000.0)
+    assert [one.aside(x) for x in (0.0, 30.0, 50.0, 70.0, 99.0)] == pytest.approx([3.5, 1.75, 0.0, -1.75, -3.5])
+    assert (two.begin, two.end) == (36.0, 1000.0) and two.aside(30.0) is None and two.aside(40.0) == 0.0
+    assert (three.begin, three.end) == (-1000.0, 70.0) and three.shaped and not four.shaped
+  assert told(lines=ROAD).lines == told(lines=[line(**one, begin=0.0, end=0.0, bends=[]) for one in ROAD]).lines        # an older Jetson's
+
+
+@pytest.mark.parametrize("bad", [dict(begin=math.nan), dict(end=math.inf), dict(begin=30.0, end=20.0), dict(begin=30.0), dict(bends=[1.0, 2.0, 3.0]),
+                                 dict(bends=[20.0, 10.0, 3.5, 0.0]), dict(bends=[10.0, 20.0, 3.5, math.nan]), dict(bends=[10.0, 1e9, 3.5, 0.0]),
+                                 dict(bends=[10.0, 20.0, 1e6, 0.0]), dict(bends=[10.0, 20.0, 3.5, 0.0, 15.0, 30.0, 0.0, 1.0]),
+                                 dict(bends=[1.0, 2.0, 0.0, 0.0] * 400), dict(begin=5.0, end=50.0, bends=[math.inf, 20.0, 3.5, 0.0])], ids=str)
+def test_a_line_whose_shape_is_not_sound_runs_in_its_place_all_along(bad):
+  got = told(lines=[line(0, **bad), line(1, end=40.0)]).lines
+  assert got == (M.LineTold(0, "solid", "white", 1.0, False), M.LineTold(1, "solid", "white", 1.0, False, -1000.0 if got[1].begin < 0.0 else 0.0, 40.0))
+  view = after(lines=[line(0, **bad), line(1)])
+  assert strands(view)[0] == strands(after(lines=[line(0), line(1)]))[0]
+
+
+def drawn(view, monkeypatch):
+  """[(whether dashed, whether yellow, x, y, alpha)] of all lines that are drawn."""
+  from cluster_road_draw import RoadDrawMixin
+  got = []
+  with monkeypatch.context() as patch:
+    patch.setattr(R, "ribbon", lambda _eye, x, y, color, alpha: got.extend(zip(x, y, color, alpha, strict=True)) or ([], []))
+    middle_ = R.Middle(view.middle())
+    solid, dashed = (R.cut_up(R.PANEL, runs) for runs in ([(R.NEAR_M, R.FAR_M, 1.0)], R.dash_runs(view.now.travel)))
+    out = []
+    for dashes, runs in ((False, (solid, [])), (True, ([], dashed))):
+      got.clear()
+      RoadDrawMixin._road_told_lines(None, SimpleNamespace(grid=lambda *_a: None), R.PANEL, middle_, view, *runs, view.road)
+      out += [(dashes, color[2] < 0.5 * color[0], x, y, alpha) for x, y, color, alpha in got]
+  return out
+
+
+@pytest.mark.parametrize("off", [0.0, 0.5])
+def test_a_lane_that_opens_stays_on_the_ground_and_comes_and_goes_softly(monkeypatch, off):
+  speed, view, frames, wrong = 20.0, M.RoadMarksView(), [], np.random.default_rng(3)
+  for i in range(round(6.5 / 0.02)):
+    t = 0.02 * i
+    at = math.floor(t * 10.0 + 1e-6) / 10.0
+    if i % 5 == 0:
+      words = told(100.0 + at, speed=speed, lines=pocket(60.0 - speed * at, lambda: wrong.uniform(-off, off)))
+    assert view.update(road(road_marks=words), 100.0 + t)
+    if t > 0.4:                                                           # the road itself has come
+      frames.append((60.0 - speed * t, t - 0.8, drawn(view, monkeypatch)))
+  steady_pocket([frame for frame in frames if frame[0] > -40.0], R.LINE_ALPHA, 0.02, off)
+  assert set(view.lines) == {-1, 0, 1} and not view.courses()              # and all is as it was
+  assert strands(view)[0] == strands(after(lines=pocket(-99.0)))[0]
+
+
+def test_with_a_lane_that_opens_we_change_lanes_as_ever(monkeypatch):
+  """Over into it: from the middle of the line on the message counts from there."""
+  view, seen = M.RoadMarksView(), []
+  for i in range(150):
+    t = 0.02 * i
+    side = -min(WIDTH, max(0.0, t - 0.5) * 1.75)
+    over = int(side < -0.5 * WIDTH)
+    if i % 5 == 0:
+      z = 30.0 - 10.0 * t
+      lines = [{**one, "place": one["place"] + over} for one in pocket(z)]
+      words = told(100.0 + t, speed=10.0, lines=lines, center=middle(-WIDTH * over - side))
+    view.update(road(road_marks=words), 100.0 + t)
+    if t > 0.4:
+      seen.append([(np.interp(30.0, x, y), np.interp(30.0, x, alpha)) for dashed, yellow, x, y, alpha in drawn(view, monkeypatch) if yellow and not dashed])
+  assert all(len(one) == 1 and one[0][1] > 0.97 * R.LINE_ALPHA for one in seen)               # one yellow line all the while
+  y = np.array([one[0][0] for one in seen])
+  assert np.abs(np.diff(y)).max() < 0.12
+
+
+def test_a_hatch_is_a_mark_and_fainter_than_the_others():
+  from cluster_road_draw import paint_color
+  got = told(marks=[mark(1, "hatch", box(10, 10.4, -3, -1), "yellow"), mark(2, "symbol", box(10, 10.4, 1, 3), "yellow")]).marks
+  assert [one.kind for one in got] == ["hatch", "symbol"]
+  hatch, other = (paint_color(one, R.PAINT) for one in got)
+  assert hatch[:3] == other[:3] and hatch[3] == pytest.approx(0.7, abs=0.03) and hatch[3] < 0.8 * other[3]
+
+
+def test_the_road_ends_no_further_in_than_the_last_line_that_is_there():
+  """Without a kerb: the lane to the right of us goes 30 m ahead."""
+  view = after(lines=[line(0), line(1, "dashed", end=30.0), line(2, edge=True, bends=[20.0, 40.0, 0.0, -WIDTH])])
+  at = view.rim(True, np.array([5.0, 10.0, 25.0, 30.0, 35.0, 60.0]))
+  assert at == pytest.approx([1.5 * WIDTH, 1.5 * WIDTH, 1.25 * WIDTH, 1.0 * WIDTH, 0.75 * WIDTH, 0.5 * WIDTH], abs=0.15)
+  assert view.rim(False, np.array([5.0, 60.0])) == pytest.approx(-0.5 * WIDTH)
 
 
 def test_the_road_comes_nearer_and_turns_with_the_car():
