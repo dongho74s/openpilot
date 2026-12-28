@@ -47,6 +47,7 @@ PED_MPS = 0.4
 WALK_MAX_MPS = 3.5
 ZONE_S = 0.1
 ZONE_GAP_S = 0.5             # a lamp that goes out for less than this tells of the same one
+ZONE_CLEAR_M = 2.6           # he is no nearer beside us than that: while we change lanes the middle of his lane is
 ZONE_M, ZONE_COVER_M = (-8.4, -3.2, 0.6), 14.0       # his rear: coming from behind, beside us, going ahead
 ZONE_ROOM_M = 9.0, 2.2       # the lamp says nothing of where he is: as far from there it may still be him
 TWIN_S = 0.6
@@ -221,7 +222,7 @@ class Traffic:
       x = x + closing * dt if moves or said == "leaving" else x + (ZONE_M[1] - x) * L2.ease(dt, L2.BSM_BESIDE_TAU_S)
       self.zone_x[i] = x = max(ZONE_M[0], min(max(ZONE_M[2], start), x))
       middle = float(ground.middle_at(x)) + sign * ground.width if ground.known > 0.5 else sign * L2.BSM_LANE_M
-      out.append((f"{name}{self.zone_count[i]}", x, middle, closing))
+      out.append((f"{name}{self.zone_count[i]}", x, sign * max(ZONE_CLEAR_M, sign * middle), closing))
     return out
 
   def _words(self, state, told, zones):

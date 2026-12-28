@@ -1007,7 +1007,7 @@ def test_both_sides_of_the_field_go_over_into_the_dark():
   assert 40 <= left[-1][0] + left[-1][1] - R.LEFT <= 60
 
 
-def changing(to, told="model", back=False, seconds=4.0, speed=15.0):
+def changing(to, told="model", back=False, seconds=4.0, speed=15.0, cars=None, **says):
   """Over to the next lane (to: 1 right) with the model alone. It is not sure of the lines in the midst of it, and has them then where they are
   for a car in the middle of a lane. -> at each frame: how far to the right we are, the lines (their number, lateral 5 m ahead, how much is seen)"""
   width, drive, out = 3.4, Drive(speed), []
@@ -1016,7 +1016,7 @@ def changing(to, told="model", back=False, seconds=4.0, speed=15.0):
     s = min(1.0, max(0.0, t / seconds))
     return to * width * (0.45 * math.sin(math.pi * s) ** 2 if back else s * s * (3.0 - 2.0 * s))
   start = drive.now + 3.0
-  state = {"left_signal": told == "driver" and to < 0, "right_signal": told == "driver" and to > 0}
+  state = {"left_signal": told == "driver" and to < 0, "right_signal": told == "driver" and to > 0} | says
 
   def lean(t):
     return math.atan2(side(t + 0.05) - side(t - 0.05), 0.1 * speed)
@@ -1040,6 +1040,8 @@ def changing(to, told="model", back=False, seconds=4.0, speed=15.0):
     drawn, at = ground.want + ground.off, drive.scene.motion.t - start
     lines = {line.uid: (float(np.interp(5.0, np.maximum.accumulate(ground.q[:, 0]), ground.q[:, 1] + drawn[line.row])), line.seen) for line in ground.lines}
     out.append((t, side(at), lean(at), lines, ground.shifted))
+    if cars is not None:
+      cars += [(car.x, car.y, car.alpha) for car in drive.scene.cars]
   return out
 
 
@@ -1061,3 +1063,11 @@ def test_the_lines_go_by_to_the_other_side_while_we_change_lanes(to, told):
 def test_a_lane_change_that_is_given_up_leaves_the_road_where_it_was(to):
   frames = changing(to, back=True)
   assert not any(frame[4] for frame in frames) and set(frames[-1][3]) >= {uid for uid, (_at, seen) in frames[0][3].items() if seen > 0.9}
+
+
+@pytest.mark.parametrize("to", [1, -1])
+def test_who_is_in_the_blind_spot_is_not_drawn_into_our_car_while_we_change_lanes(to):
+  cars = []
+  changing(to, cars=cars, **{f"{'left' if to > 0 else 'right'}_blindspot": True})      # in the lane that we come from
+  beside = [-to * y for x, y, alpha in cars if alpha > 0.05 and x < 5.0]
+  assert len(beside) > 100 and min(beside) > 2.2
