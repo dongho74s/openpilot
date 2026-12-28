@@ -740,7 +740,8 @@ class Ground:
     lines = [(replace(line.told, place=line.place + n), float(beside[line.row])) for line in self.lines if line.told is not None]
     for place in (0, 1):                     # one that nobody saw until now, where it belongs
       off, seen = (place - 0.5) * width, _share(model.probs[1 + place], *PROB)
-      if seen > 0.0 and not any(abs(o - off) < SAME_LINE * width for _told, o in lines) and abs(float(np.interp(8.0, x, ys[1 + place])) - near - off) < CHANGE_NEW * width:
+      there = abs(float(np.interp(8.0, x, ys[1 + place])) - near - off) < CHANGE_NEW * width
+      if seen > 0.0 and there and not any(abs(o - off) < SAME_LINE * width for _told, o in lines):
         lines.append((M.LineTold(place, self._styles(state)[1 + place], "white", seen, False), off))
     if change.crossed:                       # the lane that we just went into has two lines, seen or not
       lines += [(M.LineTold(place, "dashed", "white", 1.0, False), (place - 0.5) * width) for place in (0, 1)

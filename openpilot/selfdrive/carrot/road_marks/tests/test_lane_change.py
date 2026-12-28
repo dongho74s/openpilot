@@ -120,7 +120,8 @@ def test_lines_that_nobody_sees_are_let_go_after_some_seconds_however_slowly_we_
   for n in range(80):
     drive.stand(n * STEP - 100.)
     drive.time, drive.signal = n * STEP, 1
-    drive.tidy.follow(drive, X, [np.full(33, (1.5 - k) * WIDTH) for k in range(4)], [.1, .9, .9, .1] if n < 20 else [.05] * 4, [far, -far], [2., 2.], speed * STEP)
+    lines, probs = [np.full(33, (1.5 - k) * WIDTH) for k in range(4)], [.1, .9, .9, .1] if n < 20 else [.05] * 4
+    drive.tidy.follow(drive, X, lines, probs, [far, -far], [2., 2.], speed * STEP)
     if drive.tidy.tell(drive)['lines']:
       last = n * STEP - 4.
   assert 4.5 < last < 7.
