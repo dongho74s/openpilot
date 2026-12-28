@@ -69,6 +69,7 @@ CAR_PARAMS_RETRY_S = 0.5
 SELFDRIVE_STATE_TIMEOUT_SECONDS = 5.0
 SELFDRIVE_UNRESPONSIVE_TIMEOUT_SECONDS = 10.0
 FFSD_INVALID_SECONDS = 0.3
+CLOCK_ODD_SECONDS = 0.5            # the comma's clock is another one than before when it is off by more than this
 
 
 # Match the navigation lamp priority used by CarrotServ. Never derive a signal from the driving model,
@@ -781,8 +782,7 @@ class OpenpilotLiveSource:
         if now >= self._next_signal_read:
             self._next_signal_read = now + 0.1
             if feed == "cereal":
-                # only where the road has a light: the camera road's pill (ClusterHudDisplayMode 4) is as it was
-                signal = _network_signal(navi, self._ahead_of_comma("carrotNavi") if self.road_marks_mode else 0.0)
+                signal = _network_signal(navi, self._ahead_of_comma("carrotNavi"))
             else:
                 params = getattr(self, "params_memory", None)
                 signal = _shared_signal(params, phone) if params is not None else None
@@ -1055,7 +1055,10 @@ class OpenpilotLiveSource:
             return
         now = time.monotonic()
         self._carrot_navi_generation = generation
-        self._carrot_navi = parse_carrot_navi(data, now, self._carrot_navi)
+        ahead, held = self._ahead_of_comma("carrotNavi"), self.__dict__.get("_carrot_navi_ahead", 0.0)
+        if abs(ahead - held) > CLOCK_ODD_SECONDS:       # not for every small step: what is not told anew stays as it is
+            self.__dict__["_carrot_navi_ahead"] = held = ahead
+        self._carrot_navi = parse_carrot_navi(data, now, self._carrot_navi, held)
         self._carrot_navi, self._carrot_navi_next_expiry_s = fresh_carrot_navi(self._carrot_navi, now)
 
     def _current_carrot_navi(self, now: float):

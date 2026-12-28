@@ -251,3 +251,33 @@ def test_a_light_that_the_navigation_tells_of_is_as_old_as_by_the_commas_clock(m
   comma(5002.45, .02, 4999.9)
   live.sm.update()
   assert live._navigation_signal(live.sm['carrotMan'], live.sm['carrotNavi'], True, snapshot[0][0]) is None
+
+
+@pytest.mark.parametrize('ahead', [0., 40., -40., 9000., -9000.])
+def test_what_the_navigation_tells_lasts_as_long_as_at_the_comma(monkeypatch, ahead):
+  """A comma that has started again while the Jetson went on: its clock is far behind. The next turn is shown all the same, and goes
+  when the navigation has told nothing of it for 6 s, also while the rest of what it says goes on."""
+  from openpilot.cereal import log
+  from tools.jetlink import hud  # noqa: TID251 - top-level JetLink tools
+  monkeypatch.syspath_prepend(str(hud.ROOT / 'openpilot/selfdrive/carrot/cluster'))
+  import cluster_live
+  snapshot, now = [None], [0.]
+
+  def comma(sent, way, told, generation):
+    turn = {'meta': {'present': True, 'sequence': 3, 'receivedMonoTimeNanos': round(told * 1e9)}, 'distanceM': 120, 'mainText': 'A'}
+    says = {'schemaVersion': 1, 'connected': True, 'generation': generation, 'guidanceCurrent': turn}
+    event = log.Event.new_message(logMonoTime=round((sent - .02) * 1e9), carrotNavi=says)
+    snapshot[0] = sent + ahead + way, {'sent': sent, 'valid': {'carrotNavi': True}, 'alive': {'carrotNavi': True}, 'received': {'carrotNavi': sent - .01},
+                                       'mono': {'carrotNavi': round((sent - .02) * 1e9)}, 'events': {'carrotNavi': base64.b64encode(event.to_bytes()).decode()}}
+    now[0] = snapshot[0][0] + .01
+    live.sm.update()
+    live._update_carrot_navi(live.sm['carrotNavi'])
+    return live._current_carrot_navi(now[0])
+  monkeypatch.setattr(hud, 'read_snapshot', lambda: snapshot[0])
+  monkeypatch.setattr(hud, 'clock', p.Clock())
+  monkeypatch.setattr(cluster_live.time, 'monotonic', lambda: now[0])
+  live = object.__new__(cluster_live.OpenpilotLiveSource)
+  live.sm, live._carrot_navi, live._carrot_navi_generation, live._carrot_navi_next_expiry_s = hud.RemoteSubMaster(['carrotNavi']), None, -1, 0.
+  shown = {round(k * .5, 1): comma(10000. + k * .5, .005 + .03 * (k % 2), 9999.9, k) for k in range(15)}
+  assert all(shown[t] is not None and shown[t].current is not None and shown[t].current.distance_m == 120 for t in shown if t < 5.5)
+  assert all(shown[t] is None or shown[t].current is None for t in shown if t > 6.4)
