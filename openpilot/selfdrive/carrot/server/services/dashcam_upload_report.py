@@ -6,6 +6,7 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 
 SEGMENT_RE = re.compile(r"^(?P<route>[A-Za-z0-9_.|-]{20})--(?P<index>\d+)$")
+MAX_SHARED_ROUTES = 3   # named one by one in the copied text
 
 
 def public_upload_url(value: Any) -> str:
@@ -152,8 +153,47 @@ def upload_message_lines(payload: dict[str, Any], max_results: int | None = None
   return lines
 
 
+def _index_ranges(indexes: list[int]) -> str:
+  """[0, 1, 2, 5] -> "0–2, 5"."""
+  spans: list[list[int]] = []
+  for index in indexes:
+    if spans and index == spans[-1][1] + 1:
+      spans[-1][1] = index
+    else:
+      spans.append([index, index])
+  return ", ".join(str(first) if first == last else f"{first}–{last}" for first, last in spans)
+
+
 def upload_share_text(payload: dict[str, Any]) -> str:
-  return "\n".join(upload_message_lines(payload)).strip()
+  """The two lines Copy puts on the clipboard (user request 2026-12-28): the car, then which logs and how many.
+  The Discord notice keeps the full list."""
+  meta = payload.get("meta") or {}
+  results = payload.get("results") or []
+  uploaded = [item for item in results if item.get("ok")]
+  known = [item for item in uploaded or results if _segment_parts(item)]
+  known.sort(key=lambda item: _segment_parts(item) or ("", 0))
+  routes: dict[str, list[int]] = {}
+  for item in known:
+    route, index = _segment_parts(item) or ("", 0)
+    routes.setdefault(route, []).append(index)
+
+  def words(*values: Any) -> str:
+    return " ".join(str(value) for value in values if value and value not in ("none", "unknown"))
+
+  car = words(meta.get("carModel") or meta.get("carName"), meta.get("dongleId"))
+  version = words(meta.get("branch"), meta.get("commit"))
+
+  named = [f"{route} ({_index_ranges(indexes)})" for route, indexes in routes.items()]
+  logs = ", ".join(named[:MAX_SHARED_ROUTES])
+  if len(named) > MAX_SHARED_ROUTES:
+    logs += f" 외 주행 {len(named) - MAX_SHARED_ROUTES}개"
+  count = f"총 세그먼트 {len(uploaded)}개"
+  failed = len(results) - len(uploaded)
+  if failed:
+    count += f" (실패 {failed}개)"
+
+  lines = (" · ".join(part for part in parts if part) for parts in ((car, version), (logs, count)))
+  return "\n".join(line for line in lines if line)
 
 
 def discord_content(payload: dict[str, Any]) -> str:

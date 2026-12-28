@@ -336,19 +336,26 @@ def test_dashcam_upload_report_links_public_segment_and_quotes_storage_directory
     }],
   }
 
-  report = dashcam_upload_report.upload_share_text(payload)
+  report = "\n".join(dashcam_upload_report.upload_message_lines(payload))
   assert "HYUNDAI_IONIQ_5_PE%208b06424f3adf2bd3" in report
   assert "[00000cfb--69588de3d7--10 OK · Open](https://upload.example/routes/" in report
   assert "### Open & Analyze" not in report
+
+  assert dashcam_upload_report.upload_share_text(payload).split("\n") == [
+    "HYUNDAI_IONIQ_5_PE 8b06424f3adf2bd3 · 79a2a542",
+    "00000cfb--69588de3d7 (10) · 총 세그먼트 1개",
+  ]
 
 
 def test_dashcam_upload_report_names_the_picked_car_before_the_code_name():
   # One code name covers the Bolt EUV and the Bolt EV (user request 2026-12-26).
   meta = {"carName": "CHEVROLET_BOLT_ACC_PEDAL", "carModel": "Chevrolet Bolt EUV 2022-23 - ACC w Pedal"}
-  report = dashcam_upload_report.upload_share_text({"meta": meta, "results": []})
+  report = dashcam_upload_report.upload_message_lines({"meta": meta, "results": []})
   assert "- Car name: Chevrolet Bolt EUV 2022-23 - ACC w Pedal (CHEVROLET_BOLT_ACC_PEDAL)" in report
-  report = dashcam_upload_report.upload_share_text({"meta": {**meta, "carModel": ""}, "results": []})
-  assert "- Car name: CHEVROLET_BOLT_ACC_PEDAL\n" in report
+  assert dashcam_upload_report.upload_share_text({"meta": meta, "results": []}).startswith("Chevrolet Bolt EUV 2022-23 - ACC w Pedal\n")
+  meta = {**meta, "carModel": ""}
+  assert "- Car name: CHEVROLET_BOLT_ACC_PEDAL" in dashcam_upload_report.upload_message_lines({"meta": meta, "results": []})
+  assert dashcam_upload_report.upload_share_text({"meta": meta, "results": []}).startswith("CHEVROLET_BOLT_ACC_PEDAL\n")
 
 
 @pytest.mark.parametrize("selected, name, model", [
@@ -377,7 +384,7 @@ def test_dashcam_upload_report_adds_one_slice_link_for_consecutive_segments():
     for index in (10, 11, 12)
   ]
 
-  report = dashcam_upload_report.upload_share_text({"remoteBasePath": f"{base}/", "results": results})
+  report = "\n".join(dashcam_upload_report.upload_message_lines({"remoteBasePath": f"{base}/", "results": results}))
   assert "### Open & Analyze" in report
   assert "Segments 10–12 (3 logs) · Web/Video/Tools" in report
   assert "https://upload.example/routes/TEST%20CAR%200123456789abcdef/00000cfb--69588de3d7--10:13" in report
@@ -397,8 +404,40 @@ def test_dashcam_upload_report_does_not_merge_nonconsecutive_segments():
     for index in (10, 12)
   ]
 
-  report = dashcam_upload_report.upload_share_text({"remoteBasePath": f"{base}/", "results": results})
+  report = "\n".join(dashcam_upload_report.upload_message_lines({"remoteBasePath": f"{base}/", "results": results}))
   assert "### Open & Analyze" not in report
+
+
+def shared_lines(*segments, failed=()):
+  """What Copy gives for these uploaded and failed (route, index) pairs."""
+  base = "https://upload.example/routes/CHEVROLET_MALIBU_ASCM c690332e23c6f368"
+  results = [{
+    "segment": f"{route}--{index}", "route": route, "segmentIndex": index, "ok": ok,
+    **({"remotePath": f"{base}/{route}--{index}"} if ok else {"error": "timeout"}),
+  } for ok, pairs in ((True, segments), (False, failed)) for route, index in pairs]
+  meta = {"carName": "CHEVROLET_MALIBU_ASCM", "dongleId": "c690332e23c6f368", "serial": "ffe10dd1", "branch": "WIP-FR", "commit": "94698938"}
+  return dashcam_upload_report.upload_share_text({"remoteBasePath": f"{base}/", "meta": meta, "results": results}).split("\n")
+
+
+def test_copied_upload_text_is_two_lines():
+  # User request 2026-12-28: which log it is and how many segments, not one line for each segment.
+  a, b = "00000106--2be3ef65cc", "00000107--0123456789"
+  car = "CHEVROLET_MALIBU_ASCM c690332e23c6f368 · WIP-FR 94698938"
+
+  assert shared_lines(*((a, i) for i in range(10))) == [car, f"{a} (0–9) · 총 세그먼트 10개"]
+  # The newest first, as the list on the page has them, is the same drive.
+  assert shared_lines(*((a, i) for i in reversed(range(10)))) == shared_lines(*((a, i) for i in range(10)))
+  assert shared_lines((a, 0), (a, 1), (a, 5)) == [car, f"{a} (0–1, 5) · 총 세그먼트 3개"]
+  assert shared_lines((a, 0), (a, 1), (b, 2)) == [car, f"{a} (0–1), {b} (2) · 총 세그먼트 3개"]
+
+
+def test_copied_upload_text_says_what_failed_and_stays_two_lines():
+  route = "00000106--2be3ef65cc"
+  assert shared_lines((route, 0), (route, 1), failed=[(route, 2)])[1] == f"{route} (0–1) · 총 세그먼트 2개 (실패 1개)"
+  assert shared_lines(failed=[(route, 0), (route, 1)])[1] == f"{route} (0–1) · 총 세그먼트 0개 (실패 2개)"
+  drives = [(f"0000010{i}--2be3ef65cc", 0) for i in range(5)]
+  lines = shared_lines(*drives)
+  assert len(lines) == 2 and lines[1].endswith("외 주행 2개 · 총 세그먼트 5개")
 
 
 def clear_discord_env(monkeypatch):
