@@ -4,6 +4,7 @@ import numpy as np
 
 from openpilot.selfdrive.carrot.road_marks.crossroads import ON
 from openpilot.selfdrive.carrot.road_marks.edges import BESIDE
+from openpilot.selfdrive.carrot.road_marks.ways import along as leading
 
 KERBS = 'leftEdge', 'rightEdge'
 LOOK = .1                             # s; all steps are for this long
@@ -126,8 +127,8 @@ class Calm:
     """(the way as it was shown, by what is now so far ahead; how many lanes that is to the side of what is told), or None"""
     if not told['center'] or self.way is None:
       return None
-    p = marks.ahead(self.way[0])
-    if not (np.diff(p[:, 0]) > .5).all():
+    p = leading(marks.ahead(self.way[0]))
+    if len(p) < 4:
       return None
     end = p[-1] + (p[-1] - p[-2]) * 20
     was = np.interp(along, np.append(p[:, 0], end[0]), np.append(p[:, 1], end[1]))
@@ -147,6 +148,8 @@ class Calm:
         was = was + n * wide                      # counted from another lane now
         self.lines = {k + n: line for k, line in self.lines.items()}
         shown = toward(was, new, MOVE + FAR * np.maximum(along, 0), steps)
+        if len(leading(np.column_stack([along, shown]))) < len(along):      # half way between the two it may go across all the same
+          shown = new
         told['center'] = flat(np.column_stack([along, shown]))
         kept = {name: [np.interp(along + gone, along, edges[name + k]) for k in ('', 'Alpha')] for name in KERBS if name in edges and name in told}
         for name, sign in zip(KERBS, (-1, 1), strict=True):      # where they were on the ground

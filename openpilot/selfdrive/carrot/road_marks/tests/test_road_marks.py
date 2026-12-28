@@ -277,10 +277,30 @@ def test_the_way_of_the_model_and_the_blinker_go_along(core):
     assert math.isclose(finder.modelled, 100 + n * .1)
     seen.append((finder.model[-2], finder.signal))
     if n == 0:
-      finder.picture(road.picture(0, 100., 0.))
+      assert finder.picture(road.picture(0, 100., 0.)) is not None
       assert finder.marks.signal == -1 and np.allclose(finder.marks.ahead(finder.marks.plan[1])[-1], (40., -4.))
   assert [signal for _, signal in seen] == [-1, -1, -1, 0]
   assert [way is None for way, _ in seen] == [False, True, True, False]
+
+
+def test_that_the_car_goes_straight_on_after_all_is_known_with_the_next_answer(core):
+  """not only when the next picture is looked at"""
+  finder, road = hud_marks.Finder(core), Road(min(FOCAL))
+  for n, way in enumerate((np.linspace(0., 40., 33), [])):
+    car = Car(100 + n * .1)
+    car['modelV2'].position, car['carState'].leftBlinker = SimpleNamespace(x=way, y=way), n == 0
+    finder.car(car)
+    assert finder.picture(road.picture(2 * n, 100 + n * .1, 0.)) is not None
+    assert (finder.marks.plan is None, finder.marks.signal) == ((False, 1), (True, 0))[n]
+  assert finder.since == 2                                  # it was not
+
+
+def test_nothing_of_a_turn_is_left_when_the_clock_was_set_back(core):
+  this = marks.RoadMarks(core)
+  roads = this.tidy.crossroads
+  roads.off, roads.since, roads.surely, roads.way = -1, 1.9, True, (np.zeros((9, 2)), np.zeros(9))
+  this.reset()
+  assert (roads.all, roads.off, roads.since, roads.surely, roads.way, this.plan) == ([], 0, 0., False, None, None)
 
 
 def test_a_model_cut_off_or_out_of_this_world_is_not_used(core):

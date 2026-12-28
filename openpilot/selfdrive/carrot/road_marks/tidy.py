@@ -9,6 +9,7 @@ import numpy as np
 from openpilot.selfdrive.carrot.road_marks.crossroads import Crossroads
 from openpilot.selfdrive.carrot.road_marks.edges import Edge
 from openpilot.selfdrive.carrot.road_marks.shapes import outlines
+from openpilot.selfdrive.carrot.road_marks.ways import along
 
 ALONG = np.arange(-10., 101., 5.)     # where the middle of the lane is told, metres ahead
 FIT = np.arange(0., 81., 4.)
@@ -18,6 +19,7 @@ PITCH = .9                            # from one bar of a crosswalk to the next
 APART = 8.                            # two crosswalks closer than this are one, placed anew: from further away it was placed worse
 ODD = 3                               # of the model's looks in a row see the way in the same other place, before that is believed
 LAST = 60.                            # up to where marks are told
+LEFT = 2.                             # and by so much the car has turned off from the road it was on: that is not the one ahead of it
 
 
 def number(*name):
@@ -79,8 +81,8 @@ class Tidy:
       return
     c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
     p = self.pose[:2] + np.stack([c * ALONG - s * self.middle, s * ALONG + c * self.middle], 1)
-    p = marks.ahead(p)
-    if (np.diff(p[:, 0]) < .5).any():             # turned too far away from it
+    p = along(marks.ahead(p))
+    if len(p) < 4:                                # turned too far away from it
       self.reset()
       return
     way = -float(marks.ahead(self.pose[:2])[0])
@@ -112,14 +114,19 @@ class Tidy:
     end, turn = FIT[-1], np.polynomial.polynomial.polyder(fit)
     new = at + np.polynomial.polynomial.polyval(np.minimum(ALONG, end) / 50, fit) - fit[0]
     new += np.polynomial.polynomial.polyval(end / 50, turn) / 50 * np.maximum(ALONG - end, 0)
+    whole = along(np.stack([ALONG, new], 1))
+    if 1 < len(whole) < len(ALONG):
+      k = np.searchsorted(ALONG, whole[-1, 0])
+      new[k:] = new[k] + (new[k] - new[k - 1]) / (ALONG[k] - ALONG[k - 1]) * (ALONG[k:] - ALONG[k])
     if self.middle is None:
       self.middle = new
       return 0
     aside = float(np.interp(8., ALONG, new) - np.interp(8., ALONG, self.middle))
     n = round(aside / self.width)
     if abs(n) > 2:                                # that is another road, or none: once it says so again and again
+      there = float(np.interp(8., ALONG, new))    # from the car, that may be driving away from the road it was on
       if lines is not self.looked:                # more than one picture is looked at by one of the model's answers
-        self.odd = [v for v in self.odd if abs(v - aside) < self.width] + [aside]
+        self.odd = [v for v in self.odd if abs(v - there) < self.width] + [there]
       self.looked = lines
       if len(self.odd) < ODD:
         return None
@@ -196,7 +203,7 @@ class Tidy:
   @property
   def lost(self):
     """The way is not known any more. Before a crosswalk the lines end, but it does not."""
-    return self.blind > (45 if self.crossroads.near else 30 if self.before else 14)
+    return self.middle is not None and abs(self.at(0.)[1]) > LEFT or self.blind > (45 if self.crossroads.near else 30 if self.before else 14)
 
   def lanes(self, at):
     """left and right side of the lanes around, at places ahead"""

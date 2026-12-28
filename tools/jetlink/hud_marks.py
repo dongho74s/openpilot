@@ -120,7 +120,7 @@ class Finder:
     from openpilot.selfdrive.carrot.road_marks.pace import Pace
     self.marks = RoadMarks(lib)
     self.way = deque(maxlen=40)  # s, m/s, rad/s (left positive), not used yet
-    self.model = self.angles = self.view = None
+    self.model = self.meant = self.angles = self.view = None
     self.others, self.standing, self.height, self.signal = [], False, HEIGHT, 0
     self.heard = self.modelled = None  # s, the newest of either
     self.pace, self.wheels = Pace(), deque(maxlen=20)  # s, m/s
@@ -258,6 +258,10 @@ class Finder:
     if self.marks.placed is None or not (looks or self.count >= EVERY):
       return None
     self.count = 0
+    if self.meant is not self.model:  # it goes on from where the car was then
+      self.meant = self.model
+      self.marks.means(self.model[-2])
+    self.marks.signal = self.signal
     return dict(frameId=picture.frame_id, timestampEof=round(picture.t * 1e9), valid=True, **self.marks.message())
 
   def _look(self, picture):
@@ -278,8 +282,8 @@ class Finder:
     raw[:stride * height] = picture.planes[0][:stride * height]
     raw[stride * height::2], raw[stride * height + 1::2] = (plane[:half * (height // 2)] for plane in picture.planes[1:])
     self.marks.place(self.view[1], np.array([[focal, 0., width / 2], [0., focal, height / 2], [0., 0., 1.]]), width, height, stride, 2 * half)
-    x, lines, probs, edges, stds, way, leads = self.model
-    self.marks.see(raw, stride * height, x, lines, probs, edges, stds, leads + self.others, way, self.signal)
+    x, lines, probs, edges, stds, _way, leads = self.model
+    self.marks.see(raw, stride * height, x, lines, probs, edges, stds, leads + self.others)
 
 
 def serve(run):

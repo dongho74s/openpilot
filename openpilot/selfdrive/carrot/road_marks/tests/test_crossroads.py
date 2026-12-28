@@ -260,6 +260,207 @@ def test_the_road_stays_until_the_car_has_turned_off():
     assert bool(drive.tidy.lost) != bool(signal)
 
 
+def straight_on(drive, metres=80.):
+  x, y, h = drive.pose
+  return np.stack([x + np.arange(0, metres, 2.) * math.cos(h), y + np.arange(0, metres, 2.) * math.sin(h)], 1)
+
+
+def test_the_junction_it_takes_does_not_become_another_one_of_the_map():
+  """The map tells no more of the crossroads, only of a road that ends 25 m farther on, with nothing to that side."""
+  drive = Drive()
+  drive.way, drive.signal = turns_off(43., -1), -1
+  drive.go(3., speed=4., told=[(45., CROSS, 0.)])
+  for _ in range(3):
+    drive.go(.1, speed=3., told=[(70., CROSS[:1], None)])
+    said = drive.go(.9, speed=3.)
+  assert said['roadEnd'] == 0. or said['roadEnd'] + drive.pose[0] > 65.
+  assert any(abs(c.p[0] - 70) < 6 and c.on is None for c in drive.tidy.crossroads.all)
+
+
+@pytest.mark.parametrize('stands', [0., 20.])
+def test_a_road_that_only_the_way_told_of_goes_when_the_car_goes_straight_on(stands):
+  """also when it had turned a little already, and stands there"""
+  drive = Drive()
+  drive.way, drive.signal = turns_off(35., -1), -1
+  drive.go(1.5, speed=5., told=[])
+  drive.go(1., speed=5., told=[], turn=-.22)
+  drive.signal, drive.way = 0, straight_on(drive)
+  drive.go(1., speed=5., told=[], turn=.22)
+  drive.way = straight_on(drive)
+  said = drive.go(stands, speed=0., told=[]) if stands else drive.go(3., speed=2., told=[])
+  assert (said['sides'], said['rightOpen']) == ([], [])
+
+
+def test_a_junction_that_the_map_tells_of_later_stays():
+  drive = Drive()
+  drive.way, drive.signal = turns_off(40., -1), -1
+  drive.go(2., speed=5., told=[])
+  drive.go(2., speed=5., told=[(40., CROSS, 0.)])
+  drive.way, drive.signal = None, 0
+  said = drive.go(2., speed=5., told=[(40., CROSS, 0.)])
+  assert len(said['sides']) == 2 and all(side['alpha'] == 1. for side in said['sides'])
+
+
+def test_our_own_road_that_bends_is_no_turning_off():
+  """The driver signals to change lanes, and the lanes bend with the way."""
+  drive, a = Drive(), np.linspace(0, 1, 40)
+  bend = np.vstack([np.stack([np.arange(0, 28, 1.), np.zeros(28)], 1), np.stack([28 + 27 * np.sin(a), 27 * (1 - np.cos(a))], 1)])
+  bend = np.vstack([bend, bend[-1] + np.arange(1, 40)[:, None] * (math.cos(1.), math.sin(1.))])
+  drive.tidy.middle, drive.tidy.pose = np.interp(ALONG, *bend.T), drive.pose.copy()
+  drive.way, drive.signal = bend, 1
+  assert drive.go(3., speed=4., told=[])['sides'] == []
+
+
+@pytest.mark.parametrize('drives', [0., 2.])
+def test_a_small_road_stays_while_the_car_waits_before_it(drives):
+  drive, told = Drive(), [(35., [(-1.57, 5., 0)], 0.)]
+  drive.way, drive.signal = turns_off(35., -1), -1
+  assert len(drive.go(3., speed=5., told=told)['sides']) == 1
+  shown = [len(drive.go(.1, speed=0., told=told)['sides']) for _ in range(40)] + [len(drive.go(.1, speed=drives, told=told)['sides']) for _ in range(15)]
+  assert set(shown) == {1}
+
+
+def test_the_road_stays_also_near_the_end_of_the_turn():
+  """There what is left of the way does not turn by much, and the car may have to wait for people."""
+  drive = Drive()
+  drive.way, drive.signal = turns_off(40., -1), -1
+  drive.go(5., speed=5., told=[(45., CROSS, 0.)])
+  drive.tidy.blind = 30.
+  for speed, turn, seconds in ((5., 0., .7), (5., -5 / 9, 1.4), (0., 0., 3.), (5., -5 / 9, .5)):
+    for _ in range(round(seconds * 10)):
+      before, drive.time, drive.speed, drive.turn = drive.pose.copy(), drive.time + .1, speed, turn
+      drive.pose = before + (speed * .1 * math.cos(before[2]), speed * .1 * math.sin(before[2]), turn * .1)
+      drive.plan = drive.time, drive.way[np.argmin(np.hypot(*(drive.way - drive.pose[:2]).T)):]
+      said = drive.tidy.tell(drive)
+      assert not drive.tidy.lost and len(said['sides']) == 2, (drive.time, drive.pose)
+  assert drive.pose[2] < -.95
+
+
+def test_no_middle_is_told_that_goes_across():
+  """The screens take a whole answer for broken with such a one (soundMiddle in the web's state.js). The road the car was on must not be
+  followed to there, also not while its new one has been seen once or twice only, or when it stands at the end of the turn."""
+  for speeds in ([5.] * 70, [max(5. - 1.56 * n / 10, 0.) for n in range(110)]):
+    drive, calm, turned = Drive(), Calm(), 0.
+    drive.way, drive.signal = turns_off(40., -1), -1
+    drive.go(7., speed=5., told=[(45., CROSS, 0.)])
+    drive.tidy.blind = 24.
+    for n, speed in enumerate(speeds):
+      turn = -speed / 9 if turned > -1.45 else 0.
+      turned += turn * .1
+      before, drive.time, drive.speed, drive.turn = drive.pose.copy(), drive.time + .1, speed, turn
+      drive.pose = before + (speed * .1 * math.cos(before[2]), speed * .1 * math.sin(before[2]), turn * .1)
+      if n % 5 == 0:
+        drive.tidy.carry(drive)
+        drive.tidy.measure(X[:20], [np.full(20, y) for y in (5.1, 1.7, -1.7, -5.1)], (.1, .95, .95, .1) if turned < -1.18 and speed else (.05,) * 4, 2.5)
+        if drive.tidy.middle is not None:
+          drive.tidy.pose = drive.pose.copy()
+      middle = points(calm(drive.tidy.tell(drive), drive, ALONG)['center'])
+      assert (np.abs(np.diff(middle[:, 1])) < 4.8 * np.diff(middle[:, 0])).all(), (n, turned)
+
+
+def test_no_middle_goes_across_where_a_bend_is_left():
+  """nor does the way over from the last one to the next (Calm)"""
+  drive, calm, turned = Drive(), Calm(), 0.
+  drive.way, drive.signal = turns_off(45., -1), -1
+  drive.go(2.1, speed=5., told=[(45., CROSS, 0.)])
+  s = 25.
+
+  def bend(x):                                    # by the place where the car turns off
+    return .006 * np.clip(x, 0, 80) ** 2
+  for n in range(150):
+    turn = -5 / 9 if s <= 0 and turned > -1.5 else 0.
+    turned += turn * .1
+    before, drive.time, drive.speed, drive.turn = drive.pose.copy(), drive.time + .1, 5., turn
+    drive.pose = before + (.5 * math.cos(before[2]), .5 * math.sin(before[2]), turn * .1)
+    s -= .5
+    drive.tidy.carry(drive)
+    if n % 5 == 0:
+      if s > 0:
+        drive.tidy.measure(X, [bend(X - s) * (s <= 10) + y for y in (5.1, 1.7, -1.7, -5.1)], (.95,) * 4, 2.5)
+      else:
+        drive.tidy.measure(X[:20], [np.full(20, y) for y in (5.1, 1.7, -1.7, -5.1)], (.95,) * 4 if turned < -1.4 else (.05,) * 4, 2.5)
+      if drive.tidy.middle is not None:
+        drive.tidy.pose = drive.pose.copy()
+    middle = points(calm(drive.tidy.tell(drive), drive, ALONG)['center'])
+    assert (np.abs(np.diff(middle[:, 1])) < 4.8 * np.diff(middle[:, 0])).all(), (n, turned)
+
+
+@pytest.mark.parametrize('blinks', [2.5, 2.6, 2.7])
+@pytest.mark.parametrize('bend', [0., .006])
+def test_a_road_that_only_the_way_told_of_goes_whichever_ends_first(blinks, bend):
+  """the blinker, or the way that turns off; then the car stands"""
+  drive = Drive()
+  off = turns_off(35., -1)
+  drive.way, drive.signal = off, -1
+  drive.tidy.middle, drive.tidy.pose = bend * np.clip(ALONG - 18., 0, 80) ** 2, drive.pose.copy()
+  drive.go(1.5, speed=5., told=[])
+  drive.go(1., speed=5., told=[], turn=-.22)
+  drive.signal = 0 if blinks < 2.6 else -1
+  drive.go(.1, speed=5., told=[], turn=.22)
+  drive.signal, drive.way = 0 if blinks < 2.7 else -1, straight_on(drive)
+  drive.go(.1, speed=5., told=[], turn=.22)
+  drive.signal = 0
+  drive.go(.8, speed=5., told=[], turn=.22)
+  drive.way = straight_on(drive)
+  assert drive.go(20., speed=0., told=[])['sides'] == []
+
+
+def test_a_bend_whose_lines_were_not_seen_for_a_moment_leaves_no_road_behind():
+  drive, a = Drive(), np.linspace(0, 1, 40)
+  bend = np.vstack([np.stack([np.arange(0, 28, 1.), np.zeros(28)], 1), np.stack([28 + 27 * np.sin(a), 27 * (1 - np.cos(a))], 1)])
+  bend = np.vstack([bend, bend[-1] + np.arange(1, 40)[:, None] * (math.cos(1.), math.sin(1.))])
+  drive.tidy.middle, drive.tidy.pose = np.interp(ALONG, *bend.T), drive.pose.copy()
+  drive.way, drive.signal = bend, 1
+  drive.go(1., speed=4., told=[])
+  drive.tidy.blind = 4.8
+  drive.go(1., speed=4., told=[])
+  drive.tidy.blind = 0.
+  drive.way, drive.signal = None, 0
+  assert drive.go(3., speed=4., told=[])['sides'] == []
+
+
+def test_a_small_road_stays_when_the_driver_signals_only_after_the_car_has_stopped():
+  drive, told = Drive(), [(35., [(-1.57, 5., 0)], 0.)]
+  drive.way = turns_off(35., -1)
+  assert len(drive.go(3., speed=5., told=told)['sides']) == 1
+  drive.signal = -1
+  shown = [len(drive.go(.1, speed=0., told=told)['sides']) for _ in range(30)] + [len(drive.go(.1, speed=2., told=told)['sides']) for _ in range(15)]
+  assert set(shown) == {1}
+
+
+@pytest.mark.parametrize('askew', [0., .18])
+def test_a_junction_is_square_again_when_the_car_does_not_turn_off_there(askew):
+  drive, told = Drive(), [(39., CROSS, 0.)]
+  a = np.linspace(0, 1.1, 24)
+  drive.way = np.vstack([np.stack([np.arange(0, 33, .5), np.zeros(66)], 1), np.stack([33 + 9 * np.sin(a), 9 * (1 - np.cos(a))], 1)])
+  drive.way, drive.signal = np.vstack([drive.way, drive.way[-1] + np.arange(1, 25)[:, None] * (math.cos(1.1), math.sin(1.1))]), 1
+  drive.go(2.2, speed=4., told=told)
+  drive.go(.8, speed=4., told=told, turn=askew / .8)
+  drive.way, drive.signal = straight_on(drive), 0
+  said = drive.go(6., speed=1., told=told)
+  one, other = (drive.world(*(points(side['near'])[-1] * (1, -1)))[0] for side in said['sides'])
+  assert abs(one - other) < 1.5
+
+
+def test_a_way_with_a_single_point_beside_the_road_gives_numbers():
+  heading = np.concatenate([np.zeros(10), np.linspace(.15, 1.1, 7), np.linspace(1.05, .7, 4), np.full(10, .7), [1.]])
+  steps = np.append(np.full(31, 1.5), .9)[:, None] * np.stack([np.cos(heading), np.sin(heading)], 1)
+  drive = Drive()
+  drive.way, drive.signal = np.vstack([np.zeros(2), np.cumsum(steps, axis=0)]).astype(np.float32).astype(float), 1
+  with np.errstate(all='raise', under='ignore'):
+    for _ in range(20):
+      drive.plan, said = None, drive.go(.1, speed=3., told=[(24., CROSS, 0.)])
+      assert all(np.isfinite(np.concatenate([side['near'], side['far']])).all() for side in said['sides'])
+      assert np.isfinite(said.get('leftOpen', [])).all()
+
+
+def test_a_broken_way_is_no_work():
+  drive = Drive()
+  drive.way = np.stack([np.resize([0., 900.], 2000), np.zeros(2000)], 1)
+  drive.go(.2)
+  assert drive.tidy.crossroads.way is None or len(drive.tidy.crossroads.way[0]) < 500
+
+
 def test_a_car_that_goes_straight_on_moves_no_junction():
   drive = Drive()
   drive.go(3., told=[(60., CROSS, 0.)])
@@ -418,6 +619,21 @@ def test_a_corner_goes_with_the_kerb_it_begins_at():
         assert abs(p[0, 1]) == pytest.approx(np.interp(p[0, 0], ALONG, kerb), abs=.06) and (np.diff(np.abs(p[:, 1])) > 0).all()
         whole += side['alpha'] == 1.
   assert whole > 60 and np.interp(20, ALONG, drive.said[-1]['leftEdge']) > 4.5
+
+
+def test_the_road_it_has_turned_into_is_known_after_a_few_looks():
+  """The car drives away from the road it was on, whose lines nobody has seen since."""
+  drive, there = Drive(), np.linspace(0, 100, 33)
+  drive.go(1., speed=8.)
+  tidy = drive.tidy
+  for _ in range(5):
+    drive.go(1., speed=5., turn=-.22)                         # to the right, by 63 degrees
+  assert not tidy.lost
+  for _ in range(6):                                          # a look every half a second
+    drive.go(.5, speed=8.)
+    tidy.measure(there, [np.full(33, v) for v in (5.1, 1.7, -1.7, -5.1)], (.1, .9, .9, .1), 4.)
+    tidy.pose = drive.pose.copy()
+  assert np.abs(tidy.middle).max() < .3
 
 
 def test_the_road_is_not_given_up_for_one_odd_look():

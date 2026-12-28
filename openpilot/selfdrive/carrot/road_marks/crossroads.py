@@ -17,6 +17,7 @@ COMES = 2.6                           # s of its way ahead, when the car turns o
 HALF = 1.3                            # m to either side of its way that must be road
 ROOM = .5                             # m, and to the kerb
 TIGHT = .25                           # rad/m, more than any car turns
+WAY = 160.                            # m of its way that are looked at
 BESIDE = 18.                          # m the way may turn off before or behind a junction of the map that is the one it takes
 NEW = 6.                              # m wide is a side road that only the way of the car tells of
 FIRST = np.append(np.linspace(1, 0, ARC), np.zeros(len(ALONE)))[:, None]
@@ -36,7 +37,8 @@ class Junction:
     self.there, self.part, self.other = set(), {}, 0      # the sides the map has, how much of each is shown, how often it had fewer
     self.head = 0.                                        # of this road there
     self.turned = False                                   # the car turns off there, on the way it was moved to
-    self.taken = -99.                                     # s, when it was the one the car is going to turn off at
+    self.taken, self.meant = False, False                 # it is the one the car is going to turn off at, and not only the model says so
+    self.side, self.told, self.idle = 0, False, 0.        # to which side, whether the driver signalled that, and for how many s nothing tells of it
     self.own = False                                      # not in the map
     self.give = {}                                        # m along our road that each point of a side's two edges makes way for the car
     self.lean = {}                                        # and how much a side road goes off at another angle than in the map
@@ -58,14 +60,18 @@ class Junction:
 
 class Crossroads:
   def __init__(self):
-    self.names, self.all = 0, []
+    self.names = 0
+    self.reset()
+
+  def reset(self):
+    self.all = []
     self.way, self.off, self.surely = None, 0, False      # the car's way ahead, to which side it turns off, and whether not only the model says so
     self.since = 0.                                       # s that it has done so
 
   @property
   def near(self):
-    """whether the car is going to turn off: up to there its road goes on, also when its lines are not seen any more"""
-    return self.surely and any(c.taken > 0 for c in self.all)
+    """whether the car is going to turn off, or does: up to there its road goes on, also when its lines are not seen any more"""
+    return any(c.taken and c.meant and not c.lost for c in self.all)
 
   def going(self, marks, tidy, step):
     """The way of the car, where it turns off: the model's. When the driver signals too, or our road ends there, the junction it takes is
@@ -77,7 +83,7 @@ class Crossroads:
       along = np.append(0., np.cumsum(np.hypot(*np.diff(p, axis=0).T)))
       ahead = marks.ahead(p)
       first = along[int(np.argmin(np.hypot(*ahead.T)))]
-      s = np.arange(first, along[-1], .5)
+      s = np.arange(first, min(along[-1], first + WAY), .5)
       if len(s) > 8:
         q = np.stack([np.interp(s, along, p[:, 0]), np.interp(s, along, p[:, 1])], 1)
         h = np.unwrap(np.arctan2(*np.gradient(q, axis=0).T[::-1]))
@@ -92,8 +98,12 @@ class Crossroads:
     if not self.off or self.since < .4:
       return
     q, h = self.way
-    at = q[int(np.argmax(np.abs(h - h[0]) > .78))]        # half around
-    u = np.array([math.cos(h[0]), math.sin(h[0])])
+    n = int(np.argmax(np.abs(h - h[0]) > .78))
+    at, u = q[n], np.array([math.cos(h[0]), math.sin(h[0])])      # half around
+    if tidy.middle is not None and tidy.blind <= 14:
+      bend = marks.pose[2] + math.atan(tidy.at(float(marks.ahead(at)[0]))[1])
+      if math.remainder(h[n] - bend, 2 * math.pi) * off < .4:
+        return                                            # our own road goes that way
 
     def misses(c):
       """how far from where the way turns off at it: before it to the right, about in the middle of it to the left"""
@@ -115,8 +125,21 @@ class Crossroads:
       self.all.append(c)
     for v in self.all:
       if v is not c and not v.turned:
-        v.taken, v.lost = -99., v.lost or v.own
-    c.taken = now
+        v.taken, v.lost = False, v.lost or v.own
+    c.told = marks.signal == off or c.told and c.taken and c.side == off
+    c.taken, c.meant, c.side, c.idle = True, c.taken and c.meant or self.surely, off, 0.
+
+  def kept(self, c, tidy, marks, step):
+    """Whether the car still means to turn off there. While it waits its way says little, and in the turn there is not much left of it."""
+    d = abs(math.remainder(marks.pose[2] - c.head, 2 * math.pi)) if c.sides else 0.
+    here = abs(math.atan(tidy.at(0.)[1])) if tidy.middle is not None and tidy.blind <= 3 else d      # our road may bend up to there
+    if c.turned and (d < .15 or d < .4 and here < .15) and not self.off:
+      c.turned = False                                    # it did not turn off, but came back
+    d = min(d, here)
+    if not c.turned and d < .3 and (marks.speed > .3 or marks.signal != c.side and (marks.signal or c.told)):
+      c.idle += step
+    if c.idle > 1.5:
+      c.taken, c.meant, c.lost = False, False, c.lost or c.own
 
   def hear(self, told, tidy, marks):
     """told: [(m ahead, [(direction, width, rank), ...], onward or None), ...] from the map"""
@@ -125,20 +148,25 @@ class Crossroads:
       return
     met, ways = set(), tidy.ways()                        # told along the way, which may bend; what is beyond its end goes straight on
     at = [float(np.interp(x, ALONG, ways) + max(x - ALONG[-1], 0)) for x in (tidy.of(marks.ahead(c.p))[0, 0] for c in self.all)]
+
+    def same(c, d, arms, on):
+      """the one the car takes may be far from where the map has it, but then nothing else is different"""
+      return d < 14 or c.taken and d < BESIDE + 12 and (on is None) == (c.on is None) and {a[0] > 0 for a in c.arms} == {a[0] > 0 for a in arms}
     for s, arms, on in told:
       if not arms or not -40 < s < 130:
         continue
-      near = [(abs(s - x), n) for n, x in enumerate(at) if n not in met and abs(s - x) < (BESIDE + 12 if self.all[n].taken > 0 else 14)]
+      near = [(abs(s - x), n) for n, x in enumerate(at) if n not in met and same(self.all[n], abs(s - x), arms, on)]
       p = marks.world(*tidy.to(float(np.interp(s, ways, ALONG) + max(s - ways[-1], 0) * math.cos(math.atan(tidy.at(ALONG[-1])[1]))), 0.))
       if near:
         n = min(near)[1]
         c = self.all[n]
-        if not c.turned and c.taken < 0:
+        if not c.turned and not c.taken:
           c.p = c.p + max(1 / (c.n + 1), .1) * (p - c.p)
         c.missed, fewer = 0, {a[0] > 0 for a in c.arms} - {a[0] > 0 for a in arms} or (on is None) != (c.on is None)
         c.other = c.other + 1 if fewer else 0
         if c.other != 1:                          # it must say so twice
           c.goes(arms, on)
+          c.own = False
       elif s > 12:                                # not one the car stands in already
         self.names += 1
         n, c = len(self.all), Junction(self.names, p, arms, on)
@@ -149,7 +177,7 @@ class Crossroads:
       c.n += 1
       met.add(n)
     for n, c in enumerate(self.all):
-      if n not in met and -10 < at[n] < 110 and c.taken < 0:      # the way turned out to be another one
+      if n not in met and -10 < at[n] < 110 and not c.taken:      # the way turned out to be another one
         c.missed += 1
         c.lost = c.lost or c.missed > (1 if at[n] < 40 else 2)
 
@@ -160,7 +188,7 @@ class Crossroads:
     walks = [(float(tidy.of(marks.ahead(r.p))[0, 0]), r.length / 2) for r in tidy.rows if r.kind == 'crosswalk' and not r.lost and r.good > 2]
     for c in self.all:
       x, rank = float(tidy.of(marks.ahead(c.p))[0, 0]), max(a[2] for a in c.arms)
-      if c.turned or c.taken > 0 or not 3 < x < 70:
+      if c.turned or c.taken or not 3 < x < 70:
         continue
       half = max(a[1] for a in c.arms if a[2] == rank) / 2
       usual, room = half + CORNER[rank], half + (WIDE if rank > 1 else 10.)
@@ -192,8 +220,8 @@ class Crossroads:
       if ahead < -45 or np.hypot(*marks.ahead(c.p)) > 160 or c.lost and c.alpha <= 0:
         self.all.remove(c)
         continue
-      if c.taken > 0 and (marks.time or 0.) - c.taken > 1.5 and not c.turned:      # it goes on after all
-        c.taken, c.lost = -99., c.lost or c.own
+      if c.taken:
+        self.kept(c, tidy, marks, step)
       self.driven(c, marks, step)
       x = float(tidy.of(marks.ahead(c.p))[0, 0]) if known else float(marks.ahead(c.p)[0])
       if known and c.sides and tidy.blind <= 3 and \
@@ -201,7 +229,7 @@ class Crossroads:
         c.lost = True                             # the car has turned off there, and is on that side road now
       if known and tidy.blind <= (14 if c.own and not c.sides else 3) and 2 < x and c.n > 1:
         self.shape(c, x, tidy, marks, step, kerbs)
-      show = bool(c.sides) and -6 - c.high < x < SEEN and not c.lost and (c.sure or c.taken > 0 or max(s[2] for s in c.sides.values()) > 0)
+      show = bool(c.sides) and -6 - c.high < x < SEEN and not c.lost and (c.sure or c.taken or max(s[2] for s in c.sides.values()) > 0)
       before, c.alpha = c.alpha, faded(c.alpha, show, step)
       for sign in list(c.sides):                  # one of them may turn out not to be there
         c.part[sign] = 1. if before <= 0 and sign in c.there else faded(c.part.get(sign, 0.), sign in c.there, step)
@@ -237,7 +265,7 @@ class Crossroads:
         out['roadEnd'] = round(float(tidy.of(marks.ahead(c.lines[1]))[0, 0]), 2) or .01      # nothing is none
       if ends or len(c.sides) > 1 or max(s[2] for s in c.sides.values()) > 1:
         a, b = (float(tidy.of(marks.ahead(p))[0, 0]) for p in c.lines)
-        a = min(a, x + c.low) if c.sure and not c.turned and c.taken < 0 else a       # the crosswalk may be further away from the corner
+        a = min(a, x + c.low) if c.sure and not c.turned and not c.taken else a       # the crosswalk may be further away from the corner
         for r in tidy.rows:                       # none between the stop line and the last crosswalk either
           if not r.lost and (r.kind == 'crosswalk' or r.kind == 'stopLine'):
             w, h = float(tidy.of(marks.ahead(r.p))[0, 0]), r.length / 2
@@ -251,12 +279,12 @@ class Crossroads:
   def driven(self, c, marks, step):
     """The map and the GPS are a few meters off, but where the car turns off there is road: the junction comes to its way."""
     d = math.remainder(marks.pose[2] - c.head, 2 * math.pi)
-    going = self.off if c.taken > 0 and self.surely else 0
+    going = self.off if c.taken and self.surely else 0
     turning = .15 < abs(d) < 2. and d * (going or d) > 0 and np.hypot(*marks.ahead(c.p)) < 30       # our road may bend up to there
     sign = going or (1 if d > 0 else -1) * turning
-    for k, give in c.give.items():
-      if k != sign and not c.turned:
-        give *= math.exp(-step / .25)
+    if not c.turned and not (c.taken and marks.speed <= .3):
+      for was, ease in ((c.give, .25), (c.lean, .5)):
+        was.update({k: v * math.exp(-step / ease) for k, v in was.items() if k != sign or was is c.lean and not c.taken})
     if sign not in c.sides or c.alpha <= 0 or marks.speed < (1. if turning else .3):
       return
     near, far, rank = c.sides[sign]
@@ -280,7 +308,8 @@ class Crossroads:
     p, across = way @ u, way @ n
     on = np.flatnonzero((turned > .95) & (turned < 2.2))
     if c.on is not None and len(on) and across[on[-1]] - across[on[0]] > 5:
-      a = on[across[on] > across[on[-1]] - 9][0]
+      a = on[across[on] < across[on[-1]] - 3]                  # over its last 9 m
+      a = a[np.argmin(np.abs(across[a] - across[on[-1]] + 9))]
       (x0, y0), (x1, y1) = ((v @ u, v @ n) for v in (near[-3], near[-1]))
       lean = float(np.clip((p[on[-1]] - p[a]) / (across[on[-1]] - across[a]) - (x1 - x0) / max(y1 - y0, 1e-3), -.6, .6))
       c.lean[sign] = c.lean.get(sign, 0.) + (1 - math.exp(-step / .5)) * (lean - c.lean.get(sign, 0.))
@@ -336,7 +365,7 @@ class Crossroads:
       if not arms:
         continue
       angle, wide, rank = max(arms, key=lambda a: (a[2], -abs(abs(a[0]) - math.pi / 2)))
-      if rank == 0 and not c.sure and c.taken < 0:
+      if rank == 0 and not c.sure and not c.taken:
         continue
       a = min(max(abs(angle), limit), math.pi - limit)
       own, other = (kerbs[0][0], kerbs[1][0]) if sign > 0 else (kerbs[1][0], kerbs[0][0])
