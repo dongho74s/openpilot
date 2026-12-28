@@ -21,7 +21,11 @@ ODD = 3                               # of the model's looks in a row see the wa
 LAST = 60.                            # up to where marks are told
 LEFT = 2.                             # and by so much the car has turned off from the road it was on: that is not the one ahead of it
 OVER = .25, 1.5                       # lanes from the middle of ours, and s after that: we may be going into the next one
-LEAN = .2                             # but not when the road runs that much across: then we turn off
+# but not when the road runs that much across: then we turn off. When the model says that it changes lanes, that many m/s, up to the second
+LEAN = .2, .35, 1.7
+# only the signal, for now or for long: lanes aside, m/s to the side and how sure the model is of the lines; and lanes from there to where we have them
+QUIET = .12, .15, .5, .3
+DIM = 2.5                             # m a second: while we change lanes the model is not sure for some seconds, however fast we go
 PAINT = .3, .1                        # lanes: a painted line that is nearer to one of ours is that one; and how much paint there has to be
 
 
@@ -77,6 +81,8 @@ class Tidy:
     self.edges = Edge(), Edge()                   # left, right
     self.want, self.span, self.stand, self.first, self.last, self.more = set(), (0, 1), [], 0, 1, 0
     self.over, self.other, self.when = 0., 0., None      # s: we may still be changing lanes; the model has had the lanes elsewhere for so long then
+    self.still = self.quiet = False               # nobody but the signal says that we go there; and we do not
+    self.gone = 0.                                # how far to the left the middle was beside the car at the last look
     self.way, self.crossed = 0, False             # and to which side we go, once it is known: 1 left, -1 right; and whether we went over the line
 
   # ---- the way, as y (left positive) at ALONG ----
@@ -106,25 +112,29 @@ class Tidy:
       self.over = 0.
       return step
     y, lean = self.at(0.)
-    if abs(lean) > LEAN or getattr(marks, 'speed', 0.) < 4:
+    if abs(lean) > self.most(marks) or getattr(marks, 'speed', 0.) < 4:
       self.over = 0.
     else:
       self.over = OVER[1] if changes or marks.signal or abs(y) > OVER[0] * self.width else max(self.over - step, 0.)
       self.way = changes if changes else marks.signal if lean * marks.signal < -.004 else 0
     self.crossed = self.crossed and self.over > 0
+    self.still = not changes
     return step
+
+  @staticmethod
+  def most(marks):
+    return max(LEAN[0], min(LEAN[1], LEAN[2] / max(getattr(marks, 'speed', 0.), 1.))) if getattr(marks, 'changes', 0) else LEAN[0]
 
   def going(self, marks, ahead):
     """While we may be changing lanes: m to the left that the road has gone beside the car since the last look, and its way at those places
     from there. None: the model's lines tell."""
     if self.middle is None or not self.over or self.lost:
       return None
-    was = self.at(0.)[0]
     self.carry(marks)
     if self.middle is None:
       return None
     now = self.at(0.)[0]
-    return float(now - was), self.at(ahead)[0] - now
+    return float(now - self.gone), self.at(ahead)[0] - now
 
   def onto(self, found):
     """what is painted on the road says best where the lanes are: m that they are farther to the left, or None"""
@@ -148,7 +158,7 @@ class Tidy:
       a.right += n
       a.first += n
 
-  def measure(self, x, lines, probs, moved, step=0., found=()):
+  def measure(self, x, lines, probs, moved, step=0., found=(), lean=LEAN[0], speed=99.):
     """the middle of the lane from the model's lines; how many lanes to the left that is of the last one, or None: not to be believed"""
     done = 0
     paint = self.onto(found) if self.over and self.middle is not None else None
@@ -159,15 +169,20 @@ class Tidy:
       by = float(np.interp(8., x, lines[1 if self.way > 0 else 2])) - ours
       if -.5 * self.width < by * self.way < 0:
         self.middle = self.middle + (1 - math.exp(-3 * step)) * by
-    if self.over and self.middle is not None and abs(y := float(np.interp(4., ALONG, self.middle))) > (.55 if self.way else .7) * self.width:
+    if self.over and self.middle is not None and abs(y := float(np.interp(min(4., .3 * speed), ALONG, self.middle))) > (.55 if self.way else .7) * self.width:
       done, self.crossed = -round(y / self.width), True        # over the line: later, when nobody says that we are going to
       self.shift(done)
     here = [float(np.interp(0., x, y)) for y in lines]
     p1, p2 = float(probs[1]), float(probs[2])
+    if self.middle is not None:
+      mid = (here[1] + here[2]) / 2
+      aside = abs(float(np.interp(1.5, x, lines[1]) + np.interp(1.5, x, lines[2])) / 2 - mid) / 1.5 * speed
+      self.quiet = self.still and min(p1, p2) > QUIET[2] and aside < QUIET[1] and \
+        abs(mid) < QUIET[0] * self.width and abs(self.at(0.)[0] - mid) < QUIET[3] * self.width
     if min(p1, p2) > .5:
       self.width += .06 * (min(max(here[1] - here[2], 2.8), 3.9) - self.width)
     if max(p1, p2) < (.35 if self.middle is None or self.blind else .22):
-      self.blind += moved * (.3 if self.over else 1.2)
+      self.blind += min(moved * .3, DIM * step) if self.over else moved * 1.2
       self.odd = []
       return done
     self.blind = 0.
@@ -202,13 +217,16 @@ class Tidy:
       self.middle = new
       return 0
     self.odd = []
-    if self.over and abs(float(np.interp(20., ALONG, new) - np.interp(0., ALONG, new)) / 20 - self.at(10.)[1]) < LEAN:
+    if self.over and not self.quiet and abs(float(np.interp(20., ALONG, new) - np.interp(0., ALONG, new)) / 20 - self.at(10.)[1]) < lean:
       off = new - self.middle - n * self.width      # from the nearest lane of those that there are
       by = float(np.interp(8., ALONG, off))
       far, sure = abs(by) / self.width, min(max((max(p1, p2) - .2) / .4, 0.), 1.)
       self.other = self.other + step if far > .2 and sure > .7 else 0.
       share = .35 * sure * (1. if self.other > 1.2 else 0. if paint is not None else min(max(1.5 - 4 * far, 0.), 1.)) * (.25 if by * self.way > 0 else 1.)
       self.middle = self.middle + share * (by + .2 * (off - by))
+      a, b = np.searchsorted(ALONG, (0., 10.))      # it bends as the model has it, and which way it runs beside us is known better from what it did
+      bent = self.middle[a] + new - new[a] + (ALONG - ALONG[a]) * ((self.middle[b] - self.middle[a]) - (new[b] - new[a])) / (ALONG[b] - ALONG[a])
+      self.middle = self.middle + (1 - math.exp(-3 * step)) * np.clip((ALONG - ALONG[b]) / 10, 0, 1) * (bent - self.middle)
       return done
     self.other = 0.
     if n:
@@ -250,13 +268,14 @@ class Tidy:
   def follow(self, marks, x, lines, probs, edges, stds, moved):
     """the road itself, first; how many lanes to the left the car is now of where it was"""
     self.carry(marks)
-    n = self.measure(x, lines, probs, moved, self.changing(marks), marks.road.found)
+    n = self.measure(x, lines, probs, moved, self.changing(marks), marks.road.found, self.most(marks), getattr(marks, 'speed', 99.))
     if self.middle is None or n is None:
       return 0
-    self.pose = marks.pose.copy()
+    self.pose, self.gone = marks.pose.copy(), float(self.at(0.)[0])
     over = n
     if n:
       self.recount(marks, n)
+      marks.road.changed(n)                       # the lane that we are in, before the lines are counted
     self.road_lines(marks, x, probs, lines, edges, stds, marks.road, marks.time or 0., moved)
     self.before = any(not r.lost and -2 < marks.ahead(r.p)[0] < 40 for r in self.rows)
     if not self.lost:

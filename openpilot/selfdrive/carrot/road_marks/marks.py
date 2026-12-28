@@ -202,7 +202,7 @@ class RoadMarks:
     slow = self.speed < 24                          # nobody paints crosswalks and stop lines where it goes faster
     if slow:
       self.parts(x, lines, probs, edges)
-    self.road.changed(self.tidy.follow(self, x, lines, probs, edges, stds, moved))
+    self.tidy.follow(self, x, lines, probs, edges, stds, moved)
     if slow:
       self.stop_lines(x, lines, probs)
     self.tidy.look(self)

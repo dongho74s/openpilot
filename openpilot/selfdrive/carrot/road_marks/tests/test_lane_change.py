@@ -1,4 +1,5 @@
 """The road beside us while we change lanes: it goes to the other side, one lane and no more, without a leap and without a gap."""
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -14,11 +15,13 @@ X = np.linspace(0, 100, 33)
 class Drive:
   """Over to the next lane in some seconds. The model: right about where the lines are, as long as it is sure of them; that they run across
   it tells too little of it, and in the midst of the change it has them where they would be in the middle of a lane, not sure at all."""
-  def __init__(self, to, told='model', back=False, paint=False, seconds=4.):
+  def __init__(self, to, told='model', back=False, paint=False, seconds=4., speed=SPEED, step=STEP, dim=False, tells=1):
+    """dim: the model is sure of nothing all the while; tells: how often it is told what there is, for each look"""
+    self.pace, self.step, self.dim, self.tells = speed, step, dim, tells
     self.tidy, self.to, self.told, self.back, self.paint, self.seconds = Tidy(), to, told, back, paint, seconds
-    self.time, self.pose, self.speed, self.signal, self.changes, self.plan = 0., np.zeros(3), SPEED, 0, 0, None
+    self.time, self.pose, self.speed, self.signal, self.changes, self.plan = 0., np.zeros(3), speed, 0, 0, None
     self.lines, self.posts = [('solid', 'white')] * 4, SimpleNamespace(posts=[])
-    self.road = SimpleNamespace(shown={}, count=0, index=0, found=[])
+    self.road = SimpleNamespace(shown={}, count=0, index=0, found=[], changed=lambda n: None)
 
   def ahead(self, p):
     c, s = np.cos(self.pose[2]), np.sin(self.pose[2])
@@ -42,19 +45,18 @@ class Drive:
   def go(self):
     """(how far to the left of the car the middle of the lane it was in is told; how far it is; how many lanes over), at each look"""
     said, over = [], 0
-    for n in range(60):
-      t = n * STEP - 3
-      y, slope = self.side(t), float(self.side(t + .05) - self.side(t - .05)) / .1 / SPEED
-      self.time, self.pose = n * STEP, np.array([SPEED * n * STEP, y, slope])
+    for n in range(round(12 / self.step)):
+      t = self.stand(n * self.step)
+      y, slope = self.side(t), math.tan(self.pose[2])
       on = 0 < t < self.seconds
       self.signal, self.changes = self.to * (on and self.told == 'driver'), self.to * (on and self.told == 'model')
       off = y - WIDTH * round(y / WIDTH)          # of the lane we are in now
-      sure = abs(off) < .3 * WIDTH
+      sure = abs(off) < .3 * WIDTH and not (self.dim and on)
       at = [(1.5 - k) * WIDTH - (off if sure else 0.) for k in range(4)]
       lines = [v - (.4 if on else 1.) * slope * X for v in at]
       self.road.found = [(v * WIDTH - y, .5, .5) for v in (-1.5, -.5, .5, 1.5)] if self.paint else []
       far = np.full(33, 40.)
-      over += self.tidy.follow(self, X, lines, [.1, .9, .9, .1] if sure else [.05] * 4, [far, -far], [2., 2.], SPEED * STEP)
+      over += self.tidy.follow(self, X, lines, [.1, .9, .9, .1] if sure else [.05] * 4, [far, -far], [2., 2.], self.pace * self.step)
       told = self.tidy.tell(self)
       if t < -1:                                  # it is only coming up
         continue
@@ -62,7 +64,16 @@ class Drive:
       assert len(told['lines']) >= 2
       here = -float(np.interp(0., ALONG, center[:, 1]))
       said.append((here - over * WIDTH, -y, over))
+      for k in range(1, self.tells):              # it is told in between, too, of where the car is by then
+        self.stand((n + k / self.tells) * self.step)
+        self.tidy.tell(self)
     return np.array(said)
+
+  def stand(self, now):
+    t = now - 3
+    slope = float(self.side(t + .05) - self.side(t - .05)) / .1 / self.pace
+    self.time, self.pose = now, np.array([self.pace * now, self.side(t), math.atan(slope)])
+    return t
 
 
 @pytest.mark.parametrize('paint', [False, True])
@@ -80,6 +91,54 @@ def test_the_road_goes_to_the_other_side_with_the_change(to, told, paint):
 def test_a_change_that_is_given_up_counts_nothing(to, told):
   said = Drive(to, told, back=True).go()
   assert not said[:, 2].any() and abs(said[-1, 0]) < .15
+
+
+@pytest.mark.parametrize('told, speed', [('model', 5.), ('model', 6.), ('model', 25.), ('driver', 6.), ('driver', 8.), ('driver', 25.)])
+@pytest.mark.parametrize('to', [1, -1])
+def test_a_change_that_is_given_up_counts_nothing_at_any_speed(to, told, speed):
+  drive = Drive(to, told, back=True, speed=speed, step=.5, tells=5)
+  drive.road.count, drive.road.index = 3, 2
+  said = drive.go()
+  assert not said[:, 2].any() and abs(said[-1, 0]) < .15
+
+
+@pytest.mark.parametrize('to', [1, -1])
+@pytest.mark.parametrize('speed', [15., 25., 33.])
+def test_the_road_is_there_all_the_while_when_the_model_sees_no_lines(speed, to):
+  assert Drive(to, speed=speed, dim=True).go()[-1, 2] == to       # (go: there are lines at each look)
+
+
+@pytest.mark.parametrize('to', [1, -1])
+def test_the_lines_and_the_lane_that_we_are_in_change_at_the_same_time(to):
+  drive = Drive(to)
+  road = Road.__new__(Road)
+  road.votes, road.shown, road.found, road.count, road.index = np.zeros((2, 6)), {}, [], 3, 2
+  drive.road, tell = road, drive.tidy.tell
+
+  def told(marks):
+    out = tell(marks)
+    places = {line['place'] for line in out['lines'] if line['alpha'] > .3}
+    assert not places or (min(places), max(places)) == (1 - road.index, 1 - road.index + 3)
+    return out
+  drive.tidy.tell = told
+  assert drive.go()[-1, 2] == to and (road.count, road.index) == (3, 2 - to)
+
+
+@pytest.mark.parametrize('tells', [1, 2, 4])
+def test_the_paint_goes_by_whole_however_often_the_road_is_told(tells):
+  drive = Drive(1, tells=tells)
+  going, gone = drive.tidy.going, []
+  follow = drive.tidy.follow
+
+  def looked(marks, *args):
+    by = going(marks, X)
+    if by:
+      gone.append((marks.time, by[0], marks.pose[1]))
+    return follow(marks, *args)
+  drive.tidy.follow = looked
+  drive.go()
+  for (t0, _, y0), (t1, by, y1) in zip(gone, gone[1:], strict=False):
+    assert t1 - t0 > .3 or by == pytest.approx(y0 - y1, abs=.03)
 
 
 @pytest.mark.parametrize('to', [1, -1])
@@ -119,3 +178,35 @@ def test_the_paint_goes_with_the_road():
   road.tint, road.known = np.zeros(len(AT)), np.ones(len(AT))
   road.move(.8)
   assert AT[np.argmax(road.paint)] == pytest.approx(1.8, abs=.06)
+
+
+def bent(signal, radius, speed):
+  """The signal burns while we stay in the middle of our lane, round a bend. radius: to the left"""
+  drive, worst = Drive(1, speed=speed), 0.
+  x = 192 * (np.arange(33) / 32) ** 2
+  for n in range(60):
+    drive.time, at = n * STEP, speed * (n * STEP - 3)
+    drive.signal, turn = signal * (n > 8), max(at, 0) / radius
+    drive.pose = np.array([min(at, 0) + radius * np.sin(turn), radius * (1 - np.cos(turn)), turn])
+    ahead = np.linspace(-20, 170, 191) + at
+    turns = np.maximum(ahead, 0) / radius
+    seen = []
+    for k in range(4):
+      off = (1.5 - k) * WIDTH
+      p = drive.ahead(np.stack([np.minimum(ahead, 0) + (radius - off) * np.sin(turns), radius - (radius - off) * np.cos(turns)], 1))
+      keep = np.append(True, np.diff(np.maximum.accumulate(p[:, 0])) > .01)
+      seen.append(np.interp(x, p[keep, 0], p[keep, 1]))
+    far = np.full(33, 40.)
+    assert not drive.tidy.follow(drive, x, seen, [.1, .9, .9, .1], [far, -far], [2., 2.], speed * STEP), f'{drive.time:.1f} s'
+    told = drive.tidy.tell(drive)
+    center = np.array(told['center']).reshape(-1, 2)
+    if n > 9:
+      assert len(told['lines']) >= 2, f'{drive.time:.1f} s'
+      worst = max(worst, abs(-np.interp(15., ALONG, center[:, 1]) - np.interp(15., x, (seen[1] + seen[2]) / 2)))
+  return worst
+
+
+@pytest.mark.parametrize('radius, speed', [(400., 25.), (-400., 25.), (80., 10.), (-80., 10.)])
+@pytest.mark.parametrize('signal', [1, -1])
+def test_a_bend_is_no_change_of_lanes(signal, radius, speed):
+  assert bent(signal, radius, speed) < bent(0, radius, speed) + .1
