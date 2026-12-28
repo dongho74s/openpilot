@@ -26,6 +26,7 @@ class Road:
 
   def reset(self):
     self.paint, self.tint, self.known, self.before = np.zeros(len(AT)), np.zeros(len(AT)), np.zeros(len(AT)), None
+    self.here = None                              # where the model's four lines are beside the car, once it was sure of one
     self.outer, self.shown, self.votes = [], {}, (np.zeros(8), np.zeros(8))      # lines beyond the model's; lanes to the left and to the right of ours
     self.count = self.index = 0
     self.still, self.white, self.found, self.hues = 0., True, [], []
@@ -87,13 +88,15 @@ class Road:
 
   def forget(self, line):
     """another line is where that one of the model's four was: its color is to be seen anew"""
-    self.tint[np.abs(AT - self.here[line]) < .8] *= .2
+    if self.here is not None:
+      self.tint[np.abs(AT - self.here[line]) < .8] *= .2
 
   def beyond(self):
     """a crossing is behind us: how many lanes there are, and what is painted beside the next ones, is to be seen anew"""
-    others = (AT > self.here[1] + .8) | (AT < self.here[2] - .8)
-    for v in (self.paint, self.tint, self.known):
-      v[others] *= .2
+    if self.here is not None:                     # (nothing of the road is known yet)
+      others = (AT > self.here[1] + .8) | (AT < self.here[2] - .8)
+      for v in (self.paint, self.tint, self.known):
+        v[others] *= .2
     self.outer, self.shown, self.count, self.index = [], {}, 0, 0
     for v in (*self.votes, self.least):
       v *= .1

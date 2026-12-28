@@ -191,6 +191,43 @@ def test_where_one_yellow_line_becomes_two_or_two_one_it_is_told_soon_and_once(c
   assert sum(a[1] != b[1] for a, b in zip(said, said[1:], strict=False)) == 1
 
 
+def looks(core, told, step, count=40, lines=(0,)):
+  """twins() as if a look were so many metres after the one before; told: what pair() says of the line at that y"""
+  from openpilot.selfdrive.carrot.road_marks.tidy import ALONG, Line
+  finder = hud_marks.Finder(core).marks
+  finder.light, finder.tidy.middle = 90., np.zeros(len(ALONG))
+  finder.tidy.lines = {k: Line(('solid', 'yellow')) for k in lines}
+  for line in finder.tidy.lines.values():
+    line.alpha = 1.
+  finder.pair = lambda _x, way, *_: told(float(way[0]))
+  for _ in range(count):
+    finder.tidy.driven = step
+    finder.twins(None, 0)
+  return finder.tidy.lines
+
+
+def test_creeping_a_line_is_looked_at_anew_every_half_metre(core):
+  line = looks(core, lambda y: 1, .2)[0]
+  assert line.twin > 3 and 12 <= line.pairs <= 16
+
+
+def test_one_picture_counts_once_however_long_we_stand(core):
+  line = looks(core, lambda y: 1, 0.)[0]
+  assert line.pairs == 1 and line.twin < 3
+
+
+def test_a_line_that_tells_nothing_does_not_keep_the_others_from_being_looked_at(core):
+  lines = looks(core, lambda y: None if y > 0 else 1, 3., lines=(0, 1))
+  assert lines[0].pairs == 0 and lines[1].twin > 3 and lines[1].pairs > 8
+
+
+def test_a_road_that_no_line_was_sure_of_yet_can_be_forgotten(core):
+  road = hud_marks.Finder(core).marks.road
+  road.beyond()
+  road.forget(1)
+  assert road.count == 0 and not road.shown
+
+
 def test_while_we_stand_a_line_remains_what_it_was(core):
   """whatever falls on it: only where we have not looked before, it may be another one"""
   finder, road = hud_marks.Finder(core), Road(min(FOCAL), crosswalk=900., arrow=900.)

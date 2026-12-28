@@ -58,6 +58,7 @@ class Line:
     self.met = 0., 0.                             # when there was last a sign of it, and m since
     self.known = False                            # what it looks like was seen in the picture
     self.twin, self.pairs = 0., 0                 # what speaks for two yellow ones side by side (-1 to 4), and from how many looks
+    self.tried, self.rolled = 0, 0.               # how often it was looked at for that, and m driven since that told something
     self.odd = False                              # at the last of them it was otherwise than it is told
     self.begin = self.end = None                  # it is only there from so far ahead, or up to there
     self.bends = None                             # x0, x1, y0, y1: it goes from so much to the left of its place to so much
@@ -335,7 +336,7 @@ class Tidy:
       marks.beyond()                              # there may be more lanes there, or fewer: only our own goes on
       for k, line in self.lines.items():
         if k not in (0, 1):
-          line.known, line.met, line.pairs, line.twin = False, (-1e3, 1e3), 0, min(line.twin, 1.)
+          line.known, line.met, line.pairs, line.tried, line.twin = False, (-1e3, 1e3), 0, 0, min(line.twin, 1.)
     self.anew = False
     if self.over and not self.lost:
       self.straighten(marks, self.since)
@@ -484,7 +485,7 @@ class Tidy:
   def renewed(line, instead):
     out = Line(line.look)
     out.met, out.known, out.alpha = line.met, line.known, instead.alpha if instead is not None else line.alpha
-    out.twin, out.pairs = line.twin, line.pairs
+    out.twin, out.pairs, out.tried, out.rolled = line.twin, line.pairs, line.tried, line.rolled
     return out
 
   def road_lines(self, marks, x, probs, lines, edges, stds, road, now, moved):

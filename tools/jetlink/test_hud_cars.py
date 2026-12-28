@@ -248,7 +248,7 @@ def test_it_learns_only_once_however_late_the_pictures_are(apart):
     common = max(0, .031 - phase) + max(0, phase + .012 - .05)
     turns.done(.012 + min(common, .012))
     held.append(common > .002)
-  assert np.mean(held[16:]) < .02 and sum(held[:40]) < 17
+  assert np.mean(held[16:]) < .02 and sum(held[:40]) < 19
 
 
 @pytest.mark.parametrize('unlucky', range(16))
@@ -262,6 +262,19 @@ def test_bad_luck_in_its_first_looks_is_not_for_ever(unlucky):
     turns.done(.013 + min(common, .013) + abs(rng.normal(0, .0003)) + .008 * (n == unlucky))
     held.append(common > .001)
   assert np.mean(held[500:]) < .05
+
+
+@pytest.mark.parametrize('part', range(8))
+def test_bad_luck_in_both_first_looks_of_a_part_is_over_soon(part):
+  """the display holds up both looks for a start that fall into one part, maybe the free one"""
+  turns, rng, held = H.Turns(), np.random.default_rng(4), []
+  for n in range(300):
+    now = 70. + n * .15 + .08 + abs(rng.normal(0, .001))
+    phase = (turns.start(500. + n * .15, now) - 70. - n * .15 - .08) % .05
+    common = max(0, .030 - phase) + max(0, phase + .013 - .05)
+    turns.done(.013 + min(common, .013) + abs(rng.normal(0, .0003)) + .008 * (n < 16 and turns.part == part))
+    held.append(common > .001)
+  assert np.mean(held[120:]) < .1
 
 
 @pytest.mark.parametrize('jump, late, begins', [(8500., .023, 0), (0., 0., 300), (0., .0, 0)])

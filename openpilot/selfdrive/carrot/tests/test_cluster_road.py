@@ -507,6 +507,21 @@ def test_the_pieces_of_a_hatch_stay_together_also_where_one_is_told_far_off(off,
   assert np.abs(ends[:, 0] - [far(x) - 0.08 for x in (5.0, 10.0, 15.0, 20.0)]).max() < 0.02
 
 
+@pytest.mark.parametrize("far, alike", [(2.0, True), (30.0, False)])
+def test_hatched_ground_comes_with_that_beside_it_only(far, alike):
+  """What is told already of one zone may be going over to its new place: another one far off has nothing to do with that."""
+  view = M.RoadMarksView()
+
+  def piece(name, x, off=0.0):
+    return mark(name, "hatch", [x, -4.08 + off, x + 5.0, -4.08 + off, x + 5.0, -3.92 + off, x, -3.92 + off], "yellow")
+  view.update(road(road_marks=told(100.0, marks=[piece(1, 5.0)])), 100.0)
+  for i in range(1, 5):
+    view.update(road(road_marks=told(100.0, marks=[piece(1, 5.0)])), 100.0 + i * 0.02)
+  view.update(road(road_marks=told(100.1, marks=[piece(1, 5.0, 0.6), piece(2, 10.0 + far, 0.6)])), 100.1)
+  old, new = (np.abs(view.marks[name].gap).max() for name in (1, 2))
+  assert old > 0.3 and bool(new > 0.3) == alike
+
+
 def test_a_hatch_is_a_mark_and_fainter_than_the_others():
   from cluster_road_draw import paint_color
   got = told(marks=[mark(1, "hatch", box(10, 10.4, -3, -1), "yellow"), mark(2, "symbol", box(10, 10.4, 1, 3), "yellow")]).marks

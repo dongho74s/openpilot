@@ -672,20 +672,23 @@ class RoadMarks:
   def twins(self, picture, uv_offset):
     """One yellow line of the road a look: is it two? From farther off than close_up(), also those of the lanes beyond, and where one of the two is worn"""
     lines = self.tidy.lines
+    for line in lines.values():
+      line.rolled += self.tidy.driven
     todo = [k for k, line in sorted(lines.items()) if 'yellow' in (line.look[1], (line.other or line.look)[1]) and line.alpha > .3]
     if not todo or self.light < 25 or self.tidy.middle is None:
       return
     self.turned += 1
-    k = min(todo, key=lambda k: lines[k].pairs)     # one that is new
-    if lines[k].pairs > 2:                          # or, every other time, one that did not look as it is told
+    k = min(todo, key=lambda k: lines[k].tried)     # one that is new
+    if lines[k].tried > 2:                          # or, every other time, one that did not look as it is told
       odd = [k for k in todo if lines[k].odd] if self.turned % 2 else []
       k = (odd or todo)[self.turned // 2 % len(odd or todo)]
-      if self.tidy.driven < .5:                     # the same view again tells nothing new
-        return
+    if lines[k].pairs and lines[k].rolled < .5:     # the same view again tells nothing new
+      return
     way = self.tidy.middle + self.tidy.side(k) + lines[k].aside(tidy.ALONG)
-    two = self.pair(tidy.ALONG, way, picture, uv_offset)
+    line, two = lines[k], self.pair(tidy.ALONG, way, picture, uv_offset)
+    line.tried += 1
     if two is not None:
-      line = lines[k]
+      line.rolled = 0.
       # one of the two may be worn, and from far to the side they run into one: that they are two says more than that they are not
       far = abs(float(np.interp(12., tidy.ALONG, way))) > 3
       line.twin = min(max(line.twin + (2.5 if two else -.7 if far else -1.), -1.), 4.)

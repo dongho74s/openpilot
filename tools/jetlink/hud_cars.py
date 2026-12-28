@@ -235,6 +235,7 @@ class Turns:
   PARTS, EVERY = 8, .05
   FIRST, LAST, AGAIN = 2, 5, 6  # looks for a start, those that are remembered, and those until another part is tried
   SELDOM = 60                   # and until one is although all is well: 9 s
+  SURE = 100                    # and not so seldom yet for the first 15 s: both of its first looks may have been held up
   SLOWER = 1.12
   ROUND, DRIFT = 100, .003       # 15 s
 
@@ -265,8 +266,10 @@ class Turns:
       self.part = min(range(self.PARTS), key=lambda i: took[i] + (took[i - 1] + took[(i + 1) % self.PARTS]) / 2)
       if self.count % self.AGAIN == 0 and took[self.part] > self.SLOWER * self.least:
         self.part = self.count // self.AGAIN % self.PARTS
-      elif self.count % self.SELDOM == 0:
-        self.part = self.count // self.SELDOM % self.PARTS
+      else:
+        rest = self.SELDOM if self.count > self.SURE else self.AGAIN
+        if self.count % rest == 0:
+          self.part = self.count // rest % self.PARTS
     begin = t + self.offset + self.part * self.EVERY / self.PARTS
     return begin + math.ceil((now - begin) / self.EVERY) * self.EVERY
 

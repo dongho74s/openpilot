@@ -43,6 +43,7 @@ STRANDS = {"solid": ((0.0, False),), "dashed": ((0.0, True),), "doubleSolid": ((
 
 MARK_FADE_S = 0.12       # time constant; the message fades them itself, ten times a second
 GLIDE_S = 0.15           # time constant: what a new message puts a little elsewhere gets there
+BESIDE_M = 6.0                 # hatched ground comes with what is told already of it so near
 GLIDE_MAX_M = 1.0        # further away it is another one
 KERB_S = 0.2             # time constant
 MAX_KERB_M = 60.0
@@ -1223,7 +1224,8 @@ class RoadMarksView:
     places, gaps = np.concatenate([held.pose.world(held.xy) for held in old]), np.concatenate([held.gap for held in old])
     for held in new:
       d = held.pose.world(held.xy)[:, None] - places
-      held.gap = gaps[np.argmin(d[..., 0] ** 2 + d[..., 1] ** 2, axis=1)]
+      d = d[..., 0] ** 2 + d[..., 1] ** 2
+      held.gap = gaps[np.argmin(d, axis=1)] * (d.min(axis=1) < BESIDE_M ** 2)[:, None]
 
   def _layer(self) -> Layer | None:
     marks = list(self.marks.values())

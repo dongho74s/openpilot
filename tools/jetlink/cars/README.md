@@ -1,8 +1,8 @@
 # The cars around, found in the road camera's picture
 
 `hud_cars.py` looks for cars, trucks, motorcycles, bicycles and people in every third picture of the road camera, and
-`openpilot/selfdrive/carrot/road_marks/cars.py` says where on the road they are. The FFSD and custom clusters (`ClusterHudDisplayMode` 5 and 3)
-and the web page's FFSD and pretty modes draw those that the car's own sensors do not tell of. It is for display only.
+`openpilot/selfdrive/carrot/road_marks/cars.py` says where on the road they are. The HLV and custom clusters (`ClusterHudDisplayMode` 5 and 3)
+and the web page's HLV and pretty modes draw those that the car's own sensors do not tell of. It is for display only.
 
 ## The network
 
@@ -17,17 +17,17 @@ A Jetson does not build it by itself: that took 90 s and 1.7 GB, and beside the 
 
 ## What it takes (2026-12-28)
 
-Orin NX 8 GB in MAXN_SUPER; the driving model at 20 Hz, the FFSD cluster at 30 pictures a second with its map, the finder of road marks, and a
+Orin NX 8 GB in MAXN_SUPER; the driving model at 20 Hz, the HLV cluster at 30 pictures a second with its map, the finder of road marks, and a
 real drive's recording. "As a Nano" is the same Jetson at the clocks of an Orin Nano Super (GPU 1020 MHz, CPU 1.728 GHz), 34 s each:
 
 | driving model, ms | mean | p99 | max | max after the first 10 s |
 |---|---|---|---|---|
 | NX, without this | 28.0 | 30.2 | 30.9 | 30.5 |
-| NX, with it (the worst of two runs) | 28.2 | 41.8 | 44.5 | 42.6 |
+| NX, with it (the worst of three runs) | 28.3 | 41.9 | 44.6 | 44.6 |
 | as a Nano, without | 30.4 | 35.3 | 36.5 | 33.2 |
-| as a Nano, with it (the worst of two runs) | 31.1 | 41.8 | 48.6 | 46.6 |
+| as a Nano, with it (the worst of three runs) | 31.4 | 47.0 | 49.1 | 49.1 |
 
-A look takes 12 ms on the NX and 13 ms as a Nano. In its first two seconds the program tries out when the driving model leaves the GPU
+A look takes 12 ms on the NX and 13 ms as a Nano. In its first 15 seconds the program tries out when the driving model leaves the GPU
 alone (`Turns`), which is where the greatest times come from. It needs 400 MB. More than 50 ms would cost the driving model a picture.
 
 ## How well it does
