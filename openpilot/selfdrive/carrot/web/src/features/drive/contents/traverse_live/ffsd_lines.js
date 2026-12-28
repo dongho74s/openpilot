@@ -8,6 +8,7 @@ import { Gaps, runsWithout } from './pretty_sides.js';
 import { Follow, settle } from './ffsd_clock.js';
 import { dashAlpha, dashSoft, dashWide, edgeSoft } from './ffsd_blur.js';
 import { BENDS_AT_M, lateral } from './lane_change.js';
+import { grounded, laneEnds } from './lane_ends.js';
 import { soundMiddle } from './state.js';
 
 const STEP_M = 2.5, MOST = 100, BACK_MOST = 40, BACK_M = 56, ON_M = SCENE_FAR_M + 6, NEAR_X = 25;
@@ -412,13 +413,23 @@ export class SteadyLines extends RoadLines {
       if (!o) { o = { place: l.place, alpha: 0, past: null, beyond: false, target: 0, edge: l.edge ? 1 : 0, ends: false, on: true, looks: [] }; this.tracks.push(o); }
       o.on = true; o.target = clamp(finite(l.alpha, 1), 0, 1); o.ends = l.edge === true;
       // the model does not see what a line looks like: it keeps the look a message told for as far as that saw it, then the stock camera's
-      if (road.told || !o.looks.length || (seen && (l.known || o.told))) { this.look(o, l.style, l.color); o.told = road.told; if (road.told) o.asks = 0; }
+      if (road.told || !o.looks.length || (seen && (l.known || o.told))) { this.look(o, l.style, l.color, road.told ? grounded(laneEnds(l), (x) => this.along_(x), this.wide) : null); o.told = road.told; if (road.told) o.asks = 0; }
+      if (!road.told && known) this.standsFor(o);
     }
     this.tracks.sort((a, b) => a.place - b.place);
     const zero = this.along_(0), pairs = (list) => (list || []).map((x) => (Number.isFinite(x) ? this.along_(x) - zero : x));
     this.openings.tell(pairs(road.open), zero, known); this.rims[0].gaps.tell(pairs(road.leftOpen), zero, known); this.rims[1].gaps.tell(pairs(road.rightOpen), zero, known);
     this.finish.tell(road.end ? [this.along_(road.end) - zero, 1000] : [], zero, known);
   }
+  /** The model tells only that a line runs in this place: while the one that belongs there has not begun, it is another that comes over from beside it. */
+  standsFor(o) {
+    const now = o.looks[o.looks.length - 1], here = (k, look) => this.beside_(look, k.place - o.place);
+    if (!now.ends || here(o, now) > 0.5) return;
+    const other = this.tracks.find((k) => k !== o && k.looks.length && here(k, k.looks[k.looks.length - 1]) > 0.5);
+    if (other) { const { style, color } = other.looks[other.looks.length - 1]; this.look(o, style, color); }
+  }
+  markOn(j) { return this.sigma[j]; }
+  markOf(x) { return this.sigmaAt(x); }
   /** Metres along the road of what the message has x metres ahead. */
   along_(x) {
     const { ax, total } = this;
@@ -520,7 +531,7 @@ export class SteadyLines extends RoadLines {
     }
     if ((!this.on && this.show <= 0 && this.silent > GONE_S) || !this.carry(ego, dt)) { this.total = 0; this.count = 0; this.show = 0; this.tracks = []; this.strokes.length = 0; this.bar = null; return false; }
     for (let j = 0; j < this.n; j++) { this.cos[j] = 1 / Math.sqrt(1 + this.slope[j] * this.slope[j]); this.sin[j] = this.slope[j] * this.cos[j]; }
-    this.width = this.wideNow.to(this.wide, WIDTH_RATE, dt, 0.4);
+    this.width = this.wideNow.to(this.wide, WIDTH_RATE, dt, 0.4); this.ended = false;
     for (const o of this.tracks) {
       o.alpha = approach(o.alpha, o.on ? o.target : 0, dt, FADE_S); o.edge = approach(o.edge, o.ends ? 1 : 0, dt, FADE_S);
       this.lookOn(o, dt, FADE_S);
@@ -534,7 +545,7 @@ export class SteadyLines extends RoadLines {
     this.paintAt([...open, ...ends]);
     this.plan();
     this.cuts = runsWithout(this.runs, ends, 0, this.near);
-    for (const rim of this.rims) { rim.cutAt(dt, behind, seen, this.near, this.along, ends); rim.step(dt, rim.side * this.offset(rim.side < 0 ? this.left : this.right), rim.end); }
+    for (const rim of this.rims) { rim.cutAt(dt, behind, seen, this.near, this.along, ends); rim.step(dt, this.last(rim), rim.end); }
     for (const rim of this.rims) { rim.most = 0; for (let j = 0; j < this.n; j++) { rim.glow[j] *= this.trust[j]; if (rim.glow[j] > rim.most) rim.most = rim.glow[j]; } }
     this.whole = !ends.length && this.rims[0].whole && this.rims[1].whole;
     const end = ends.length ? ends.reduce((p, o) => (o.w > p.w ? o : p)) : null;
@@ -580,32 +591,40 @@ export class SteadyLines extends RoadLines {
 
   /** For the 3D road: places along it from the nearest to the furthest, close together where something begins or ends over `soft` metres.
    * x, y, s, c: ahead, to the right, sin and cos of the way it runs; way: metres along the road (modulo `period`, but ever more); lines, road:
-   * how much there is of what is painted and of the ground; rims: [{ dist, out, shut, glow }], the last with where a kerb is drawn. */
+   * how much there is of what is painted and of the ground; mark: metres along the road as a line that begins or ends has them; rims: [{ dist, out, shut, glow }], the last with where a kerb is drawn. */
   stations(soft) {
     const { along, n, shape: { dash: { period } }, gaps: { ends, open } } = this, near = along[0], far = along[n - 1], cuts = [], all = Array.from(along);
     const add = (list, wide) => { for (const { a, b } of list) for (const x of [a, b]) if (x > near - wide && x < far + wide) { cuts.push(x); for (const k of [-0.5, -0.25, 0, 0.25, 0.5]) { const at = x + k * wide; if (at > near && at < far) all.push(at); } } };
     add(open, soft); add(ends, soft); for (const rim of this.rims) add(rim.gapsNow, soft);
+    if (this.ended) for (const o of this.tracks) for (const { ends: some } of o.looks) if (some) for (const mark of some.corners(soft)) { const x = this.ahead(mark); if (x > near && x < far) { cuts.push(x); all.push(x); } }
     if (cuts.length) all.sort((a, b) => a - b);
-    const m = all.length, make = () => new Float64Array(m), out = { m, x: all, y: make(), s: make(), c: make(), way: make(), lines: make(), road: make(), rims: this.rims.map((rim) => ({ side: rim.side, most: rim.most, open: rim.open, dist: make(), out: make(), shut: make(), glow: make(), free: make() })) };
+    const m = all.length, make = () => new Float64Array(m), out = { m, x: all, y: make(), s: make(), c: make(), way: make(), mark: make(), soft, lines: make(), road: make(), rims: this.rims.map((rim) => ({ side: rim.side, most: rim.most, open: rim.open, dist: make(), out: make(), shut: make(), glow: make(), free: make() })) };
     const base = Math.floor(this.sigma[0] / period) * period;
     for (let k = 0, j = 1; k < m; k++) {
       const x = all[k];
       while (j < n - 1 && along[j] < x) j++;
       const f = clamp((x - along[j - 1]) / (along[j] - along[j - 1]), 0, 1), at = (values) => values[j - 1] + (values[j] - values[j - 1]) * f, trust = at(this.trust), end = left(ends, x, soft);
-      out.y[k] = at(this.lat); out.s[k] = at(this.sin); out.c[k] = at(this.cos); out.way[k] = at(this.sigma) - base; out.road[k] = trust * end; out.lines[k] = trust * end * left(open, x, soft);
+      out.y[k] = at(this.lat); out.s[k] = at(this.sin); out.c[k] = at(this.cos); out.mark[k] = at(this.sigma); out.way[k] = out.mark[k] - base; out.road[k] = trust * end; out.lines[k] = trust * end * left(open, x, soft);
       for (let i = 0; i < 2; i++) { const rim = this.rims[i], to = out.rims[i]; to.dist[k] = at(rim.dist); to.out[k] = at(rim.out); to.shut[k] = at(rim.shut); to.free[k] = end * left(rim.gapsNow, x, soft); to.glow[k] = at(rim.glow) * to.free[k]; to.free[k] *= trust; }
     }
     return out;
   }
   /** Where the road is drawn flat: one of paints() on the screen, going so fast, a dash at a time and a solid line at once. put(m): of the
    * places px, py (half as wide as ph), the nearest first, there are m, and as much of the line at each as pa says. */
-  brush(vp, { off, dashed }, speed, put) {
+  brush(vp, { off, dashed, ends: some }, speed, put) {
     const { along, n, gaps: { ends, open }, shape: { width, dash: { length, period } } } = this, far = along[n - 1], edge = edgeSoft(speed), pa = this.pa ||= new Float64Array(this.px.length);
     let i = 1, m = 0, most = 0;
     const add = (x, much, wide) => {
       while (i < n - 1 && along[i] < x) i++;
-      this.point(vp, off, x, i, m, wide); pa[m] = much * this.strength(x) * left(ends, x, edge) * left(open, x, edge); most = Math.max(most, pa[m++]);
+      const mark = some ? this.markOf(x) : 0;
+      this.point(vp, some ? off + some.aside(mark) * this.width : off, x, i, m, wide); pa[m] = much * this.strength(x) * left(ends, x, edge) * left(open, x, edge) * (some ? some.part(mark, edge) : 1); most = Math.max(most, pa[m++]);
     };
+    if (!dashed && some) {
+      const places = [...along, ...some.corners(edge).map((mark) => this.ahead(mark))].filter((x) => x >= this.near && x <= far).sort((a, b) => a - b);
+      for (const x of places) if (m < pa.length) add(x, 1, width.solid);
+      if (most > 0.01) put(m);
+      return;
+    }
     if (!dashed) { for (let j = 0; j < n; j++) if (along[j] >= this.near) add(along[j], 1, width.solid); if (most > 0.01) put(m); return; }
     for (let k = Math.floor(this.sigmaAt(this.near) / period) - 1, to = Math.ceil(this.sigmaAt(far) / period); k <= to; k++) {
       // a pixel far ahead covers more of the road than the shutter
@@ -618,7 +637,7 @@ export class SteadyLines extends RoadLines {
       if (m > 1 && most > 0.01) put(m);
     }
   }
-  /** Every line there is now, its old looks before its new one: [{ off (metres from the middle), color, alpha, dashed }]. */
+  /** Every line there is now, its old looks before its new one: [{ off (metres from the middle), color, alpha, dashed, ends (LaneEnds, null) }]. */
   paints() {
     const out = [], { shape: { aside } } = this;
     for (const old of [true, false]) for (const o of this.tracks) {
@@ -626,7 +645,7 @@ export class SteadyLines extends RoadLines {
       o.looks.forEach((look, k) => {
         if ((k < last) !== old) return;
         const alpha = o.alpha * (1 - o.past) * (old ? look.w * leaves(w) : last ? comes(w) : 1);
-        for (const [side, dashed] of PARTS[look.style]) if (alpha > 0.004) out.push({ off: off + side, color: look.color, alpha: alpha * (aside ? aside(off + side) : 1), dashed });
+        for (const [side, dashed] of PARTS[look.style]) if (alpha > 0.004) out.push({ off: off + side, color: look.color, alpha: alpha * (aside ? aside(off + side) : 1), dashed, ends: look.ends });
       });
     }
     return out;

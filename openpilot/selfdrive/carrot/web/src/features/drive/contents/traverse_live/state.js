@@ -34,17 +34,17 @@ const numbers = (o) => (typeof o === 'number' ? Number.isFinite(o) : !o || typeo
 /** Whether a roadMarks message holds together: nothing in it that is no number, be it of a single post, and no picture taken after it was
  * sent (that is from another run of the comma). What is a number but cannot be drawn is left out one by one where it is drawn. */
 export function soundMarks({ madeAt, ...m }) {
-  const made = Number(madeAt) || 0;      // (0: not known)
-  return numbers(m) && below(m.speed, SPEED_MOST) && below(m.yawRate, TURN_MOST) && below(m.laneWidth, PLACE_MOST) && soundMiddle(m.center || [])
+  const made = Number(madeAt) || 0, { others, lines, ...road } = m;      // (0: not known; the others are looked at one by one: soundOthers; so is where a line begins, ends and bends: lane_ends.js)
+  return numbers(road) && every(lines, (l) => numbers(l && typeof l === 'object' ? { ...l, begin: 0, end: 0, bends: 0 } : l)) && below(m.speed, SPEED_MOST) && below(m.yawRate, TURN_MOST) && below(m.laneWidth, PLACE_MOST) && soundMiddle(m.center || [])
     && !(made > 0 && made < Number(m.timestampEof));
 }
 const WHO = { car: 1, truck: 2, moto: 3, ped: 4 };
-/** roadMarks.others that can be drawn: [{ id, kind, x (ahead of the camera), y (right), speed, across }]. */
+/** roadMarks.others that can be drawn: [{ id, kind, x (ahead of the camera), y (right), speed, across, faces }]. */
 export function soundOthers(all) {
   const out = [];
   for (const o of all || []) {
     if (!WHO[o.kind] || !(o.x > 0 && o.x < 200) || !(Math.abs(o.y) < 60) || !(Math.max(Math.abs(o.speed), Math.abs(o.across)) < SPEED_MOST) || out.some((k) => k.id === o.id)) continue;
-    out.push({ id: o.id, kind: o.kind, x: o.x, y: o.y, speed: o.speed, across: o.across });
+    out.push({ id: o.id, kind: o.kind, x: o.x, y: o.y, speed: o.speed, across: o.across, faces: o.kind === 'ped' ? 0 : Math.sign(o.faces) || 0 });
   }
   return out;
 }
@@ -263,17 +263,24 @@ export function detections(st, t, lead = null) {
 /** Whom only the Jetson sees, in the road camera's picture (roadMarks.others): in a car without a radar and a camera of its own that is
  * everybody. Its directions are good, its distances a tenth off: whoever is in line with a known one, and about as far, is him. */
 function seenByJetson(st, t, known) {
-  const m = st.rm, late = m && m.valid ? t - st.rx.roadMarks + Math.max(0, (Number(m.madeAt) || Number(m.timestampEof) || 0) - Number(m.othersEof || 0)) * 1e-9 : 9;
+  const m = st.rm, since = m && m.valid ? (Number(m.madeAt) || Number(m.timestampEof) || 0) - Number(m.othersEof || 0) : -1, late = since < 0 ? 9 : t - st.rx.roadMarks + since * 1e-9;
   if (!m || !(Number(m.othersEof) > 0) || !(late < 0.7)) return [];
-  const met = new Set(), out = [];
+  const all = [], pairs = [], met = new Map();
   for (const o of soundOthers(m.others)) {
-    const x = o.x + (o.speed - (st.cs.v || 0)) * Math.max(0, late), y = -o.y;
+    const past = Math.max(0, late), x = o.x + (o.speed - (st.cs.v || 0)) * past, y = -(o.y + o.across * past);
     if (!(x > 0.5)) continue;
-    const same = known.find((k) => !met.has(k) && (k.type === 4) === (o.kind === 'ped') && Math.abs(y - k.y * x / Math.max(2, k.x)) < 1.3 + 0.015 * x && Math.abs(x - k.x) < 3 + 0.3 * x);
-    if (same) { met.add(same); if (!same.type) same.type = WHO[o.kind]; continue; }
-    out.push({ key: 'j' + o.id, src: 'j', type: WHO[o.kind], x, y, w: o.kind === 'truck' ? 2.5 : 1.9, cipv: false, oncoming: o.speed < -2 });
+    all.push({ o, x, y });
+    for (const k of known) {
+      const aside = Math.abs(y - k.y * x / Math.max(2, k.x)) / (1.3 + 0.015 * x), far = Math.abs(x - k.x) / (3 + 0.3 * x);
+      if ((k.type === 4) === (o.kind === 'ped') && aside < 1 && far < 1) pairs.push([aside + far, k, o]);
+    }
   }
-  return out;
+  for (const [, k, o] of pairs.sort((a, b) => a[0] - b[0])) {       // whoever is nearest to him first
+    if (met.has(k) || met.has(o)) continue;
+    met.set(k, o); met.set(o, k);
+    if (!k.type) k.type = WHO[o.kind];
+  }
+  return all.filter(({ o }) => !met.has(o)).map(({ o, x, y }) => ({ key: 'j' + o.id, src: 'j', type: WHO[o.kind], x, y, w: o.kind === 'truck' ? 2.5 : 1.9, cipv: false, oncoming: o.faces < 0 || (!o.faces && o.speed < -2) }));
 }
 
 // stock camera lane marking types for [left-left, left, right, right-right] (0x352/0x350/0x354/0x355)

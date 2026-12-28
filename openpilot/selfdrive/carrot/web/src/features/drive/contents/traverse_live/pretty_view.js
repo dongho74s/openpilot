@@ -181,7 +181,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
       const oncoming = o.oncoming && kind !== 'ped';
       // a radar target the camera does not cover waits RADAR_HOLD_S before it is drawn (barrier and wall returns)
       input.cars.push({ key: o.key, forward: o.x, lateral: o.lateral, speed: oncoming ? -10 : Math.max(10, v), blindspot, kind,
-        confirmed: o.src !== 'r' });
+        confirmed: o.src !== 'r', guessed: o.src === 'j' });
     });
     if (bsmMemo) {
       // only what this view draws can take the estimate over (the 3D view draws from 6 m behind, this one ahead)
@@ -660,15 +660,22 @@ export class PrettyRenderer {
     const ctx = this.lctx, vp = this.layout.scene, { strokes } = lines;
     for (const o of strokes) o.drawn = false;
     for (let i = 0; i < strokes.length; i++) {
-      const { drawn, color, alpha } = strokes[i];
+      const { drawn, color, alpha } = strokes[i], ends = strokes[i].ends?.cut ? strokes[i].ends : null;
       if (drawn) continue;
-      const same = strokes.filter((o) => !o.drawn && o.color === color && o.alpha === alpha);
-      ctx.fillStyle = paint(colors[color] || colors.white, this.shape.fade);
+      const same = strokes.filter((o) => !o.drawn && o.color === color && o.alpha === alpha && (o.ends?.cut ? o.ends : null) === ends);
+      ctx.fillStyle = ends ? this.endFill(lines, colors[color] || colors.white, ends) : paint(colors[color] || colors.white, this.shape.fade);
       ctx.globalAlpha = alpha * strength; ctx.beginPath();
       for (const o of same) { o.drawn = true; lines.stroke(ctx, vp, o); }
       ctx.fill();
     }
     ctx.globalAlpha = 1;
+  }
+  /** The colour of a line that begins or ends somewhere, softly, and fades with distance as all do. */
+  endFill(lines, color, ends) {
+    const vp = this.layout.scene, y = (f) => M.project(vp, 0, f)[1], y0 = y(LINE_NEAR_M), y1 = y(M.SCENE_FAR_M), g = this.lctx.createLinearGradient(0, y0, 0, y1);
+    const at = [LINE_NEAR_M, ...FAR_STOPS, ...ends.corners().map((mark) => lines.ahead(mark))].filter((f) => f >= LINE_NEAR_M && f <= M.SCENE_FAR_M).sort((a, b) => a - b);
+    for (const f of at) g.addColorStop(Math.max(0, Math.min(1, (y(f) - y0) / (y1 - y0))), M.css(color, this.shape.fade(f) * ends.part(lines.markOf(f))));
+    return g;
   }
   /** The road between its outermost lines, whole: its fill's alpha. Where it ends it goes on a little past the line, and on a
    * side where that is not known it dissolves beyond the last one. */
@@ -719,6 +726,11 @@ export class PrettyRenderer {
     for (const o of lines.tracks) {
       const side = o.place > 0.5 ? 1 : -1, at = lines.offset(o.place), w = o.edge * o.alpha * strength * (1 - lines.rims[side < 0 ? 0 : 1].show);
       if (w < 0.01) continue;
+      if (o.looks.some((look) => look.ends)) {
+        const last = o.looks.length - 1, now = o.looks[last].w;
+        o.looks.forEach(({ ends }, k) => { for (const { from, to, light } of shape.bands) { ctx.globalAlpha = w * light * (k < last ? 1 - now : last ? now : 1); ctx.beginPath(); lines.trace(ctx, vp, LINE_NEAR_M, M.SCENE_FAR_M, at + side * from, at + side * to, ends); ctx.fill(); } });
+        continue;
+      }
       for (const { from, to, light } of shape.bands) { ctx.globalAlpha = w * light; ctx.beginPath(); lines.trace(ctx, vp, LINE_NEAR_M, M.SCENE_FAR_M, at + side * from, at + side * to); ctx.fill(); }
     }
     for (const rim of lines.rims) {     // where the road's end itself is known, outside of that

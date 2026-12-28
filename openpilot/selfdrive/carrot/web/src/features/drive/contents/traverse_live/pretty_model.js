@@ -447,7 +447,7 @@ const I5 = LINE_GRID_M.indexOf(5);
 const LINE_TAU_NEAR_S = 0.20, LINE_TAU_FAR_S = 0.75, LINE_TAU_FAR_AT_M = 80, LINE_FADE_TAU_S = 0.4, LINE_SNAP_M = 1.2;
 const CAR_TAU_FORWARD_S = 0.16, CAR_TAU_LATERAL_S = 0.28, CAR_TAU_SPEED_S = 0.3, CAR_FADE_IN_S = 0.5, CAR_FADE_OUT_S = 0.8;
 const COAST_WINDOW_S = 0.6, LEAD_SNAP_FORWARD_M = 60, LEAD_SNAP_LATERAL_M = 4;
-const MOVING_SHOW_MPS = 2.5, MOVING_HIDE_MPS = 1.2, ONCOMING_MPS = 1.0, GLOW_FADE_S = 0.35, ACCEL_TAU_S = 0.2;
+const MOVING_SHOW_MPS = 2.5, MOVING_HIDE_MPS = 1.2, ONCOMING_MPS = 1.0, ROUND_S = 0.5, GLOW_FADE_S = 0.35, ACCEL_TAU_S = 0.2;
 const KIND_HOLD_S = 0.6;   // the camera's class must hold this long before a drawn object changes kind (tracker.js)
 // A radar target the camera does not confirm is drawn only once it has been tracked this long without a break. Barriers,
 // tunnel walls and median strips return radar points for 0.1-0.5 s that the radar may call moving, and each one flashed a
@@ -662,8 +662,10 @@ export class PrettySmoother {
         car.lateral += (c.lateral - car.lateral) * ease(dt, CAR_TAU_LATERAL_S);
         car.speed += (c.speed - car.speed) * ease(dt, CAR_TAU_SPEED_S);
         car.moving = !!c.lead || fast >= (car.moving ? MOVING_HIDE_MPS : MOVING_SHOW_MPS);
-        if (c.speed < -ONCOMING_MPS) car.oncoming = !c.lead;
-        else if (c.speed > ONCOMING_MPS) car.oncoming = false;
+        const toUs = c.speed < -ONCOMING_MPS ? !c.lead : c.speed > ONCOMING_MPS ? false : car.oncoming;
+        // which way one goes whom only the Jetson sees is not known so surely: he is not turned round for a moment's sake
+        if (toUs === car.oncoming) car.roundAt = null;
+        else if (!c.guessed || now - (car.roundAt ??= now) >= ROUND_S) { car.oncoming = toUs; car.roundAt = null; }
         car.glow = approach(car.glow, c.blindspot ? 1 : 0, dt, GLOW_FADE_S);
         const kind = c.kind || 'car';
         if (kind !== car.kindCand) { car.kindCand = kind; car.kindSince = now; }

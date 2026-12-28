@@ -670,7 +670,7 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         offset: 0,
         schema: { fields: {
           id: { kind: "uint32", offset: 0 },
-          kind: { kind: "enum", offset: 2, values: ["crosswalk", "stopLine", "arrow", "symbol"] },
+          kind: { kind: "enum", offset: 2, values: ["crosswalk", "stopLine", "arrow", "symbol", "hatch"] },
           color: { kind: "enum", offset: 3, values: ROAD_PAINT_COLORS },
           alpha: { kind: "float32", offset: 2 },
           xy: { kind: "list<float32>", offset: 0 },
@@ -685,6 +685,9 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
           color: { kind: "enum", offset: 2, values: ROAD_PAINT_COLORS },
           alpha: { kind: "float32", offset: 2 },
           edge: { kind: "bool", offset: 8 },
+          begin: { kind: "float32", offset: 3 },      // there from so many metres ahead up to there, both 0: all along
+          end: { kind: "float32", offset: 4 },
+          bends: { kind: "list<float32>", offset: 0 },   // x0, x1, y0, y1, ...: up to x0 y0 metres to the right of its place, from x1 on y1
         } },
       },
       laneWidth: { kind: "float32", offset: 6 },
@@ -720,6 +723,7 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
           y: { kind: "float32", offset: 3 },
           speed: { kind: "float32", offset: 4 },     // over the ground along our way
           across: { kind: "float32", offset: 5 },    // and across it, to the right
+          faces: { kind: "int8", offset: 6 },        // 1: our way, -1: toward us, 0: across, or a person
         } },
       },
       posts: {   // delineators and bollards standing on the road
@@ -985,21 +989,22 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
     return getSegment(message, structRef.segmentIndex).byteOffset + structRef.dataWordOffset * 8;
   }
 
+  const SCALAR_BYTES = { int8: 1, int16: 2, uint16: 2, enum: 2, uint32: 4, int32: 4, float32: 4, uint64: 8, float64: 8 };
+
   function readScalar(message, structRef, kind, offset) {
     const base = structDataByteOffset(message, structRef);
+    // past the data section of a struct written by an older schema: the field's default, not the next struct's bytes
+    if (Number.isFinite(structRef.dataWords) && (offset + 1) * SCALAR_BYTES[kind] > structRef.dataWords * 8) return 0;
     switch (kind) {
       case "int8":
-        if (offset >= structRef.dataWords * 8) return 0;   // older, shorter structs
         return message.view.getInt8(base + offset);
       case "int16":
-        if (offset >= structRef.dataWords * 4) return 0;
         return message.view.getInt16(base + offset * 2, true);
       case "uint16":
         return message.view.getUint16(base + offset * 2, true);
       case "bool": {
         const byteOffset = Math.floor(offset / 8);
         const bitIndex = offset % 8;
-        // past the data section of a struct written by an older schema: the field's default, not the next bytes
         if (Number.isFinite(structRef.dataWords) && byteOffset >= structRef.dataWords * 8) return false;
         return ((message.view.getUint8(base + byteOffset) >>> bitIndex) & 0x1) === 1;
       }
@@ -1012,7 +1017,6 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         return hi * 0x100000000 + lo;
       }
       case "int32":
-        if (offset >= structRef.dataWords * 2) return 0; // older structs omit newer fields, e.g. nTBTTurnType
         return message.view.getInt32(base + offset * 4, true);
       case "float32":
         return message.view.getFloat32(base + offset * 4, true);

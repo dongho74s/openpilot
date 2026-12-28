@@ -10,7 +10,9 @@ const CAMERA_LATE_S = 0.07, RADAR_LATE_S = 0.11, LEAD_LATE_S = 0.06;       // me
 const FADE_S = 0.35, WAIT_S = 0.2, RADAR_WAIT_S = 0.6, HOLD_S = 0.45, PERSON_HOLD_S = 0.6;
 /** What the Jetson sees comes 6 times a second. Its directions are good, its distances a tenth off: where a sensor has spoken in this time it
  * is not asked, and whoever is in line with him, and not much farther or nearer, is him. */
-const SEEN_HOLD_S = 0.7, SEEN_BETTER_S = 0.5, SEEN_FAR = 0.3, SEEN_ASIDE_M = 1.3;
+const SEEN_HOLD_S = 0.7, SEEN_BETTER_S = 0.5, SEEN_FAR = 0.3, SEEN_ASIDE_M = 1.3, SEEN_TWICE_M = 1, SEEN_TWICE_FAR = 0.1;
+/** Who drives the other way after all is turned round once that has been told for so long. No car turns on the spot: its circle is so wide. */
+const ROUND_S = 0.5, CIRCLE_M = 5.5, CREEP = 4 * Math.PI / 180;
 const KIND_AFTER_S = 0.6, KIND_FADE_S = 0.3, LANE_AFTER_S = 0.5, LANE_ROOM_M = 0.45;
 const FAR_M = 90, BACK_M = -7, SIDE_M = 9, SIDE_SMALL_M = 14, SIDE_FADE_M = 2, CLEAR_M = 2.6;
 const GLIDE = 5, GLIDE_MPS = 4, TURN = 4, TURN_MOST = Math.PI / 3;
@@ -36,7 +38,7 @@ class Track {
     this.on = new Doubt(1.5, sure ? 1 : 6); this.side = new Doubt(0.8, 1.5);
     this.camera = this.radar = this.told = this.seen = -99; this.cameraId = this.radarId = this.seenId = 0; this.off = 0;     // off: how much further the camera puts it than the radar
     this.kind = kind; this.next = kind; this.nextFor = 0; this.old = null; this.mix = 1; this.width = 0;
-    this.left = new Float64Array(2); this.going = new Float64Array(2); this.show = 0; this.shown = false; this.lead = false; this.oncoming = false;
+    this.left = new Float64Array(2); this.going = new Float64Array(2); this.show = 0; this.shown = false; this.lead = false; this.oncoming = false; this.faces = 0; this.roundFor = 0;
     this.turn = new Follow(); this.lane = null; this.laneFor = 0; this.shift = new Follow(); this.glow = 0; this.confirmed = false; this.heard = 0;
   }
   at(t) { const d = t - this.t; return [this.x + this.vx * d, this.y + this.vy * d]; }
@@ -149,14 +151,20 @@ export class Tracks {
       let k = o.track;
       if (!k) {
         if (!(o.x < FAR_M && Math.abs(o.y) < sideOf(o.kind) + 1)) continue;
-        // in line with one whom a sensor knows, who is somebody else in the picture already: him again
-        if (this.all.some((other) => { if (!sure(other)) return false; const [gx, gy] = other.at(t), ax = gx - p.x, ay = gy - p.y; return apart(other, o, ax * c - ay * s, ax * s + ay * c) < 1; })) continue;
+        // where one is whom a sensor knows and who is in the picture already: him again. In line with one who is not: him as well
+        if (this.all.some((other) => {
+          if (!sure(other)) return false;
+          const [gx, gy] = other.at(t), ax = gx - p.x, ay = gy - p.y, he = seen.find((q) => q.track === other);
+          if (!he) return apart(other, o, ax * c - ay * s, ax * s + ay * c) < 1;
+          return FAMILY[he.kind] === FAMILY[o.kind] && Math.abs(he.y - o.y) < SEEN_TWICE_M && Math.abs(Math.log(he.x / o.x)) < SEEN_TWICE_FAR + 1 / o.x;
+        })) continue;
         k = this.start(t, p, o, o.kind, o.kind === 'ped' ? 0 : o.speed, o.kind === 'ped'); o.dx = o.dy = 0;
         k.on = new Doubt(0.6 + 0.07 * o.x, o.kind === 'ped' ? 1.5 : 4);
         if (o.kind !== 'ped') { k.vx += o.across * s; k.vy += o.across * c; k.side = new Doubt(0.8, 3); }      // he may cross our way
       }
       if (!sure(k)) k.correct(t, p, now, o.dx, o.dy, 0.6 + 0.07 * o.x, 0.25 + 0.012 * o.x, o.kind === 'ped' ? null : o.speed - (k.vx * c - k.vy * s), 3);
-      if (k.camera < t - 1) { k.seenAs = o.kind; k.width = o.kind === 'truck' ? 2.5 : 1.9; k.toUs = o.speed < -2; }
+      if (k.camera < t - 1) { k.seenAs = o.kind; k.width = o.kind === 'truck' ? 2.5 : 1.9; k.toUs = o.faces ? o.faces < 0 : o.speed < -2; }
+      k.faces = o.faces || 0;
       k.seen = t; k.seenId = o.id; k.confirmed = true;
     }
   }
@@ -197,16 +205,26 @@ export class Tracks {
       k.mix = approach(k.mix, 1, dt, KIND_FADE_S); if (k.mix >= 1) k.old = null;
       const room = k.show > 0 ? 1.5 : 0, here = x > BACK_M - room && x < FAR_M + 3 * room && Math.abs(y) < sideOf(k.kind) + room && age < (t - k.seen < SEEN_HOLD_S ? SEEN_HOLD_S : k.kind === 'ped' ? PERSON_HOLD_S : HOLD_S);
       const wanted = here && k.heard > 2 && (t - k.born > (alone ? RADAR_WAIT_S : k.on.c < 9 ? WAIT_S : 2 * WAIT_S) || k.lead) && !this.covered(k, t);
-      if (wanted && !k.shown) { k.shown = true; k.left.fill(0); k.going.fill(0); [x, y] = this.adopt(k, clock, t, beside, lines, [x, y]); }
+      const fresh = wanted && !k.shown;
+      if (fresh) { k.shown = true; k.left.fill(0); k.going.fill(0); [x, y] = this.adopt(k, clock, t, beside, lines, [x, y]); }
       k.show = approach(k.show, wanted ? 1 : 0, dt, FADE_S);
       if (k.show <= 0) { k.shown = false; continue; }
       // which way it looks: along the road, or the way it goes where that is another one
       const way = lines ? Math.atan(lines.slopeAt(clamp(x + 2, 0, SCENE_FAR_M))) : 0;
-      if (on < -2.5 || (k.toUs && on < -1)) k.oncoming = true; else if (on > 1) k.oncoming = false;
+      const only = k.kind !== 'ped' && k.measured < t - SEEN_BETTER_S && k.seen > t - 1, crosses = only && !k.faces;
+      const toward = only && k.faces ? k.faces < 0 : on < -2.5 || (k.toUs && on < -1) ? true : on > 1 ? false : k.oncoming;
+      if (toward === k.oncoming) k.roundFor = 0; else if (fresh || (k.roundFor += dt) > ROUND_S) { k.oncoming = toward; k.roundFor = 0; }
       const sign = k.oncoming ? -1 : 1, bend = Math.atan2(across * sign, on * sign), off = Math.atan2(Math.sin(bend - way), Math.cos(bend - way)), odd = Math.abs(off) / RAD;
-      const heading = way + clamp(off, -2.4, 2.4) * smooth(speed, 2, 5) * smooth(odd, 7, 18), was = k.turn.value;
-      k.turn.to(heading, TURN, dt, TURN_MOST);
-      if (was !== null && dt > 0) { const most = TURN_MOST * dt; if (Math.abs(k.turn.value - was) > most) k.turn.jump(was + Math.sign(k.turn.value - was) * most); }
+      const was = k.turn.value;
+      let heading = way + clamp(off, -2.4, 2.4) * smooth(speed, 2, 5) * smooth(odd, 7, 18);
+      if (only && k.faces) heading = way + (odd < 35 ? off * smooth(speed, 2, 5) * smooth(odd, 12, 24) : 0);        // (what the picture shakes is no turn)
+      else if (crosses && speed < 3) {
+        // seen from the side: where he creeps to, or else where he looks already, or away from the side where he stands
+        const looks = was === null ? 0 : was - way, side = Math.abs(across) > 0.4 ? across * sign : !fresh && Math.abs(Math.sin(looks)) > 0.5 ? looks : -y * sign;
+        heading = way + Math.sign(side || 1) * Math.PI / 2;
+      }
+      if (fresh || was === null) k.turn.jump(heading); else k.turn.to(heading, TURN, dt, TURN_MOST);
+      if (!fresh && was !== null && dt > 0) { const most = (k.kind === 'ped' ? TURN_MOST : Math.min(TURN_MOST, speed / CIRCLE_M + CREEP)) * dt; if (Math.abs(k.turn.value - was) > most) k.turn.jump(was + Math.sign(k.turn.value - was) * most); }
       const shift = this.settleIn(k, x, y, odd, lines, dt);
       k.glow = approach(k.glow, k.kind !== 'ped' && x < 8 && ((lamps[0] && y < -1.5) || (lamps[1] && y > 1.5)) ? 1 : 0, dt, 0.25);
       const thin = sideOf(k.kind) > SIDE_M ? 1 - smooth(Math.abs(y), SIDE_SMALL_M - SIDE_FADE_M, SIDE_SMALL_M) : 1, opacity = k.show * k.show * (3 - 2 * k.show) * thin, one = { key: k.key, lateral: y + shift, forward: x, depth: Z_NEAR + x, lead: k.lead, oncoming: k.oncoming, glow: k.glow,
@@ -235,9 +253,9 @@ export class Tracks {
   }
   /** Two of them where only one can be: the one the camera knows stays, or the older. */
   covered(k, t) {
-    const [x, y] = k.at(t), only = k.measured < t - SEEN_BETTER_S, away = only ? Math.hypot(x - this.ox, y - this.oy) : 0;      // (whom only the Jetson sees may be as far off as his distance is)
+    const pictured = k.seen > t - 1, [x, y] = k.at(t), only = k.measured < t - SEEN_BETTER_S, away = only ? Math.hypot(x - this.ox, y - this.oy) : 0;      // (whom only the Jetson sees may be as far off as his distance is)
     for (const o of this.all) {
-      if (o === k || t - o.last > 0.3 || o.kind === 'ped' || k.kind === 'ped') continue;
+      if (o === k || t - o.last > 0.3 || o.kind === 'ped' || k.kind === 'ped' || (pictured && o.seen === k.seen)) continue;        // (in one picture they are two)
       const better = (o.lead - k.lead) || ((o.measured > t - 0.5) - (k.measured > t - 0.5)) || (only && o.seen - k.seen) || ((o.camera > t - 0.5) - (k.camera > t - 0.5)) || (k.born - o.born) || (o.key < k.key ? 1 : -1);
       if (!(better > 0)) continue;
       const [a, b] = o.at(t), dx = a - x, dy = b - y;
@@ -252,7 +270,7 @@ export class Tracks {
     if (sure > 0) {
       const w = lines.width, d = (y - lines.at(lines.lat, x)) * lines.at(lines.cos, x), n = Math.round(d / w);
       const rim = lines.rims[n < 0 ? 0 : 1], past = lines.at(rim.glow, x) > 0.5 && Math.abs(n) * w + 0.3 > lines.at(rim.dist, x);
-      if (past || (Math.abs(n) > 1 && (n < lines.left - 0.5 || n + 1 > lines.right + 0.5))) k.lane = null;        // no lane of ours there
+      if (past || (lines.ended ? !lines.hasLane(n, lines.markOf(x)) : Math.abs(n) > 1 && (n < lines.left - 0.5 || n + 1 > lines.right + 0.5))) k.lane = null;        // no lane of ours there
       else {
         if (k.lane === null) { k.lane = n; k.laneFor = 0; } else if (n !== k.lane) { k.laneFor += dt; if (k.laneFor >= LANE_AFTER_S || Math.abs(d / w - k.lane) > 1.2) { k.lane = n; k.laneFor = 0; } } else k.laneFor = 0;
         const off = d - k.lane * w, r = LANE_ROOM_M * Math.tanh(off / LANE_ROOM_M);

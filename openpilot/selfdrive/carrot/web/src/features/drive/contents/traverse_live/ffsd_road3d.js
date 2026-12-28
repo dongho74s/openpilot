@@ -12,13 +12,14 @@ import { warnAt, warnLines } from './ffsd_bsm.js';
 import { CAR_SCALE, CLEAR_M, EDGE_RISE, EDGE_WIDE_M, EGO_LENGTH_M, FFSD_SHAPE, KIND_SCALE, LAMP, NOSE_M, TURN_M } from './ffsd_look.js';
 import { DASH_GLSL, SHUTTER_S, dashSoft, edgeSoft, sweep, tailOf } from './ffsd_blur.js';
 import { rounded } from './ffsd_lines.js';
+import { alongEnds } from './lane_ends.js';
 import { readMesh } from './ffsd_mesh.js';
 import { PATH_ENDS_M, mouth, pathStop, softly } from './pretty_sides.js';
 
 export const BEHIND_M = -46;                                // how far behind us the road is drawn
 const KINDS = ['car', 'truck', 'moto', 'ped'], CHEVRON_MPS = 3.2, POST_MAX = 80;
 const EDGE_IN_M = 0, EDGE_OUT_M = EDGE_WIDE_M, { dash: DASH, width: WIDTH, kerb: KERB, path: PATH_HALF_M, least: LEAST } = FFSD_SHAPE.dark;
-const SMEAR_MOST_M = 0.8, KERB_SMEAR_MOST_M = 1.2, SMEAR_LEAST = 0.45, MANY = 40;       // how far a line is drawn out sideways, and what is left of it then at least; corners of an outline that is painted as it is
+const SMEAR_MOST_M = 0.8, KERB_SMEAR_MOST_M = 1.2, BEND_SMEAR_MOST_M = 0.06, SMEAR_LEAST = 0.45, MANY = 40;       // how far a line is drawn out sideways (one that runs aside keeps its colour), and what is left of it then at least; corners of an outline that is painted as it is
 const TAIL = [[1 / 3, 0.5], [2 / 3, 0.33], [1, 0.17]], NIGHT = 0.86;
 
 const rgb = (c) => `vec3(${c.map((v) => (v / 255).toFixed(4)).join(', ')})`;
@@ -564,7 +565,10 @@ export class Road3d {
       if (most >= 0.01) this.band(rim, S, 2, (k) => w * glow[k], (k) => side * (dist[k] + EDGE_IN_M), (k) => side * (dist[k] + EDGE_OUT_M), EDGE_IN_M, EDGE_OUT_M);
       for (const o of lines.tracks) {      // the last line is all there is of its end
         const part = (o.place > 0.5 ? 1 : 0) === i ? o.edge * o.alpha * w * (1 - lines.rims[i].show) : 0, at = lines.offset(o.place);
-        if (part >= 0.01) this.band(rim, S, 2, (k) => part * free[k], () => at + side * EDGE_IN_M, () => at + side * EDGE_OUT_M, EDGE_IN_M, EDGE_OUT_M);
+        if (part >= 0.01 && o.looks.some(({ ends }) => ends)) {
+          const own = Array.from(S.mark, (mark) => lines.lies(o, mark)), to = (d) => (k) => lines.offset(own[k][0]) + side * d;
+          this.band(rim, S, 2, (k) => part * free[k] * own[k][1], to(EDGE_IN_M), to(EDGE_OUT_M), EDGE_IN_M, EDGE_OUT_M);
+        } else if (part >= 0.01) this.band(rim, S, 2, (k) => part * free[k], () => at + side * EDGE_IN_M, () => at + side * EDGE_OUT_M, EDGE_IN_M, EDGE_OUT_M);
       }
     }
     for (const [curve, strength, part] of this.corners(view, roads)) beside(rim, 2, strength, curve, EDGE_IN_M, curve, EDGE_OUT_M, EDGE_IN_M, EDGE_OUT_M, part);
@@ -601,8 +605,10 @@ export class Road3d {
     const kerb = (S, off, part, smear) => { for (const [half, share] of KERB) this.line(sheet, S, off, half, look.kerb, (k) => share * part(k), null, smear); };
     for (const { w, S } of roads) for (const { side, dist, glow, most } of S.rims) if (most >= 0.01) kerb(S, (k) => side * dist[k], (k) => w * glow[k]);
     for (const [curve, strength, part] of this.corners(view, roads)) kerb(curve, zero, (k) => strength * part[k], KERB_SMEAR_MOST_M);
-    for (const { lines, w, S } of roads) for (const { off, color, alpha, dashed } of lines.paints()) {
-      if (alpha * w > 0.004) this.line(sheet, S, () => off, WIDTH[dashed ? 'dashed' : 'solid'] / 2, look.line[color] || white, (k) => alpha * w * S.lines[k], dashed ? S.way : null);
+    for (const { lines, w, S } of roads) for (const { off, color, alpha, dashed, ends } of lines.paints()) {
+      if (!(alpha * w > 0.004)) continue;
+      const own = ends && alongEnds(S, off, ends, lines.width);       // (one that begins, ends or runs aside)
+      this.line(sheet, own || S, own ? zero : () => off, WIDTH[dashed ? 'dashed' : 'solid'] / 2, look.line[color] || white, own ? (k) => alpha * w * S.lines[k] * ends.part(S.mark[k], S.soft) : (k) => alpha * w * S.lines[k], dashed ? S.way : null, own ? BEND_SMEAR_MOST_M : SMEAR_MOST_M);
     }
     for (const { middle, line, alpha } of view.road?.sides || []) if (line >= 0.01) this.line(sheet, middle, zero, WIDTH.solid / 2, look.line.yellow, (k) => alpha * line * middle.part[k]);
     for (const { lines, w, S } of roads) for (const { off, strength } of warnLines(view.bsm, lines, w)) this.line(sheet, S, () => off, WIDTH.solid / 2, [warn[0], warn[1], warn[2], 1], (k) => strength * S.road[k] * warnAt(S.x[k]));

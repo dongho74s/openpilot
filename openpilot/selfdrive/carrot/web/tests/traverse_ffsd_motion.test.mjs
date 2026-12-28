@@ -909,7 +909,7 @@ test("a car that only the blind spot's lamp tells of is never drawn into ours wh
 
 // --- whom only the Jetson sees ---------------------------------------------------------------------------------------
 /** roadMarks with others, [id, kind, x at first, y, speed, across], seen by a Jetson six times a second. */
-const looks = (who, v = 15) => (t) => { const at = Math.floor(t / 0.15) * 0.15; return { othersEof: (50 + at) * 1e9, others: who.map(([id, kind, x, y, speed, across = 0]) => ({ id, kind, x: x + (speed - v) * at, y: y + across * at, speed, across })).filter((o) => o.x > 0.5) }; };
+const looks = (who, v = 15) => (t) => { const at = Math.floor(t / 0.15) * 0.15; return { othersEof: (50 + at) * 1e9, others: who.map(([id, kind, x, y, speed, across = 0, faces = 0]) => ({ id, kind, x: x + (speed - v) * at, y: y + across * at, speed, across, faces })).filter((o) => o.x > 0.5) }; };
 
 test("a car without a radar and a camera of its own shows whom the Jetson sees, and they move evenly", () => {
   let was = null, worst = 0, last = null;
@@ -941,6 +941,65 @@ test("one the Jetson tells badly is left out alone, and what is old is no news",
   }
   let last = null; drive(4, { stamped: true, told: (t) => looks([[1, "car", 30, 3.4, 15]])(Math.min(t, 2)), each: ({ cars }) => { last = cars; } });
   assert.equal(last.length, 0);
+});
+
+test("one that is no number is left out alone too, and what the road looks like still comes", () => {
+  for (const bad of [{ speed: NaN }, { x: Infinity }, { across: NaN }]) {
+    let last = null, seen = null; const say = looks([[1, "car", 30, 3.4, 15]]);
+    drive(3, { stamped: true, told: (t) => { const m = say(t); return t < 1 ? m : { ...m, others: [{ ...m.others[0], id: 9, ...bad }, ...m.others] }; }, each: ({ cars }, t, _m, _i, st) => { last = cars; seen = st.rx.roadMarks - 50; } });
+    assert.equal(last.length, 1, JSON.stringify(bad)); assert.ok(seen > 2.8, `${seen}`);
+  }
+});
+
+test("a picture that is still to come tells of nobody", () => {
+  let most = 0; const say = looks([[1, "car", 30, 3.4, 15]]);
+  drive(3, { stamped: true, told: (t) => { const m = say(t); return { ...m, othersEof: m.othersEof + 100e9 }; }, each: ({ cars }, _t, _m, input) => { most = Math.max(most, cars.length, input.cars.length); } });
+  assert.equal(most, 0);
+});
+
+test("two in one picture are two: beside the one we follow, and a motorcycle beside a car", () => {
+  const lead = { leadOne: { status: true, dRel: 28, vRel: 0, vLead: 15, yRel: 0, radar: true } };
+  for (const turn of [(all) => all, (all) => all.reverse()]) {
+    let last = null;
+    drive(3, { stamped: true, told: looks(turn([[1, "car", 29.52, 0, 15], [2, "car", 40, 1.8, 15]])), also: (st, now) => st.onRadar(lead, now), each: ({ cars }) => { last = cars.filter((c) => c.opacity > 0.9); } });
+    assert.equal(last.length, 2, "beside the lead");
+    drive(3, { stamped: true, told: looks(turn([[1, "car", 32, 0, 15], [2, "moto", 33.5, 1.95, 15]])), each: ({ cars }) => { last = cars.filter((c) => c.opacity > 0.9); } });
+    assert.deepEqual(last.map((c) => c.kind).sort(), ["car", "moto"]);
+  }
+});
+
+test("nobody is turned round for a moment's sake, and nobody turns on the spot", () => {
+  // the Jetson takes one who stands there for one that comes toward us, for 0.3 s; then he does come toward us
+  const say = (t) => looks([[1, "car", 30, -3.4, 0, 0, (t > 2 && t < 2.3) || t > 4 ? -1 : 1], [2, "car", 25, 3.4, 0.5, 0.4, 1]], 0)(t);
+  let was = null, spun = 0, early = 0, late = null;
+  drive(6, { v: 0, stamped: true, told: say, each: ({ cars }, t) => {
+    if (t < 1.5) return;
+    const one = cars.find((c) => c.lateral < 0), two = cars.find((c) => c.lateral > 0); if (!one || !two) return;
+    if (t < 4) early += one.oncoming === undefined ? 0 : +one.oncoming; late = one.oncoming;
+    if (was !== null) spun = Math.max(spun, Math.abs(one.heading - was[0]), Math.abs(two.heading - was[1])); was = [one.heading, two.heading];
+  } });
+  assert.equal(early, 0); assert.equal(late, true); assert.ok(spun * FPS < 0.2, `${spun * FPS} rad/s`); assert.ok(Math.abs(was[1]) < 0.1);
+});
+
+test("one that stands across our way is drawn so", () => {
+  let last = null;
+  drive(3, { v: 0, stamped: true, told: looks([[1, "car", 14, -1, 0, 0, 0]], 0), each: ({ cars }) => { last = cars; } });
+  assert.equal(last.length, 1); assert.ok(near(Math.abs(last[0].heading), Math.PI / 2, 0.05), `${last[0].heading}`);
+});
+
+test("pretty mode gives each one his own, whoever is told first, and moves them on across as well", () => {
+  const seen = (others, { lead = null, told = 50, eof = 50, v = 15, now = 50.02 } = {}) => {
+    const st = new LiveState(); st.advance(50); st.onCarState({ vEgo: v, vEgoCluster: v, gearShifter: "drive" }, 50, 0);
+    st.onModel({ laneLines: [-5.1, -1.7, 1.7, 5.1].map(line), laneLineProbs: [0.9, 0.9, 0.9, 0.9], roadEdges: [line(-8), line(8)], position: line(0) }, 50);
+    if (lead) st.onRadar({ leadOne: { status: true, dRel: lead, vRel: 0, vLead: v, yRel: 0, radar: true } }, 50);
+    st.onRoadMarks({ valid: true, timestampEof: told * 1e9, othersEof: eof * 1e9, others }, 50);
+    return prettyInput(st, now, [2, 2, 2, 1], 0, {}, null).cars;
+  };
+  const two = [{ id: 1, kind: "car", x: 31.6, y: 0, speed: 15, across: 0, faces: 1 }, { id: 2, kind: "car", x: 43, y: 1.85, speed: 15, across: 0, faces: 1 }];
+  for (const others of [two, [...two].reverse()]) assert.deepEqual(seen(others, { lead: 30 }).map((c) => c.key).sort(), ["L1", "j2"]);
+  const [he] = seen([{ id: 9, kind: "car", x: 15, y: 0, speed: 0, across: 5, faces: 0 }], { eof: 49.6, v: 0, now: 50 });
+  assert.ok(near(he.lateral, 2, 0.05), `${he.lateral}`);
+  assert.deepEqual([1, 0, -1].map((faces) => seen([{ ...two[1], speed: -1, faces }])[0].speed > 0), [true, true, false]);
 });
 
 test("pretty mode shows them too, and nobody twice", () => {

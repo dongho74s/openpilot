@@ -3,7 +3,7 @@
 // (ffsd_tracks.js) all lie on the ground and are drawn from there. A message that puts something elsewhere moves nothing at once: it glides,
 // at the speed it had. What this gives is a view like pretty mode's (PrettySmoother and RoadPaint), with the roads there are in `roads`.
 import { FRONT_M, PATH_FAR_M, PATH_MIN_END_M, PrettySmoother, ROAD_NEAR_M, SCENE_FAR_M, approach, lateralAt, smooth, steadyPath, turnsOff } from './pretty_model.js';
-import { MARKS_FRESH_S, PICTURE_MAX_S, RoadPaint, marksFresh } from './pretty_marks.js';
+import { HATCH, MARKS_FRESH_S, PICTURE_MAX_S, RoadPaint, marksFresh } from './pretty_marks.js';
 import { JOIN_LONG_M, JOIN_M, SideRoads } from './pretty_sides.js';
 import { CommaTime, EgoClock, Follow, Shape, onGround, settle } from './ffsd_clock.js';
 import { ModelRoad, PASSED_M, SteadyLines, toldRoad } from './ffsd_lines.js';
@@ -313,7 +313,7 @@ class SteadyPaint extends RoadPaint {
         m.under = approach(under, near ? 1 : 0, dt, FADE_S); alpha *= 1 - easy(m.under);
       }
       if (alpha < 0.004 || x1 < Math.min(ROAD_NEAR_M, this.near) || x0 > SCENE_FAR_M) continue;
-      out.push({ key: m.key, kind: m.kind, color: m.color, alpha, pts: m.out, x0, x1, y0, y1 });
+      out.push({ key: m.key, kind: m.kind, color: m.color, alpha: m.kind === 'hatch' ? alpha * HATCH : alpha, pts: m.out, x0, x1, y0, y1 });
     }
     this.onRoad.sweep();
     return out;
@@ -361,7 +361,7 @@ export class FfsdMotion {
   /** Whom the Jetson has seen in a picture that has not been told of yet: { at, all }, or null. */
   others(marks, t) {
     const eof = marks ? finite(marks.othersEof) * 1e-9 : 0;
-    if (!(eof > 0) || eof === this.heard.others) return null;
+    if (!(eof > 0) || eof === this.heard.others || eof > (finite(marks.madeAt) || finite(marks.timestampEof)) * 1e-9 + 1e-6) return null;       // (none that is still to come)
     this.heard.others = eof;
     return { at: Math.min(t, this.time.ours(eof, this.takenAt)), all: soundOthers(marks.others) };
   }

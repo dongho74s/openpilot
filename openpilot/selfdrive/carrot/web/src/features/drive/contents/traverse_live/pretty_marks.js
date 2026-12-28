@@ -9,6 +9,7 @@
 import { EDGE_OUT_M, FRONT_M, ROAD_NEAR_M, SCENE_FAR_M, SHAPE, approach, ease, forwardSamples, lateralAt, lineHalf,
   sceneDepth, sceneHeading, smooth } from './pretty_model.js';
 import { Curve, Gaps, SideRoads, across, runsWithout } from './pretty_sides.js';
+import { BENDS_MOST, LaneEnds, grounded, laneEnds, sameEnds } from './lane_ends.js';
 
 export const MARKS_FRESH_S = 0.5;       // no message for this long, or an invalid one: the marks fade away
 export const PICTURE_MAX_S = 0.7;       // and a picture older than this says nothing any more, however late or often its message comes
@@ -25,6 +26,8 @@ const finite = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fa
 
 /** Marks: full to 30 m, gone at 74 m. */
 export const markFade = (forward) => 1 - smooth(forward, 30, 74);
+/** The stripes of ground that nobody may drive on are that much fainter than what else is painted there. */
+export const HATCH = 0.7;
 
 /** Where the car was on the ground over the last moments: x, y (m), h (rad, left positive), s (m driven). */
 export class EgoTrack {
@@ -86,7 +89,7 @@ export const DOUBLE_OFFSET_M = 0.15;      // two lines: each this far off the mi
 const CENTER_TAU_S = 0.15, WIDTH_TAU_S = 0.3, LOOK_FADE_S = 0.3, ROAD_FADE_S = 0.4;
 const KERB_TAU_S = 0.2, KERB_MAX_M = 60, RIM_LEAST_M = 1, KERB_END_M = 4;
 const PAST_M = 0.15, WITHIN_M = 0.4, PAST_NEAR_M = 50;    // a line this near the road's end, or beyond it, is not one; it is again this far within
-const KNOTS = 64, MAX_PLACE = 12, MIN_DEPTH = 1.2;
+const KNOTS = 64, MAX_PLACE = 12, MIN_DEPTH = 1.2, CORNERS_MOST = 12 + 10 * BENDS_MOST;
 /** The parts of each kind of line: [offset (m, right positive), dashed]. */
 export const PARTS = {
   solid: [[0, false]], dashed: [[0, true]], doubleSolid: [[-DOUBLE_OFFSET_M, false], [DOUBLE_OFFSET_M, false]],
@@ -147,15 +150,16 @@ export class Rim {
     mouth.fill(0);
     for (const o of list) for (let j = 0; j < mouth.length; j++) if (along[j] > o.a - s - 0.5 && along[j] < o.b - s + 0.5) mouth[j] = Math.max(mouth[j], o.w);
   }
-  /** base: how far out its last line runs; end: how sure it is that the road ends there. */
+  /** base: how far out its last line runs, a number or one for each step; end: how sure it is that the road ends there. */
   step(dt, base, end) {
-    const { dist, seen, offDist, offSeen, out, shut, glow, mouth } = this, n = dist.length, keep = 1 - ease(dt, KERB_TAU_S);
+    const each = typeof base === 'number' ? null : base, { dist, seen, offDist, offSeen, out, shut, glow, mouth } = this, n = dist.length, keep = 1 - ease(dt, KERB_TAU_S);
     this.show = approach(this.show, this.on ? 1 : 0, dt, FADE_IN_S);
     this.most = 0; let least = 1, whole = 0, dim = Infinity;
     for (let j = 0; j < n; j++) {
       offDist[j] *= keep; offSeen[j] *= keep; dist[j] = Math.max(0, dist[j] + offDist[j]); seen[j] = clamp(seen[j] + offSeen[j], 0, 1);
       shut[j] = end + (seen[j] - end) * this.show; glow[j] = seen[j] * this.show;
       if (mouth[j] > shut[j]) shut[j] = mouth[j];
+      if (each) base = each[j];
       out[j] = base + (dist[j] - base) * Math.max(glow[j], mouth[j]) + EDGE_OUT_M * shut[j];       // where the end is not seen the last line is what there is
       if (glow[j] > this.most) this.most = glow[j]; if (glow[j] < dim) dim = glow[j];
       if (shut[j] < least) least = shut[j]; if (shut[j] > whole) whole = shut[j];
@@ -187,11 +191,11 @@ export class RoadLines {
     this.lat = new Float64Array(n); this.slope = new Float64Array(n);     // the middle of our lane at `along`, now
     this.sin = new Float64Array(n); this.cos = new Float64Array(n);
     this.off = new Float64Array(n);                                       // what is left of the way over to it
-    this.px = new Float64Array(n + 2); this.py = new Float64Array(n + 2); this.ph = new Float64Array(n + 2);
+    for (const name of ['px', 'py', 'ph']) this[name] = new Float64Array(n + CORNERS_MOST);
     for (const rim of this.rims) rim.room(n);
   }
   reset() {
-    this.count = 0; this.on = false; for (const rim of this.rims) rim.reset(); this.off.fill(0); this.width = this.wide = 3.4; this.show = 0; this.tracks = []; this.openings.clear(); this.finish.clear(); this.cuts = 0; this.end = null; this.whole = true;
+    this.count = 0; this.on = false; for (const rim of this.rims) rim.reset(); this.off.fill(0); this.width = this.wide = 3.4; this.show = 0; this.tracks = []; this.openings.clear(); this.finish.clear(); this.cuts = 0; this.end = null; this.whole = true; this.ended = false; this.driven = 0;
     this.solids = 0; this.dashes = 0; this.left = 0; this.right = 1; this.strokes.length = 0;
   }
 
@@ -254,7 +258,7 @@ export class RoadLines {
       let o = this.tracks.find((k) => k.place === l.place);
       if (!o) { o = { place: l.place, alpha: 0, past: null, beyond: false, target: 0, edge: 0, ends: false, on: true, looks: [] }; o.edge = l.edge ? 1 : 0; this.tracks.push(o); }
       o.on = true; o.target = clamp(finite(l.alpha, 1), 0, 1); o.ends = l.edge === true;
-      this.look(o, l.style, l.color);
+      this.look(o, l.style, l.color, grounded(laneEnds(l), (x) => x + pose.s, wide));
     }
     this.tracks.sort((a, b) => a.place - b.place);
     // where no line is drawn, where no kerb is, and where our road ends
@@ -288,21 +292,64 @@ export class RoadLines {
     rim.lay(j, i, kx[i + 1] - kx[i], (along[j] - kx[i]) / (kx[i + 1] - kx[i]));
   }
   /** What a line looks like: the last of its looks, coming in over the one before it. While that is still to be seen another change has to
-   * wait, the last one that was asked for (o.next): however often a line changes, there are two at most, and it ends as it was last told. */
-  look(o, style, color) {
+   * wait, the last one that was asked for (o.next): however often a line changes, there are two at most, and it ends as it was last told.
+   * ends: where it begins, ends and runs aside, on the ground (lane_ends.js grounded), null: all along in its place. */
+  look(o, style, color, ends = null) {
     const now = o.looks[o.looks.length - 1];
     o.next = null;
-    if (now?.style === style && now.color === color) return;
-    if (now && comes(now.w) < 1) { o.next = { style, color }; return; }
+    if (now?.style === style && now.color === color && sameEnds(now.ends, ends)) { now.ends?.hear(ends); return; }
+    if (now && comes(now.w) < 1) { o.next = { style, color, ends }; return; }
     if (now) now.w = 1;
-    o.looks = now ? [now, { style, color, w: 0 }] : [{ style, color, w: 1 }];
+    const one = { style, color, w: now ? 0 : 1, ends: ends && new LaneEnds(ends) };
+    o.looks = now ? [now, one] : [one];
   }
   /** Once a drawn frame. */
   lookOn(o, dt, fade) {
     const now = o.looks[o.looks.length - 1];
     now.w = approach(now.w, 1, dt, fade);
-    if (o.next) this.look(o, o.next.style, o.next.color);
+    for (const look of o.looks) if (look.ends) { look.ends.step(dt); this.ended = true; }
+    if (o.next) this.look(o, o.next.style, o.next.color, o.next.ends);
     if (now.w >= 1 && o.looks.length > 1 && o.looks[1] === now) o.looks = [now];
+  }
+
+  // --- lines that begin, end or run aside (ended: there are any just now) ---
+  /** Metres along the road at the middle's step j, and of what is x metres ahead. */
+  markOn(j) { return this.along[j] + this.driven; }
+  markOf(x) { return x + this.driven; }
+  /** How far ahead is what lies `mark` metres along the road. */
+  ahead(mark) { return mark - this.driven; }
+  /** Line o there: [lanes to the right of the middle of our lane, as its place counts them, how much of it there is]. */
+  lies(o, mark) {
+    const last = o.looks.length - 1, { w } = o.looks[last];
+    let aside = 0, part = 0;
+    o.looks.forEach(({ ends }, k) => { const much = (k < last ? 1 - w : last ? w : 1) * (ends ? ends.part(mark) : 1); part += much; if (ends) aside += much * ends.aside(mark); });
+    return [o.place + (part > 0 ? aside / part : 0), part];
+  }
+  /** The place of the outermost line there is on that side (-1 left, 1 right) `mark` metres along the road: what `left` and `right` are for a
+   * road whose lines all go on. */
+  outer(side, mark) {
+    const own = side < 0 ? 0 : 1, { tracks } = this;
+    let out = own;
+    for (let k = 0; k < tracks.length; k++) {
+      const o = tracks[side < 0 ? tracks.length - 1 - k : k];
+      if (side < 0 ? o.place > own : o.place < own) continue;
+      const [at, part] = this.lies(o, mark), much = o.alpha * (1 - o.past) * part;
+      out += ((o.place === own ? at : side < 0 ? Math.min(out, at) : Math.max(out, at)) - out) * much;
+    }
+    return out;
+  }
+  /** Whether there is lane n (0: ours, 1: the one to its right) `mark` metres along the road; the ones beside ours are, unless a line says so. */
+  hasLane(n, mark) {
+    const side = n < 0 ? -1 : 1, out = this.outer(side, mark);
+    if (!n || (side < 0 ? n >= out - 0.5 : n + 1 <= out + 0.5)) return true;
+    return Math.abs(n) === 1 && !this.tracks.some((o) => (side < 0 ? o.place <= 0 : o.place >= 1) && o.looks.some((look) => look.ends));
+  }
+  /** Metres from the middle to where the road's last line runs on a rim's side: one number, or one for each step. */
+  last(rim) {
+    if (!this.ended) return rim.side * this.offset(rim.side < 0 ? this.left : this.right);
+    const out = rim.last?.length === this.n ? rim.last : rim.last = new Float64Array(this.n);
+    for (let j = 0; j < this.n; j++) out[j] = rim.side * this.offset(this.outer(rim.side, this.markOn(j)));
+    return out;
   }
 
   /** Returns whether there is anything to draw. */
@@ -313,7 +360,7 @@ export class RoadLines {
       this.off[j] *= keep; this.lat[j] += this.off[j];
       this.cos[j] = 1 / Math.sqrt(1 + this.slope[j] * this.slope[j]); this.sin[j] = this.slope[j] * this.cos[j];
     }
-    this.width += (this.wide - this.width) * ease(dt, WIDTH_TAU_S);
+    this.width += (this.wide - this.width) * ease(dt, WIDTH_TAU_S); this.driven = ego.s; this.ended = false;
     for (const o of this.tracks) {
       o.alpha = approach(o.alpha, o.on ? o.target : 0, dt, FADE_IN_S);
       o.edge = approach(o.edge, o.ends ? 1 : 0, dt, FADE_IN_S);
@@ -326,7 +373,7 @@ export class RoadLines {
     this.stretches(ego.s, ends);
     this.plan();
     this.cuts = runsWithout(this.runs, [...ends], ego.s, this.near);
-    for (const rim of this.rims) { rim.cut(dt, ego.s, this.near, this.along, ends); rim.step(dt, rim.side * this.offset(rim.side < 0 ? this.left : this.right), rim.end); }
+    for (const rim of this.rims) { rim.cut(dt, ego.s, this.near, this.along, ends); rim.step(dt, this.last(rim), rim.end); }
     this.whole = !ends.length && this.rims[0].whole && this.rims[1].whole;
     this.end = ends.length ? ends.reduce((p, o) => (o.w > p.w ? o : p)) : null;
     if (this.end) this.end = { x: this.end.a - ego.s, w: this.end.w };
@@ -337,8 +384,12 @@ export class RoadLines {
   within(o, dt) {
     if (o.place === 0 || o.place === 1) { o.past = 0; o.beyond = false; return; }
     const rim = this.rims[o.place < 0 ? 0 : 1], out = Math.abs(this.offset(o.place)), { along, n } = this;
+    const bent = o.looks.some((look) => look.ends);
     let sum = 0, whole = 0;
-    for (let j = 0; j < n && along[j] < PAST_NEAR_M; j++) if (along[j] >= 0) { sum += (rim.dist[j] - out) * rim.glow[j]; whole += rim.glow[j]; }
+    for (let j = 0; j < n && along[j] < PAST_NEAR_M; j++) if (along[j] >= 0) {
+      if (bent) { const [at, part] = this.lies(o, this.markOn(j)), much = rim.glow[j] * part; sum += (rim.dist[j] - rim.side * this.offset(at)) * much; whole += much; continue; }
+      sum += (rim.dist[j] - out) * rim.glow[j]; whole += rim.glow[j];
+    }
     if (whole < 1) o.beyond = false; else o.beyond = sum / whole < (o.beyond ? WITHIN_M : PAST_M);
     o.past = o.past === null ? +o.beyond : approach(o.past, o.beyond ? 1 : 0, dt, FADE_IN_S);
   }
@@ -359,11 +410,11 @@ export class RoadLines {
   plan() {
     const { strokes, tracks, solid, shape: { aside } } = this;
     strokes.length = 0;
-    const add = (color, alpha, off, dashed, part) => {
+    const add = (color, alpha, off, dashed, part, ends) => {
       if (aside) alpha *= aside(off);
       if (alpha < 0.01) return;
       const o = this.pool[strokes.length] ||= {};
-      o.color = color; o.alpha = Math.round(alpha * 100) / 100; o.off = off; o.dashed = dashed; o.part = part; o.drawn = false;
+      o.color = color; o.alpha = Math.round(alpha * 100) / 100; o.off = off; o.dashed = dashed; o.part = part; o.ends = ends; o.drawn = false;
       strokes.push(o);
     };
     for (let i = 0; i < this.solids; i += 3) {
@@ -376,7 +427,7 @@ export class RoadLines {
         for (let k = 0; k <= last; k++) {
           if ((k < last) !== old) continue;
           const look = o.looks[k], alpha = o.alpha * (1 - o.past) * part * (old ? look.w * leaves(w) : last ? comes(w) : 1);
-          for (const [side, dashed] of PARTS[look.style]) add(look.color, alpha, off + side, dashed, part);
+          for (const [side, dashed] of PARTS[look.style]) add(look.color, alpha, off + side, dashed, part, look.ends);
         }
       }
     }
@@ -394,18 +445,34 @@ export class RoadLines {
     const out = new Map(), add = (off, w) => out.set(off, Math.min(1, (out.get(off) || 0) + w));
     let rest = 1;
     for (const { place: at, alpha, looks } of this.tracks) {
-      if (at !== place) continue;
+      if (at !== place && !looks.some((look) => look.ends)) continue;
       const last = looks.length - 1, { w } = looks[last];
-      looks.forEach((look, k) => { for (const [side] of PARTS[look.style]) add(side, alpha * (k < last ? look.w * leaves(w) : last ? comes(w) : 1)); });
-      rest *= 1 - alpha;
+      let gone = 0;
+      looks.forEach((look, k) => {
+        const here = this.beside_(look, at - place);
+        gone += (k < last ? 1 - w : last ? w : 1) * (1 - here);
+        if (here > 0) for (const [side] of PARTS[look.style]) add(side, alpha * here * (k < last ? look.w * leaves(w) : last ? comes(w) : 1));
+      });
+      rest *= 1 - alpha * (1 - gone);
     }
     if (rest > 0.01) add(0, rest);
     return [...out].map(([side, w]) => [this.offset(place) + side, w]);
   }
+  /** How much of a look runs beside our car in the place `off` lanes to the left of its own. */
+  beside_({ ends }, off) {
+    if (!ends) return off ? 0 : 1;
+    const mark = this.markOf(0);
+    return ends.part(mark) * (1 - smooth(Math.abs(off + ends.aside(mark)), 0.1, 0.4));
+  }
   /** Metres to the right of the middle of our lane at a place (0: our left line, 1: our right line). */
   offset(place) { return (place - 0.5) * this.width; }
-  /** Adds to ctx's path what lies between two offsets from `from` to `to` metres along the middle. */
-  trace(ctx, vp, from, to, d0, d1) {
+  /** Adds to ctx's path what lies between two offsets from `from` to `to` metres along the middle; ends: beside a line that has some. */
+  trace(ctx, vp, from, to, d0, d1, ends = null) {
+    if (ends) {
+      const [a, b] = this.within_(ends, from, to), d = (off) => (j) => off + ends.aside(this.markOn(j)) * this.width;
+      if (b - a > 0.02) this.betweenRun(ctx, vp, d(d0), d(d1), a, b);
+      return;
+    }
     const { along, n } = this;
     let a = 1, b;
     while (a < n - 1 && along[a] <= from) a++;
@@ -508,15 +575,32 @@ export class RoadLines {
   /** One stroke with all its stretches. */
   stroke(ctx, vp, o) {
     const list = o.dashed ? this.dash : this.solid, n = o.dashed ? this.dashes : this.solids, width = this.shape.width[o.dashed ? 'dashed' : 'solid'];
-    for (let i = 0; i < n; i += 3) if (list[i + 2] === o.part && list[i + 1] > list[i]) this.strokeRun(ctx, vp, o.off, list[i], list[i + 1], width);
+    for (let i = 0; i < n; i += 3) if (list[i + 2] === o.part && list[i + 1] > list[i]) this.strokeRun(ctx, vp, o.off, list[i], list[i + 1], width, o.ends);
   }
-  strokeRun(ctx, vp, off, from, to, width) {
+  /** Where between `from` and `to` metres ahead there is anything of a line with such ends. */
+  within_(ends, from, to) { return [Math.max(from, this.ahead(ends.at[0])), Math.min(to, this.ahead(ends.at[1]))]; }
+  strokeRun(ctx, vp, off, from, to, width, ends = null) {
+    if (ends) {
+      const { px, py, ph, along, n } = this, places = [];
+      [from, to] = this.within_(ends, from, to);
+      if (to - from < 0.02) return;
+      places.push(from, to); for (const x of along) if (x > from && x < to) places.push(x);
+      for (const mark of ends.corners()) { const x = this.ahead(mark); if (x > from && x < to) places.push(x); }
+      places.sort((a, b) => a - b);
+      const m = Math.min(places.length, px.length);
+      for (let k = 0, i = 1; k < m; k++) { while (i < n - 1 && along[i] < places[k]) i++; this.point(vp, off + ends.aside(this.markOf(places[k])) * this.width, places[k], i, k, width); }
+      this.ribbon(ctx, px, py, ph, m);
+      return;
+    }
     const { px, py, ph, along } = this, last = this.n - 1;
     let a = 1, m = 0;
     while (a < last && along[a] <= from) a++;
     this.point(vp, off, from, a, m++, width);
     for (; a < last && along[a] < to; a++) this.point(vp, off, along[a], a, m++, width);
     this.point(vp, off, to, a, m++, width);
+    this.ribbon(ctx, px, py, ph, m);
+  }
+  ribbon(ctx, px, py, ph, m) {
     ctx.moveTo(px[0] - ph[0], py[0]);
     for (let k = 1; k < m; k++) ctx.lineTo(px[k] - ph[k], py[k]);
     for (let k = m - 1; k >= 0; k--) ctx.lineTo(px[k] + ph[k], py[k]);
@@ -765,7 +849,7 @@ export class RoadPaint {
         const near = x0 < FRONT_M + ARROW_AHEAD_M + (m.under > 0 ? 1 : 0) && Math.abs((y0 + y1) / 2 - middle((x0 + x1) / 2)) < ARROW_BESIDE_M;
         m.under = approach(m.under, near ? 1 : 0, dt, ARROW_FADE_S);
       }
-      const alpha = m.alpha * m.vis * (1 - m.under);
+      const alpha = m.alpha * m.vis * (1 - m.under) * (m.kind === 'hatch' ? HATCH : 1);
       if (alpha < 0.01 || x1 < ROAD_NEAR_M || x0 > SCENE_FAR_M) continue;
       out.push({ kind: m.kind, color: m.color, alpha, pts: m.out, x0, x1, y0, y1 });
     }

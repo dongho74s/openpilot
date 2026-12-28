@@ -12,7 +12,7 @@ import { PRETTY_SERVICES, RAW_SERVICES, TraverseLiveLink, eventTime } from "../s
 import "../js/realtime/raw_capnp.js";
 
 // Real cereal bytes from pycapnp with this repository's schema (2026-12-28).
-const OTHERS_BASE64 = "AAAAACMAAAAAAAAAAgABAADyBSoBAAAAhgAAAAAAAAAAAAAABQANAGMAAAABAAAAgAELJwEAAAAAAEBAAAAAAAAAAAAAAAAAADAaHgEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAZwAAABAAAAADAAAAcBEBAAEAAAAAAAJCAABgwAAAREEAAAA/BwAAAAMAAAAAAAxBAACIQAAAAL8AAKC/CAAAAAAAAAAAAMA/AAAAAAAAAAAAAAAACQAAAAIAAAAAAKBBAAAAQAAAoEAAAAAA";
+const OTHERS_BASE64 = "AAAAACMAAAAAAAAAAgABAADyBSoBAAAAhgAAAAAAAAAAAAAABQANAGMAAAABAAAAgAELJwEAAAAAAEBAAAAAAAAAAAAAAAAAADAaHgEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAZwAAABAAAAADAAAAcBEBAAEAAQAAAAJCAABgwAAAREEAAAA/BwAAAAMAAAAAAAxBAACIQAAAAL8AAKC/CAAAAAAA/wAAAMA/AAAAAAAAAAAAAAAACQAAAAIAAAAAAKBBAAAAQAAAoEAAAAAA";
 const ROAD_MARKS_BASE64 = "AAAAADoAAAAAAAAAAgABAADyBSoBAAAAhgAAAAAAAAAAAAAABAAFAAcAAAABBAIAgAELJwEAAAAAAEhBAAAAvgAAWEAAAAAAJQAAAE8AAABxAAAAZwAAAKEAAAA3AAAABQAAAEQAAAARAAAAFAAAAAAAIMEAAIA+AAAAAAAAAD4AAEhCAAAAPwAAyEIAAABAAACcQQAAxEEMAAAAAgABAAMAAAAAAAAAAABAPwAAAAAZAAAARAAAAHARAQABAAEAAACAPwAAAAAdAAAANAAAAAkAAAADAAIAAAAAPwAAAAAdAAAANAAAAAAAoEEAAEDAAADAQQAAQMAAAMBBAAAgwAAAoEEAACDAAACIQQAAYMAAAIxBAABgwAAAjEEAAGBAAACgQAAAgL8AAMBAAAAAAAAA4EAAAIC/GAAAAAIAAAD9AQAAAAAAAAAAAD8AAAAA/wACAAEAAAAAAIA/AAAAAAAAAQAAAAAAAACAPwAAAAABAAMAAAAAAAAAgD8AAAAAAgAEAAIAAAAAAIA+AAAAAAMBAAAAAAAAAACAPwAAAAAIAAAAAwAAACwBAAAAAEhBAADgP83MTD8AAIA/AQAAAC0BAAAAAEDAAACowAAAID8AAAA/AAAAAA==";
 const BARE_BASE64 = "AAAAAA0AAAAAAAAAAgABAADyBSoBAAAAhgAAAAAAAAAAAAAABAAFAAAAAAABAAAAAAAAAAAAAAAAAEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";      // five lane lines, two posts, lane 2 of 4
 const PLAN_BASE64 = "AAAAACQAAAAAAAAAAgABAADyBSoBAAAAFwAAAAAAAAAAAAAAGQAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";      // trafficState 1, signalObservationColor 2
@@ -75,6 +75,9 @@ const crosswalk = (at, n = 7) => Array.from({ length: n }, (_, i) => ({ id: 10 +
 
 test("roadMarks, the plan's light and the navigation's seconds decode from the comma's own bytes", () => {
   const got = receive([["roadMarks", ROAD_MARKS_BASE64], ["longitudinalPlan", PLAN_BASE64], ["carrotNavi", NAVI_BASE64]]);
+  // written before a line could begin, end or bend: that is not read out of the line after it
+  assert.ok(got.roadMarks.lines.length > 1);
+  for (const { begin, end, bends } of got.roadMarks.lines) assert.deepEqual([begin, end, [...bends]], [0, 0, []]);
   const rm = got.roadMarks;
   assert.deepEqual([rm.valid, rm.speed, rm.yawRate, Number(rm.timestampEof)], [true, 12.5, -0.125, 4950000000]);
   assert.deepEqual(rm.marks.map((m) => [m.id, m.kind, m.color, m.alpha, m.xy.length]), [[3, "crosswalk", "white", 0.75, 8], [70000, "stopLine", "yellow", 1, 6], [9, "symbol", "blue", 0.5, 6]]);
@@ -92,8 +95,9 @@ test("roadMarks, the plan's light and the navigation's seconds decode from the c
     [70001, 0.75, [10, -9, 14, -10, 15, -14], [30, -9, 26, -10, 25, -14], true, [8, 0, 32, 0.5]], [2, 1, [20, 9, 22, 12], [32, 9, 30, 12], false, []]]);
   assert.deepEqual([[...met.leftOpen], [...met.rightOpen], met.roadEnd], [[10.5, 1000], [20, 32.5, 40, 1000], 53.25]);
   const seen = receive([["roadMarks", OTHERS_BASE64]]).roadMarks;
-  assert.deepEqual([Number(seen.othersEof), seen.others.map((o) => [o.id, o.kind, o.x, o.y, o.speed, o.across])],
-    [4800000000, [[70000, "truck", 32.5, -3.5, 12.25, 0.5], [7, "ped", 8.75, 4.25, -0.5, -1.25], [8, "car", 1.5, 0, 0, 0], [9, "moto", 20, 2, 5, 0]]]);
+  assert.deepEqual([Number(seen.othersEof), seen.others.map((o) => [o.id, o.kind, o.x, o.y, o.speed, o.across, o.faces])],
+    [4800000000, [[70000, "truck", 32.5, -3.5, 12.25, 0.5, 1], [7, "ped", 8.75, 4.25, -0.5, -1.25, 0], [8, "car", 1.5, 0, 0, 0, -1], [9, "moto", 20, 2, 5, 0, 0]]]);
+  for (const old of [rm, ends, met]) assert.equal(Number(old.othersEof), 0, "from a comma that does not know of them yet: what lies behind is no time");
   const bare = receive([["roadMarks", BARE_BASE64]]).roadMarks;
   assert.deepEqual([bare.valid, bare.speed, bare.laneCount, bare.laneWidth, bare.lines?.length ?? 0, bare.center?.length ?? 0, bare.posts?.length ?? 0], [true, 3, 0, 0, 0, 0, 0]);
   assert.deepEqual([got.longitudinalPlan.trafficState, got.longitudinalPlan.signalObservationColor], [1, 2]);
