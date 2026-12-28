@@ -155,6 +155,30 @@ def test_a_road_that_hardly_bends_leaves_the_camera_as_it_is():
   assert C.bend_turn(arc(12.0), 3.0, 6.0) == 0.0                              # a way that is hardly told
 
 
+def test_when_we_crawl_into_a_bend_the_camera_goes_no_further_round():
+  view = C.AutoView()
+  now, turns = 0.0, []
+  for n in range(240):                       # 5 m/s, down to 2 in a second, and on like that
+    t, now = n / 20.0 - 6.0, now + 0.05
+    mps = min(5.0, max(2.0, 5.0 - 3.0 * t))
+    view.update(now, mps * 3.6, turn=C.bend_turn(arc(10.0), 30.0, mps) if mps < 2.9 else 0.0)
+    turns.append((mps, view.bend.value))
+  slow = [turn for mps, turn in turns if mps <= C.BEND_MPS[0]]
+  assert len(slow) > 40 and max(slow) - slow[0] < math.radians(0.5)
+
+
+def test_a_lane_change_turns_the_camera_no_more_than_the_road_does():
+  for mps, seconds in ((8.0, 3.5), (12.0, 4.0), (5.0, 4.0)):
+    for t in np.arange(-0.5, seconds, 0.1):
+      def way(s, t=t, mps=mps, seconds=seconds):
+        at = np.clip((t + s / mps) / seconds, 0.0, 1.0), min(1.0, max(0.0, t / seconds))
+        a, b = (3.4 * v * v * (3.0 - 2.0 * v) for v in at)
+        lean = 3.4 * 6.0 * at[1] * (1.0 - at[1]) / seconds / mps
+        return s * math.cos(lean) + (a - b) * math.sin(lean), (a - b) * math.cos(lean) - s * math.sin(lean)
+      assert C.bend_turn(way, 60.0, mps, changing=True) == 0.0
+  assert C.bend_turn(arc(12.0), 30.0, 6.0, changing=True) == C.bend_turn(arc(12.0), 30.0, 6.0) != 0.0       # a turn into another road is one
+
+
 def test_when_it_waits_in_a_bend_it_keeps_its_turn_a_moment_and_a_way_that_flickers_does_not_shake_it():
   view = C.AutoView()
   now, turned = bent(view, arc(12.0), 6.0, 5.0)

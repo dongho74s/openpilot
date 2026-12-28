@@ -47,6 +47,7 @@ PED_MPS = 0.4
 WALK_MAX_MPS = 3.5
 ZONE_S = 0.1
 ZONE_GAP_S = 0.5             # a lamp that goes out for less than this tells of the same one
+ZONE_OVER_RATE = 3.0
 ZONE_CLEAR_M = 2.6           # he is no nearer beside us than that: while we change lanes the middle of his lane is
 ZONE_M, ZONE_COVER_M = (-8.4, -3.2, 0.6), 14.0       # his rear: coming from behind, beside us, going ahead
 ZONE_ROOM_M = 9.0, 2.2       # the lamp says nothing of where he is: as far from there it may still be him
@@ -168,6 +169,8 @@ class Traffic:
     self.aside = 0.0                          # how far to the right of the camera's the radar's places are
     self.zone_x: list[float | None] = [None, None]       # who is in our blind spots, left and right, as far as only their lamps know him
     self.zone_count = [0, 0]
+    self.zone_over = [0.0, 0.0]            # m to the right that he still is of where the next lane is now: we have just gone over a line
+    self.zone_lanes = 0
     self.zone_lit = [-math.inf, -math.inf]
 
   def update(self, state, told, motion: Motion, ground: Ground, dt: float) -> list[Seen]:
@@ -199,6 +202,8 @@ class Traffic:
     """A blind spot's lamp tells that there is somebody, and how fast he closes in, but not where: beside us then, in the middle of
     his lane. The same rule as cluster_layout2._bsm_candidates. (name, x, y, how fast he closes in)"""
     out = []
+    lanes, self.zone_lanes = ground.shifted - self.zone_lanes, ground.shifted
+    self.zone_over = [(over + lanes * ground.width if abs(lanes) == 1 else 0.0 if lanes else over) * math.exp(-ZONE_OVER_RATE * dt) for over in self.zone_over]
     for i, name in enumerate(("left", "right")):
       sign, said = (-1.0, 1.0)[i], getattr(state, f"{name}_blindspot_state", "none")
       beside = [track for track in self.tracks if 1.6 < sign * track.place[1] < 6.0 and -9.0 < track.place[0] < ZONE_COVER_M]
@@ -222,7 +227,7 @@ class Traffic:
       x = x + closing * dt if moves or said == "leaving" else x + (ZONE_M[1] - x) * L2.ease(dt, L2.BSM_BESIDE_TAU_S)
       self.zone_x[i] = x = max(ZONE_M[0], min(max(ZONE_M[2], start), x))
       middle = float(ground.middle_at(x)) + sign * ground.width if ground.known > 0.5 else sign * L2.BSM_LANE_M
-      out.append((f"{name}{self.zone_count[i]}", x, sign * max(ZONE_CLEAR_M, sign * middle), closing))
+      out.append((f"{name}{self.zone_count[i]}", x, sign * max(ZONE_CLEAR_M, sign * (middle + self.zone_over[i])), closing))
     return out
 
   def _words(self, state, told, zones):
@@ -484,6 +489,7 @@ class Traffic:
     x, y = track.at(t)
     x, y = self.motion.pose.sight(x + float(track.off[0]), y + float(track.off[1]))
     road = ground.road_at(x, y) if ground.known > 0.5 and track.kind != "ped" else None
+    zone = track.zone_t > max(track.radar_t, track.camera_t, track.lead_t)      # only the lamp of a blind spot tells of him: always of the lane beside us
     ahead = aside = 0.0
     if road is None:
       track.lane = track.over_since = None
@@ -499,7 +505,7 @@ class Traffic:
       elif t - track.over_since > LANE_OVER_S:
         track.lane, track.over_since = lane, None
       mine = track.lane + ground.shifted
-      if FAMILY[track.kind] == "vehicle" and ground.has_lane(mine) and self._runs_along(track, turn):
+      if FAMILY[track.kind] == "vehicle" and ground.has_lane(mine) and self._runs_along(track, turn) and not zone:
         middle = mine * ground.width
         want = max(middle - LANE_IN_M, min(middle + LANE_IN_M, off)) - off
         ahead, aside = float(right[0]) * want, float(right[1]) * want
@@ -508,7 +514,10 @@ class Traffic:
     if track.vis <= 0.0:
       track.pull = Spring(ahead), Spring(aside)
     ahead, aside = (spring.to(want, PULL_RATE, dt) for spring, want in zip(track.pull, (ahead, aside), strict=True))
-    track.place = x + ahead * c - aside * s, y + ahead * s + aside * c
+    x, y = x + ahead * c - aside * s, y + ahead * s + aside * c
+    if zone and x < ZONE_M[2] + 5.0:
+      y = math.copysign(max(abs(y), ZONE_CLEAR_M), y)
+    track.place = x, y
     self._turn(track, road[1] if road is not None else 0.0, dt)
 
   def _runs_along(self, track: Track, turn: float) -> bool:

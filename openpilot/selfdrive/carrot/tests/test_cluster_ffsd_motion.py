@@ -1041,7 +1041,7 @@ def changing(to, told="model", back=False, seconds=4.0, speed=15.0, cars=None, *
     lines = {line.uid: (float(np.interp(5.0, np.maximum.accumulate(ground.q[:, 0]), ground.q[:, 1] + drawn[line.row])), line.seen) for line in ground.lines}
     out.append((t, side(at), lean(at), lines, ground.shifted))
     if cars is not None:
-      cars += [(car.x, car.y, car.alpha) for car in drive.scene.cars]
+      cars.append([(car.x, car.y, car.alpha) for car in drive.scene.cars])
   return out
 
 
@@ -1059,18 +1059,114 @@ def test_the_lines_go_by_to_the_other_side_while_we_change_lanes(to, told):
   assert max(steps) < 0.12                          # 2.4 m/s
 
 
+@pytest.mark.parametrize("told, speed", [("model", 5.0), ("model", 6.0), ("model", 15.0), ("model", 25.0), ("driver", 8.0), ("driver", 15.0), ("driver", 25.0)])
 @pytest.mark.parametrize("to", [1, -1])
-def test_a_lane_change_that_is_given_up_leaves_the_road_where_it_was(to):
-  frames = changing(to, back=True)
+def test_a_lane_change_that_is_given_up_leaves_the_road_where_it_was(to, told, speed):
+  frames = changing(to, told, back=True, speed=speed)
   assert not any(frame[4] for frame in frames) and set(frames[-1][3]) >= {uid for uid, (_at, seen) in frames[0][3].items() if seen > 0.9}
 
 
+@pytest.mark.parametrize("lamp", [1, -1])
 @pytest.mark.parametrize("to", [1, -1])
-def test_who_is_in_the_blind_spot_is_not_drawn_into_our_car_while_we_change_lanes(to):
+def test_who_is_in_the_blind_spot_is_one_car_beside_ours_while_we_change_lanes(to, lamp):
   cars = []
-  changing(to, cars=cars, **{f"{'left' if to > 0 else 'right'}_blindspot": True})      # in the lane that we come from
-  beside = [-to * y for x, y, alpha in cars if alpha > 0.05 and x < 5.0]
-  assert len(beside) > 100 and min(beside) > 2.2
+  changing(to, cars=cars, **{f"{'left' if lamp < 0 else 'right'}_blindspot": True})
+  beside = [[lamp * y for x, y, alpha in frame if alpha > 0.05 and x < 5.0] for frame in cars]
+  assert sum(map(len, beside)) > 100 and max(map(len, beside)) == 1
+  assert min(y for frame in beside for y in frame) > 2.5
+  at = [frame[0] for frame in beside if frame]
+  assert max(abs(b - a) for a, b in zip(at, at[1:], strict=False)) < 0.35 and at[-1] == pytest.approx(3.4, abs=0.15)
+
+
+def bend(radius, speed, to=0, sure=0.95, told=False, signal=0, stds=(2.0, 2.0), seconds=8.0):
+  """Straight, and from 2 s on round a bend (radius: m, to the right). to: into the next lane from 3 s on, in 4 s. The signal burns from 0.5 s on.
+  -> at each frame: s, lanes that we are over, the middle of our lane 20 m ahead and where it is, the lines that are seen, the kerbs' alpha"""
+  width, drive, out = 3.4, Drive(speed), []
+  grid = 192.0 * (np.arange(33) / 32.0) ** 2           # the model's own places
+  start = drive.now + 1.5
+
+  def course(at):
+    turn = np.maximum(0.0, at) / radius
+    return np.stack([np.minimum(at, 0.0) + radius * np.sin(turn), radius * (1.0 - np.cos(turn))], axis=-1), turn
+
+  def side(t):
+    s = min(1.0, max(0.0, (t - 3.0) / 4.0))
+    return to * width * s * s * (3.0 - 2.0 * s)
+
+  def pose(t):
+    at = speed * (t - 2.0)
+    (x, y), turn = course(np.float64(at))
+    off, lean = side(t), math.atan2(side(t + 0.05) - side(t - 0.05), 0.1 * speed)
+    return np.array([x - math.sin(turn) * off, y + math.cos(turn) * off]), float(turn) + lean
+
+  def ahead(t, off):
+    here, turn = pose(t)
+    points, turns = course(speed * (t - 2.0) + np.linspace(-20.0, 170.0, 191))
+    points = points + off * np.stack([-np.sin(turns), np.cos(turns)], axis=-1) - here
+    c, n = math.cos(turn), math.sin(turn)
+    seen = points @ np.array([[c, -n], [n, c]])
+    keep = np.concatenate([[True], np.diff(np.maximum.accumulate(seen[:, 0])) > 0.01])
+    return np.interp(grid, seen[keep, 0], seen[keep, 1])
+
+  def sees(at):
+    t = at - 0.06 - start
+    lane = round(side(t) / width)
+    lines = [NS(x=grid.tolist(), y=ahead(t, (k - 1.5 + lane) * width).tolist()) for k in range(4)]
+    off = abs(side(t) - lane * width)
+    meta = NS(laneChangeState="laneChangeStarting" if told and 3.0 < t < 7.0 else "off", laneChangeDirection="right" if to > 0 else "left")
+    return model(probs=(0.0, sure, sure, 0.0) if off < 0.3 * width else (0.03,) * 4, laneLines=lines, meta=meta, stds=stds)
+  for _ in range(round((seconds + 1.5) * 20)):
+    t = drive.now + 0.05 - start
+    drive.turn = -(pose(t + 0.025)[1] - pose(t - 0.025)[1]) / 0.05
+    drive.run(0.05, state={"left_signal": signal < 0 and t > 0.5, "right_signal": signal > 0 and t > 0.5}, modelV2=sees)
+    ground = drive.scene.ground
+    at = drive.scene.motion.t - start
+    drawn = float(np.interp(20.0, np.maximum.accumulate(ground.q[:, 0]), ground.q[:, 1]))
+    real = float(np.interp(20.0, grid, ahead(at, round(side(at) / width) * width)))
+    out.append((t, ground.shifted, drawn, real, sum(line.seen > 0.5 for line in ground.lines), tuple(ground.kerb)))
+  return out
+
+
+@pytest.mark.parametrize("radius, speed", [(400.0, 25.0), (-400.0, 25.0), (60.0, 9.0), (-60.0, 9.0), (35.0, 6.0)])
+@pytest.mark.parametrize("signal", [1, -1])
+def test_with_the_signal_on_round_a_bend_we_stay_in_our_lane(signal, radius, speed):
+  for t, lanes, drawn, there, lines, _kerb in bend(radius, speed, signal=signal):
+    assert t < 0.0 or lanes == 0 and lines == 2 and abs(drawn - there) < 0.6, f"{t:.2f} s: {lanes} lanes, {lines} lines, {drawn:.2f} m for {there:.2f} m"
+
+
+@pytest.mark.parametrize("told", [True, False])
+@pytest.mark.parametrize("radius, speed", [(400.0, 25.0), (-400.0, 25.0), (120.0, 14.0), (-120.0, 14.0)])
+@pytest.mark.parametrize("to", [1, -1])
+def test_a_lane_change_in_a_bend_is_one_lane(to, radius, speed, told):
+  frames = bend(radius, speed, to=to, signal=to, told=told, seconds=11.0)
+  assert {lanes for _t, lanes, *_rest in frames} == {0, -to}
+  for t, _lanes, drawn, there, _lines, _kerb in frames:
+    off = drawn - there
+    assert min(abs(off - k * 3.4) for k in (-1, 0, 1)) < 1.3, f"{t:.2f} s: {drawn:.2f} m for {there:.2f} m"
+    assert t < 8.5 or abs(off) < 0.4, f"{t:.2f} s: {drawn:.2f} m for {there:.2f} m"
+
+
+@pytest.mark.parametrize("to", [0, 1])
+def test_the_kerbs_stay_while_the_signal_is_on(to):
+  frames = bend(1e6, 15.0, to=to, signal=1, told=bool(to), stds=(0.2, 0.2))
+  assert min(min(kerb) for t, *_rest, kerb in frames if t > 0.5) > 0.9
+
+
+def test_lines_that_are_seen_only_when_the_signal_is_on_already_are_drawn():
+  drive = Drive(15.0)
+  drive.run(2.0, modelV2=lambda t: model(probs=(0.0,) * 4, stds=(2.0, 2.0)))
+  drive.run(1.5, state={"right_signal": True}, modelV2=lambda t: model(stds=(2.0, 2.0)))
+  assert sum(line.seen > 0.9 for line in drive.scene.ground.lines) == 2
+
+
+def test_a_road_that_is_all_behind_us_is_not_kept():
+  drive = Drive(5.0)
+  drive.run(2.0)
+  drive.turn = 2.0
+  drive.run(0.8, modelV2=None)
+  drive.turn = 0.0
+  drive.run(1.0, state={"right_signal": True})
+  assert drive.scene.ground.known > 0.5 and sound(drive.scene.ground)
 
 
 def test_with_the_signal_left_on_the_lane_still_gets_its_width():

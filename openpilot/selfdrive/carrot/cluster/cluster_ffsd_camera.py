@@ -29,6 +29,7 @@ YAW_DEG = 4.0                       # to where the road or the turn signal goes;
 # into a bend that we drive it turns further, and so stands on the outside of it: as Reality View does
 BEND_LOOK_S, BEND_LOOK_M = 1.6, (6.0, 14.0)      # along our way, so far ahead
 BEND_GAIN, BEND_FREE_DEG, BEND_MOST_DEG = 1.7, 4.0, 40.0
+BEND_CHANGE_DEG = 12.0, 20.0                       # into the next lane: a way less to the side than that is no bend, more than that is one
 BEND_WAY_M = 4.0                                 # a way that is told no further than this says nothing
 BEND_MPS = 2.24, 4.47                            # slower than the first it keeps what it has, from the second on it follows
 BEND_STILL_MPS, BEND_STILL_S = 0.3, 0.8          # we stand: straight again
@@ -77,30 +78,30 @@ class Spring:
     return self.value
 
 
-def bend_turn(at, reach: float, mps: float) -> float:
-  """Radians to the right that the camera turns for the way ahead. at(s): the way (ahead, right) s metres along it; reach: as far as it is told."""
+def bend_turn(at, reach: float, mps: float, changing: bool = False) -> float:
+  """Radians to the right that the camera turns for the way ahead. at(s): the way (ahead, right) s metres along it; reach: as far as it is told;
+  changing: into the next lane, which takes the way to the side where the road does not bend."""
   if reach < BEND_WAY_M:
     return 0.0
   x, y = (float(v) for v in at(min(reach, max(BEND_LOOK_M[0], min(BEND_LOOK_M[1], BEND_LOOK_S * mps)))))
   most, free = math.radians(BEND_MOST_DEG), math.radians(BEND_FREE_DEG)
-  turn = max(-most, min(most, BEND_GAIN * math.atan2(y, max(x, 0.3))))
-  return math.copysign(max(abs(turn) - free, 0.0), turn)
+  way = math.atan2(y, max(x, 0.3))
+  turn = max(-most, min(most, BEND_GAIN * way))
+  share = between(((math.radians(BEND_CHANGE_DEG[0]), 0.0), (math.radians(BEND_CHANGE_DEG[1]), 1.0)), abs(way)) if changing else 1.0
+  return math.copysign(max(abs(turn) - free, 0.0), turn) * share
 
 
 class BendTurn:
   """What of bend_turn is seen, radians."""
 
   def __init__(self) -> None:
-    self.aim = self.value = self.still = 0.0
+    self.value = self.still = 0.0
 
   def step(self, to: float, mps: float, dt: float) -> float:
     self.still = self.still + dt if mps < BEND_STILL_MPS else 0.0
-    if self.still >= BEND_STILL_S:
-      self.aim = 0.0
-    else:
-      follow = max(0.0, min(1.0, (mps - BEND_MPS[0]) / (BEND_MPS[1] - BEND_MPS[0])))      # of it in a 20th of a second
-      self.aim += (to - self.aim) * (1.0 - (1.0 - follow) ** (dt * 20.0))
-    self.value += (self.aim - self.value) * (1.0 - math.exp(-dt / BEND_S))
+    follow = max(0.0, min(1.0, (mps - BEND_MPS[0]) / (BEND_MPS[1] - BEND_MPS[0])))          # slower than that it stays as far round as it is
+    to, follow = (0.0, 1.0) if self.still >= BEND_STILL_S else (to, follow)
+    self.value += (to - self.value) * (1.0 - math.exp(-dt * follow / BEND_S))
     return self.value
 
 
