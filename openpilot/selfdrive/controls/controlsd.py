@@ -23,6 +23,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature, get_l
                                                        lateral_accel_limit, lateral_jerk_limit, MAX_LATERAL_ACCEL_NO_ROLL, \
                                                        MAX_LATERAL_JERK
 from openpilot.selfdrive.controls.lib.min_distance_clamp import ClampSettings, ClampSteerCorrector, read_clamp_settings
+from openpilot.selfdrive.controls.lib.laneless_center import LanelessCenter, combine as combine_center, read_gain as read_center_gain
 from openpilot.selfdrive.controls.lib.gm_curve_hold import CameraCurve, GmCurveHold, camera_curve, model_lane_prob
 from openpilot.selfdrive.car.stock_lane_markings import lane_boottime_ns
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl, MIN_LATERAL_CONTROL_SPEED
@@ -120,6 +121,9 @@ class Controls:
     self.clamp_steer = ClampSteerCorrector()
     self.clamp_steer_ran = False
     self.clamp_settings = self.read_clamp_settings()
+    # laneless: a weak pull of the plan to the lane centre (laneless_center.py), LanelessCenterGain, 1 Hz, 0 = off
+    self.laneless_center = LanelessCenter()
+    self.laneless_center_gain = read_center_gain(self.params)
     # laneless: while the car's own camera still sees the curve, a passing drop of the model's curvature mid-curve is
     # held (gm_curve_hold.py, Traverse only: the car that publishes the camera's lane curvature), GmCurveHold, 1 Hz
     self.gm_curve_hold = GmCurveHold()
@@ -158,6 +162,7 @@ class Controls:
       self.lat_accel_limit_target = self.read_lat_accel_limit()
       self.lat_jerk_limit = self.read_lat_jerk_limit()
       self.clamp_settings = self.read_clamp_settings()
+      self.laneless_center_gain = read_center_gain(self.params)
       self.gm_curve_hold_enabled = self.read_gm_curve_hold()
     # a changed setting moves the limit gradually, so lowering it in a curve does not cut the request at once
     step = LAT_ACCEL_LIMIT_RATE * DT_CTRL
@@ -309,6 +314,9 @@ class Controls:
       model_ok = self.sm.valid['modelV2'] and self.sm.alive['modelV2']
       clamp_kappa = self.clamp_steer.update(model_v2, CS.vEgo, clamp_lane_changing, self.clamp_settings, usable=model_ok)
       self.clamp_steer_ran = True
+      center_kappa = self.laneless_center.update(model_v2, CS.vEgo, self.laneless_center_gain,
+                                                 clamp_lane_changing or CS.steeringPressed, time.monotonic(), usable=model_ok)
+      clamp_kappa = combine_center(clamp_kappa, center_kappa)
       new_desired_curvature = smooth_value(model_v2.action.desiredCurvature + clamp_kappa, self.desired_curvature, 0.1)
       # a drop of the filtered request in the middle of a curve may not go below what the car's camera still sees
       # (a ramp split misread in rain, 2026-12-16); not in a lane change or with a blinker, never against the clamp
@@ -322,6 +330,8 @@ class Controls:
     if not self.clamp_steer_ran:
       # not steering laneless: no correction, but the lane change hold-off and the alert's end keep their history
       self.clamp_steer.update(model_v2, CS.vEgo, clamp_lane_changing, self.clamp_settings, usable=False)
+      self.laneless_center.update(model_v2, CS.vEgo, self.laneless_center_gain, clamp_lane_changing or CS.steeringPressed,
+                                  time.monotonic(), usable=False)
       self.gm_curve_hold.reset()
 
     # FrogPilot keeps the lateral acceleration limit (3.0 m/s^2, LateralAccelLimit) at every speed

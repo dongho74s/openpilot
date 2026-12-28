@@ -251,7 +251,7 @@ Carrot Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
 | 세부 구역 | 파라미터 | 용도 |
 |---|---|---|
 | ONNX 차선·BSD | `ShareData`, `OnnxBsdEnabled`, `OnnxLaneThreshold`, `OnnxLaneIntervalMs`, `OnnxBsdThreshold`, `OnnxBsdSmoothingMs`, `OnnxBsdIntervalMs` | 차선 종류 인식과 별도 카메라 BSD 실행 및 세부 조정 |
-| 중앙 보정 | `PathOffset`, `CameraYawTrimDeg`, `ClampEnable`, `GmCurveHold`, `ClampMinDistLane`, `ClampMinDistEdge`, `ClampSteerGain`, `ClampSteerAlert` | 레인모드 경로의 좌우 위치, 카메라 YAW 미세 보정, 차선·도로경계 최소거리 클램프(레인모드·레인리스), 커브 중 순정 카메라 곡률로 버티기(트래버스 레인리스) |
+| 중앙 보정 | `PathOffset`, `CameraYawTrimDeg`, `ClampEnable`, `GmCurveHold`, `ClampMinDistLane`, `ClampMinDistEdge`, `ClampSteerGain`, `ClampSteerAlert`, `LanelessCenterGain` | 레인모드 경로의 좌우 위치, 카메라 YAW 미세 보정, 차선·도로경계 최소거리 클램프(레인모드·레인리스), 커브 중 순정 카메라 곡률로 버티기(트래버스 레인리스) |
 | 조향감 | `SteerActuatorDelay`, `LatSmoothSec`, `LatSuspendAngleDeg`, `CustomSR`, `SteerRatioRate`, `LateralAccelLimit`, `LatJerkMax` | 조향 시점, 평활화, 일시중지 각도, 조향비, 횡가속도·횡저크 상한 |
 | [차로 변경](lane-change.md)·자동 턴 | `LaneChangeNeedTorque`, `LaneChangeDelay`, `LaneChangeMinSpeed`, `LaneChangeBsd`, `TraversePassNudge`, `LaneChangeFastCarWarn`, `LaneLineCheck`, `BlinkerLatchedTurn`, `LaneChangeLeverWait`, `AutoTurnControl`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange` | 차로 변경 진입 조건, 뒤 빠른 차 경고와 ATC 동작 |
 | 레인모드 | `LatMpcPathCost`, `LatMpcMotionCost`, `LatMpcAccelCost`, `LatMpcJerkCost`, `LatMpcSteeringRateCost`, `LatMpcInputOffset`, `UseLaneLineSpeed`, `UseLaneLineCurveSpeed`, `AdjustLaneOffset` | 레인모드 MPC 가중치와 차선 사용 조건 |
@@ -276,6 +276,7 @@ Carrot Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
   - 보정은 횡가속 1.5m/s²와 곡률 0.02를 넘지 않습니다. 커질 때는 초당 곡률 0.01, 줄어들 때는 초당 0.005보다 빠르게 바뀌지 않습니다. 이번 프레임이 반대쪽으로 넘었으면 줄어들 때도 0.01입니다.
   - 상한까지 걸리는 시간은 속도와 넘은 거리에 따라 다릅니다. 넘은 거리가 상한을 넉넉히 넘길 만큼 크면(예: 2m) 이 속도 제한이 시간을 정해서, 시속 30km에서 약 2초, 시속 108km에서 약 0.2초입니다. 상한을 겨우 넘길 정도면 걸러 둔 값이 따라올 때까지 더 걸립니다(시속 108km에서 87cm면 약 1.2초).
   - `ClampSteerGain`(×0.1, 0~20, 기본 10 = 1.0배)으로 세기를 바꿉니다. 0이면 레인리스 보정만 끄고 레인모드 경로 클램프는 그대로입니다.
+  - `LanelessCenterGain`(×0.01, 0~30, 기본 0 = 꺼짐)은 레인리스에서 양쪽 차선이 또렷할 때 차로 한가운데 쪽으로 약하게(횡가속도 최대 0.2 m/s²) 당깁니다. 20부터 써 보고, 차가 좌우로 천천히 흔들리면 낮추거나 끕니다. 최소거리 클램프가 움직이면 클램프가 먼저입니다. 실차 검증 전입니다.
 - 레인모드·레인리스 모두 차선변경 중, 깜빡이를 켠 동안, 그리고 차선변경이 끝난 뒤 2초는 쉽니다. 시속 5km 아래에서는 꺼져 있고 10km까지 서서히 켜집니다.
 - 차선변경·깜빡이, 기능 끄기, 저속, 모델 데이터가 무효이거나 끊긴 경우에는 레인리스 보정을 서서히가 아니라 그 즉시 0으로 끕니다. 가속해서 속도가 올라가도 보정은 그 속도의 상한(횡가속 1.5m/s²)을 넘지 않습니다.
 - `ClampSteerAlert`(기본 켜짐): 레인리스 보정이 걸리면 화면에 `클램프 조향 보정 작동`이 작게 뜨고 띵 소리가 납니다. 끝난 뒤 5초 동안은 다시 울리지 않습니다. 끄면 알림만 없어지고 보정은 그대로입니다.

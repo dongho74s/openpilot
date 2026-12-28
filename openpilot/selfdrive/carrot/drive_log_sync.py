@@ -26,6 +26,7 @@ import urllib.error
 import urllib.request
 
 from openpilot.selfdrive.carrot.tuning_advice import extract
+from openpilot.selfdrive.controls.lib.laneless_center import center_error
 
 VERSION = 1
 HOME = Path("/data/carrot-drive-logs")
@@ -45,7 +46,7 @@ SETTINGS = (
   "AutoOvertakeNoUrbanExpressway", "AutoTurnControl", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd",
   "AutoTurnMapChange", "BlinkerLatchedTurn", "HighwayMergeAssist", "LaneChangeBsd", "LaneChangeBsmAbort",
   "LaneChangeDelay", "LaneChangeLeverWait", "LaneChangeMinSpeed", "LaneChangeNeedTorque", "LaneLineCheck",
-  "TraversePassNudge",
+  "TraversePassNudge", "LanelessCenterGain", "ClampMinDistLane", "LateralTorqueKf", "UseLaneLineSpeed",
 )
 DISCRETE = ("enabled", "latActive", "gear", "blinkL", "blinkR", "bsdL", "bsdR", "steerPressed", "brake", "gas", "lcState",
             "lcDir", "desire", "obsL", "obsR", "auto", "atc", "turn", "turnCode", "cat", "log")
@@ -92,7 +93,8 @@ class Extract:
     elif which == "selfdriveState":
       self.now["enabled"] = bool(msg.selfdriveState.enabled)
     elif which == "carControl":
-      self.now["latActive"] = bool(msg.carControl.latActive)
+      cc = msg.carControl     # curvature asked for and driven, 1/km, + right: does the car follow the plan?
+      self.now.update(latActive=bool(cc.latActive), kDes=_r(cc.actuators.curvature * 1e3), kNow=_r(cc.currentCurvature * 1e3))
     elif which == "radarState":
       rs = msg.radarState
       self.now.update(lead=_lead(rs.leadOne), leadL=_lead(rs.leadLeft), leadR=_lead(rs.leadRight))
@@ -126,6 +128,8 @@ class Extract:
     if len(model.laneLines) == 4 and all(len(line.y) for line in model.laneLines):
       row["lines"] = [_r(line.y[0]) for line in model.laneLines]
       row["probs"] = [_r(p) for p in model.laneLineProbs]
+      error, weight, _ = center_error(model, (self.now.get("v") or 0.0) / 3.6)
+      row["center"] = [_r(error), _r(weight)]   # the lane centre from the plan 1 s ahead (m, + right), and how sure
     # the ATC part of desireLog carries counters: only its first word marks a change, the numbered events always do
     parts = row["log"].split(" | ")
     key = tuple(row.get(k) for k in DISCRETE if k != "log") + (parts[0].split("=")[0], tuple(p for p in parts if p[:1] == "#"))
