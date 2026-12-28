@@ -204,3 +204,28 @@ test("hatched ground begins at the line that is drawn, and its rim is one, howev
   }, { v: SPEED });
   for (const mode of MODES) assert.ok(met[mode] > 1000, `${mode} ${met[mode]}`);
 });
+
+test("hatched ground that goes stays where it is on the road, whatever becomes of the line it began at", () => {
+  const BENT = { bends: [30, 50, W, 0] }, GONE = 1, bar = (x) => [x, -1.8, x + 0.4, -1.8, x - 1.8, -3.9, x - 2.2, -3.9], own = [line(0, "dashed", "white", { begin: 46, end: 1000 }), line(1, "solid", "white", { edge: true })];
+  const bars = (alpha) => [10, 15, 20, 25].map((x, id) => ({ id, kind: "hatch", color: "yellow", alpha, xy: bar(x) })), center = (y) => ({ center: Array.from({ length: 12 }, (_, k) => [k * 10 - 10, y]).flat() });
+  const cases = {
+    "they fade together": (left) => (left > 0 ? { lines: [line(-1, "solid", "yellow", { ...BENT, alpha: left }), ...own], marks: bars(left) } : { lines: own }),
+    "the line is told without its bend": () => ({ lines: [line(-1, "solid", "yellow"), ...own] }),
+    "the same, and the bars are told on": () => ({ lines: [line(-1, "solid", "yellow"), ...own], marks: bars(1) }),
+    "another lane is ours meanwhile": () => ({ lines: own.map((l) => ({ ...l, place: l.place + 1 })), ...center(-W) }),
+    "the road is told no more": () => ({ center: [], lines: [] }),
+    "nothing is told any more": () => null,
+  };
+  for (const [name, then] of Object.entries(cases)) {
+    const was = { pretty: new Map(), ffsd: new Map() }, most = { pretty: 0, ffsd: 0 }, after = { pretty: 0, ffsd: 0 };
+    drive(2.5, (s, n) => (n * 0.1 < GONE - 1e-6 ? { lines: [line(-1, "solid", "yellow", BENT), ...own], marks: bars(1) } : then(1 - 2 * (n * 0.1 - GONE) - 0.2)), (view, t) => {
+      if (t < 0.7) return;
+      for (const mode of MODES) {
+        const now = new Map();
+        for (const m of view[mode].road?.marks || []) { const key = m.key ?? Math.round((m.x0 + 2.2) / 5); now.set(key, [...m.pts]); if (t > GONE + 0.05) after[mode]++; const old = was[mode].get(key); if (old) most[mode] = Math.max(most[mode], ...m.pts.map((v, i) => Math.abs(v - old[i]))); }
+        was[mode] = now;
+      }
+    }, { v: 0 });
+    for (const mode of MODES) { assert.ok(after[mode] > 20, `${mode}, ${name}: ${after[mode]}`); assert.ok(most[mode] < 0.02, `${mode}, ${name}: ${most[mode].toFixed(2)} m in one frame`); }
+  }
+});

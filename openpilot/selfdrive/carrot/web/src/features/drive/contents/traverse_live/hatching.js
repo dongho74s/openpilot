@@ -1,6 +1,7 @@
 // Ground that nobody may drive on, in both modes: it is many bars, stripes and the pieces of a rim, that begin at a line. A new message puts the
 // line and these bars a little elsewhere, and each glides there in its own way; so that nothing comes apart, every corner of a bar is held by
-// how far along the road it is and how far beside the line, and goes where that line is drawn. Plain calculation.
+// how far along the road it is and how far beside the line, and goes where that line is drawn. Once nobody tells of a bar any more it stays there
+// until it is gone, whatever becomes of the line. Plain calculation.
 import { settle } from './ffsd_clock.js';
 import { LaneEnds, grounded, laneEnds } from './lane_ends.js';
 
@@ -39,7 +40,7 @@ export function holdHatching(list, msg, lines, pose, along) {
   }
   const own = (msg.lines || []).filter((l) => Number.isInteger(l?.place)).map((l) => {
     const ends = laneEnds(l), aside = ends && new LaneEnds(grounded(ends, (x) => x, wide));
-    return { place: l.place, at: (x) => (l.place - 0.5 + (aside ? aside.aside(x) : 0)) * wide };
+    return { place: l.place, ends, at: (x) => (l.place - 0.5 + (aside ? aside.aside(x) : 0)) * wide };
   });
   for (const side of [-1, 1]) {
     const mine = told.filter((one) => one.side === side), stripes = mine.filter((one) => spread(one.off) > STRIPE_M);
@@ -48,11 +49,11 @@ export function holdHatching(list, msg, lines, pose, along) {
       const away = middle(stripes.map(({ off, feet }) => { let k = 0; off.forEach((v, i) => { if (Math.abs(v) < Math.abs(off[k])) k = i; }); return Math.abs(off[k] - one.at(feet[k])); }));
       if (away < best) { best = away; line = one; }
     }
-    const known = [], fresh = [];
+    const known = [], fresh = [], ends = line ? bendOf(lines, line, along, wide) : null;
     for (const { o, n, feet, off } of mine) {
-      const held = { lines, place: line ? line.place : 0.5, lanes: lines.lanes, mark: Float64Array.from(feet, along), aside: Float64Array.from(off, (v, i) => v - (line ? line.at(feet[i]) : 0)),
+      const held = { lines, run: lines.run, ends, ground: null, place: line ? line.place : 0.5, lanes: lines.lanes, mark: Float64Array.from(feet, along), aside: Float64Array.from(off, (v, i) => v - (line ? line.at(feet[i]) : 0)),
         left: new Float64Array(2 * n), going: new Float64Array(2 * n) }, was = o.held;
-      if (was && was.lines === lines && was.mark.length === n) {
+      if (was && was.lines === lines && was.run === lines.run && was.mark.length === n) {
         for (let i = 0; i < n; i++) {
           const mark = was.mark[i] + was.left[2 * i];
           held.left[2 * i] = mark - held.mark[i]; held.left[2 * i + 1] = was.aside[i] + was.left[2 * i + 1] + lineAt(was, mark) - held.aside[i] - lineAt(held, held.mark[i]);
@@ -70,14 +71,24 @@ export function holdHatching(list, msg, lines, pose, along) {
     }
   }
 }
-/** Metres from the middle of our lane to the line that something is held by, as it is drawn `mark` metres along the road. */
-function lineAt({ lines, place, lanes }, mark) {
-  const now = place - (lines.lanes - lanes), line = lines.tracks.find((o) => o.place === now);       // (we may have changed lanes since)
-  return lines.offset(line ? lines.lies(line, mark)[0] : now);
+/** Where a line that was just told runs aside: as it is drawn (its newest look, LaneEnds; null: nowhere), or, before that has begun, as it was told.
+ * It goes on lying there when that line looks another way or is gone. */
+function bendOf(lines, { place, ends }, along, wide) {
+  const drawn = lines.tracks.find((o) => o.place === place);
+  return drawn && !drawn.next ? drawn.looks[drawn.looks.length - 1].ends : ends && new LaneEnds(grounded(ends, along, wide));
 }
-/** Where it is seen now, into `out`; false: its road is not drawn, and it lies where it was told. */
-export function hatchingAt(held, dt, out) {
-  if (!held || !(held.lines.count > 1)) return false;
+/** Metres from the middle of our lane to the line that something is held by, `mark` metres along the road. */
+function lineAt({ lines, place, lanes, ends }, mark) { return lines.offset(place - (lines.lanes - lanes) + (ends ? ends.aside(mark) : 0)); }       // (we may have changed lanes since)
+/** Where it is seen from our car (ego: x, y, h) now, into `out`; false: it has no road, and lies where it was told. When its road is drawn no
+ * more it stays on the ground where it was last. */
+export function hatchingAt(held, dt, out, ego) {
+  if (!held) return false;
+  const c = Math.cos(ego.h), s = Math.sin(ego.h);
+  if (!(held.lines.count > 1) || held.run !== held.lines.run) {
+    const { ground } = held;
+    if (ground) for (let i = 0; i < ground.length; i += 2) { const dx = ground[i] - ego.x, dy = ground[i + 1] - ego.y; out[i] = dx * c - dy * s; out[i + 1] = dx * s + dy * c; }
+    return !!ground;
+  }
   const { lines, mark, aside, left, going } = held, near = lines.along[0], far = lines.along[lines.n - 1];
   for (let i = 0; i < left.length; i++) settle(left, going, i, GLIDE, dt);
   for (let i = 0; i < mark.length; i++) {
@@ -85,5 +96,7 @@ export function hatchingAt(held, dt, out) {
     const off = (lineAt(held, along) + aside[i] + left[2 * i + 1]) / Math.sqrt(1 + slope * slope);
     out[2 * i] = x - slope * off; out[2 * i + 1] = y + off;
   }
+  const ground = held.ground ||= new Float64Array(out.length);
+  for (let i = 0; i < out.length; i += 2) { ground[i] = ego.x + out[i] * c + out[i + 1] * s; ground[i + 1] = ego.y - out[i] * s + out[i + 1] * c; }
   return true;
 }

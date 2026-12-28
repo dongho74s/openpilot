@@ -260,11 +260,18 @@ export function detections(st, t, lead = null) {
   const followed = lead && !dets.some((o) => Math.abs(o.x - lead.forward) + Math.abs(o.y + lead.lateral) * 3 < 4) ? [{ x: lead.forward, y: -lead.lateral, type: 0 }] : [];
   return dets.concat(seenByJetson(st, t, [...dets, ...followed]));
 }
+const OTHERS_MOST_NS = 0.7e9;
+/** When the picture was taken that a roadMarks message tells of others from (ns, by the comma's clock). 0: from none, or from one that cannot be:
+ * later than the road's own, or so much older that nobody is there any more (the clusters: cluster_roadmarks.py). */
+export function othersSeenAt(m) {
+  const eof = Number(m?.othersEof) || 0, before = (Number(m?.timestampEof) || 0) - eof;
+  return eof > 0 && before > -1e3 && before <= OTHERS_MOST_NS ? eof : 0;
+}
 /** Whom only the Jetson sees, in the road camera's picture (roadMarks.others): in a car without a radar and a camera of its own that is
  * everybody. Its directions are good, its distances a tenth off: whoever is in line with a known one, and about as far, is him. */
 function seenByJetson(st, t, known) {
-  const m = st.rm, since = m && m.valid ? (Number(m.madeAt) || Number(m.timestampEof) || 0) - Number(m.othersEof || 0) : -1, late = since < 0 ? 9 : t - st.rx.roadMarks + since * 1e-9;
-  if (!m || !(Number(m.othersEof) > 0) || !(late < 0.7)) return [];
+  const m = st.rm, eof = m?.valid ? othersSeenAt(m) : 0, late = t - st.rx.roadMarks + ((Number(m?.madeAt) || Number(m?.timestampEof) || 0) - eof) * 1e-9;
+  if (!eof || !(late < 0.7)) return [];
   const all = [], pairs = [], met = new Map();
   for (const o of soundOthers(m.others)) {
     const past = Math.max(0, late), x = o.x + (o.speed - (st.cs.v || 0)) * past, y = -(o.y + o.across * past);

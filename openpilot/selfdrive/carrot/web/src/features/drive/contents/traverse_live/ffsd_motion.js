@@ -9,12 +9,13 @@ import { CommaTime, EgoClock, Follow, Shape, onGround, settle } from './ffsd_clo
 import { ModelRoad, PASSED_M, SteadyLines, toldRoad } from './ffsd_lines.js';
 import { Tracks } from './ffsd_tracks.js';
 import { NOSE_M } from './ffsd_look.js';
-import { RADAR_STALE_S, soundOthers } from './state.js';
+import { RADAR_STALE_S, othersSeenAt, soundOthers } from './state.js';
 import { LaneChange } from './lane_change.js';
 import { hatchingAt, holdHatching } from './hatching.js';
 
 const CS_LATE_S = 0.015, MODEL_LATE_S = 0.09;       // how old they are when they come, where the comma's times are not known
 const MODEL_AFTER_S = 0.45, SURE_S = 1.5;
+const LATE_S = 1.2;                             // nothing at all for so long is a slow connection yet: the road goes on under us as it was last told
 const FADE_S = 0.4, GAIN = 0.25, MOVE_ON = 0.35, MOVE_SIDE = 0.25, TIE_ON = 0.25, TIE_SIDE = 0.4, LATE_M = 2.5, LATE_FOR = 5, GLIDE = 5, AWAY_M = 1.6;
 const PATH_AT = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20, 23, 26, 30, 36, 43, 51, 60, 70, 81, 95], PATH_GLIDE = 4, PATH_FADE_S = 0.35, ANCHOR_M = 14, WAY_ON_M = 6, WAY_LEAST_M = 8, WAY_FAR_M = 130, WAY_STEEP = 1.7;
 const STOP_S = 0.3, STOP_GLIDE = 15, TURNED_OFF = [0.5, 0.8];       // the cosine of how far our way has turned from the road that ends: 60 to 37 degrees
@@ -272,10 +273,10 @@ class SteadyPaint extends RoadPaint {
       else if (quiet && !(this.lines.total && this.lines.sure && t - Math.max(this.toldAt, this.sureAt) < SURE_S)) {      // only where we mean to go: a lane's width along it
         if (!road) this.lines.lose(); else if (this.lines.total && this.lines.sure) this.instead(road, pose); else this.road(road, pose);
       }
-    } else if (!live && t - this.toldAt > MODEL_AFTER_S) this.lines.lose();
+    } else if (!live && t - this.toldAt > MODEL_AFTER_S && !(t - st.rx.model < LATE_S)) this.lines.lose();
     this.lines.corners = this.sides.corners(clock);
     const lines = this.lines.update(clock, dt) ? this.lines : null, roads = [];
-    this.leaving = this.leaving.filter((one) => one.update(clock, dt));
+    this.leaving = this.leaving.filter((one) => { const there = one.update(clock, dt); if (!there) one.reset(); return there; });
     for (const one of this.leaving) roads.push({ lines: one, w: easy(one.show) * one.square });
     if (lines) roads.push({ lines, w: easy(lines.show) * lines.square });
     const middle = lines ? (x) => lines.at(lines.lat, x) : (x) => lateralAt(view.path, Math.max(0, x)) ?? 0;
@@ -309,7 +310,7 @@ class SteadyPaint extends RoadPaint {
   moveMarks(dt, middle) {
     const out = [];
     for (const m of this.onRoad.all.values()) {
-      let alpha = m.step(this.clock, dt); hatchingAt(m.held, dt, m.out);
+      let alpha = m.step(this.clock, dt); hatchingAt(m.held, dt, m.out, this.clock);
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
       for (let i = 0; i < m.out.length; i += 2) { const px = m.out[i], py = m.out[i + 1]; if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py; }
       if (m.kind === 'arrow') {
@@ -364,8 +365,8 @@ export class FfsdMotion {
 
   /** Whom the Jetson has seen in a picture that has not been told of yet: { at, all }, or null. */
   others(marks, t) {
-    const eof = marks ? finite(marks.othersEof) * 1e-9 : 0;
-    if (!(eof > 0) || eof === this.heard.others || eof > (finite(marks.madeAt) || finite(marks.timestampEof)) * 1e-9 + 1e-6) return null;       // (none that is still to come)
+    const eof = othersSeenAt(marks) * 1e-9;
+    if (!(eof > 0) || eof === this.heard.others) return null;
     this.heard.others = eof;
     return { at: Math.min(t, this.time.ours(eof, this.takenAt)), all: soundOthers(marks.others) };
   }

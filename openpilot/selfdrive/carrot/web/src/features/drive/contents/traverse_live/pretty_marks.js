@@ -196,6 +196,7 @@ export class RoadLines {
     for (const rim of this.rims) rim.room(n);
   }
   reset() {
+    this.run = (this.run || 0) + 1;       // another road from now on: what was held by its lines is not held by these
     this.count = 0; this.lanes = 0; this.on = false; for (const rim of this.rims) rim.reset(); this.off.fill(0); this.width = this.wide = 3.4; this.show = 0; this.tracks = []; this.openings.clear(); this.finish.clear(); this.cuts = 0; this.end = null; this.whole = true; this.ended = false; this.driven = 0;
     this.solids = 0; this.dashes = 0; this.left = 0; this.right = 1; this.strokes.length = 0;
   }
@@ -844,7 +845,7 @@ export class RoadPaint {
       m.vis = approach(m.vis, m.on ? 1 : 0, dt, m.on ? FADE_IN_S : FADE_OUT_S);
       if (!m.on && m.vis <= 0) { this.marks.delete(key); continue; }
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-      const beside = hatchingAt(m.held, dt, m.out);
+      const beside = hatchingAt(m.held, dt, m.out, this.ego);
       for (let i = 0; i < m.pts.length; i += 2) {
         const dx = m.pts[i] + m.ox - x, dy = m.pts[i + 1] + m.oy - y;
         if (!beside) { m.out[i] = dx * c - dy * s; m.out[i + 1] = dx * s + dy * c; }

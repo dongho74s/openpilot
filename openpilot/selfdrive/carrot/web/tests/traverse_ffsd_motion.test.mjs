@@ -1012,3 +1012,34 @@ test("pretty mode shows them too, and nobody twice", () => {
   assert.deepEqual(cars, [["L1", "car", 0, 1], ["j2", "truck", 4, 1], ["j3", "car", -3, -1], ["j4", "ped", 5, 1]]);  // L1: the radar's, and 1 is him
   assert.equal(prettyInput(st, 51, [2, 2, 2, 1], 0, {}, null).cars.filter((c) => c.key.startsWith("j")).length, 0);
 });
+
+test("one who crosses our way looks where he goes, however fast that is, and turns into our road only when he drives along it", () => {
+  const faces = ({ heading, oncoming }) => heading + (oncoming ? Math.PI : 0), off = (car, way) => { const d = faces(car) - way; return Math.abs(Math.atan2(Math.sin(d), Math.cos(d))) / Math.PI * 180; };
+  for (const side of [-1, 1]) for (const across of [0.5, 1.5, 1.9, 2.1, 2.9, 3.1, 3.5, 4.5, 6]) {
+    let worst = 0, seen = 0;
+    drive(2.4, { v: 0, stamped: true, told: looks([[1, "car", 20, -1.3 * across * side, 0, across * side, 0]], 0), each: ({ cars }) => { for (const car of cars) if (car.opacity > 0.05) { seen++; worst = Math.max(worst, off(car, side * Math.PI / 2)); } } });
+    assert.ok(seen > 60, `${seen}`); assert.ok(worst < 6, `${across * side} m/s across: ${worst.toFixed(1)} degrees off`);
+  }
+  // he sets off slowly: never by way of where the road goes
+  let least = 90; const u = (t) => 1 + 1.2 * t, to = (t) => -7 + t + 0.6 * t * t;
+  drive(4, { v: 0, stamped: true, told: (t) => { const at = Math.floor(t / 0.15) * 0.15; return { othersEof: (50 + at) * 1e9, others: [{ id: 1, kind: "car", x: 20, y: to(at), speed: 0, across: u(at), faces: 0 }] }; }, each: ({ cars }) => { for (const car of cars) if (car.opacity > 0.05) least = Math.min(least, 90 - off(car, Math.PI / 2)); } });
+  assert.ok(least > 84, `${least}`);
+  // and along the road at speed he looks along it, told or not
+  let last = null; drive(3, { v: 8, stamped: true, told: looks([[1, "car", 25, 3.4, 8, 0, 0]], 8), each: ({ cars }) => { last = cars; } });
+  assert.ok(last.length === 1 && off(last[0], 0) < 3, `${last[0]?.heading}`);
+});
+
+test("only the lanes are counted from another one of them: nobody moves to the side for that", () => {
+  const W = 3.4, over = 1.8, lines = (own) => [-3, -2, -1, 0, 1, 2].map((place) => ({ place: place - own, style: "dashed", color: "white", alpha: 1, edge: false }));
+  for (const way of [-1, 1]) for (const [y, speed, faces] of [[-5.1, -12, -1], [5.1, 15, 1], [-5.4, 15, 1]]) {
+    let least = 99, most = -99, seen = 0; const say = looks([[1, "car", speed < 0 ? 85 : 25, y, speed, 0, faces]]);
+    drive(5, { stamped: true, told: (t) => ({ ...say(t), center: [-10, 0, 50, 100].flatMap((x) => [x, (t < over ? -way : way) * W / 2]), lines: lines(t < over ? 0 : way) }),
+      each: ({ cars }, t) => { if (t < over - 0.3 || t > 3) return; for (const car of cars) if (car.forward > 2) { seen++; least = Math.min(least, car.lateral); most = Math.max(most, car.lateral); } } });
+    assert.ok(seen > 60, `${seen}`); assert.ok(most - least < 0.05, `at ${y} m, we ${way}: ${(most - least).toFixed(3)} m to the side`);
+  }
+});
+
+test("whom a picture shows that is later than the road's own nobody tells of yet, as on the clusters", () => {
+  const say = looks([[1, "car", 30, 3.4, 15]]), most = (later) => { let n = 0; drive(3, { stamped: true, told: (t) => ({ ...say(t), othersEof: (50 + t + later) * 1e9, madeAt: (50 + t + 0.2) * 1e9 }), each: ({ cars }, _t, _m, input) => { n = Math.max(n, cars.length, input.cars.length); } }); return n; };
+  assert.deepEqual([0.1, 0.01, 0, -0.1, -0.8].map(most), [0, 0, 1, 1, 0]);
+});

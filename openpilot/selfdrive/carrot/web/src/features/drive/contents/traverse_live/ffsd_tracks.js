@@ -217,12 +217,12 @@ export class Tracks {
       const sign = k.oncoming ? -1 : 1, bend = Math.atan2(across * sign, on * sign), off = Math.atan2(Math.sin(bend - way), Math.cos(bend - way)), odd = Math.abs(off) / RAD;
       const was = k.turn.value;
       let heading = way + clamp(off, -2.4, 2.4) * smooth(speed, 2, 5) * smooth(odd, 7, 18);
-      if (only && k.faces) heading = way + (odd < 35 ? off * smooth(speed, 2, 5) * smooth(odd, 12, 24) : 0);        // (what the picture shakes is no turn)
-      else if (crosses && speed < 3) {
-        // seen from the side: where he creeps to, or else where he looks already, or away from the side where he stands
-        const looks = was === null ? 0 : was - way, side = Math.abs(across) > 0.4 ? across * sign : !fresh && Math.abs(Math.sin(looks)) > 0.5 ? looks : -y * sign;
-        heading = way + Math.sign(side || 1) * Math.PI / 2;
-      }
+      if (crosses) {
+        // seen from the side: where he creeps to, or else where he looks already, or away from the side where he stands; and the faster he is
+        // the more just where he drives, over from there and not from the way the road runs
+        const looks = was === null ? 0 : was - way, aside = speed * Math.sin(off), side = Math.abs(aside) > 0.4 ? aside : !fresh && Math.abs(Math.sin(looks)) > 0.5 ? looks : -y * sign, from = Math.sign(side || 1) * Math.PI / 2;
+        heading = way + from + (clamp(off, -2.4, 2.4) * smooth(odd, 7, 18) - from) * smooth(speed, 2, 5);
+      } else if (only) heading = way + (odd < 35 ? off * smooth(speed, 2, 5) * smooth(odd, 12, 24) : 0);        // (what the picture shakes is no turn)
       if (fresh || was === null) k.turn.jump(heading); else k.turn.to(heading, TURN, dt, TURN_MOST);
       if (!fresh && was !== null && dt > 0) { const most = (k.kind === 'ped' ? TURN_MOST : Math.min(TURN_MOST, speed / CIRCLE_M + CREEP)) * dt; if (Math.abs(k.turn.value - was) > most) k.turn.jump(was + Math.sign(k.turn.value - was) * most); }
       const shift = this.settleIn(k, x, y, odd, lines, dt);
@@ -266,6 +266,9 @@ export class Tracks {
   /** Cars in the lane next to ours run near its middle: how far over it is drawn. One that changes lanes does it once it has been over the line for a while. */
   settleIn(k, x, y, odd, lines, dt) {
     let to = 0;
+    // the lanes are counted from another one when we go over into it: his own is the same
+    if (k.road !== lines) k.lane = null; else if (lines && k.lane !== null) k.lane -= lines.lanes - k.lanes;
+    k.road = lines; k.lanes = lines?.lanes;
     const sure = lines && k.kind !== 'ped' && k.kind !== 'moto' && odd < 25 ? lines.show * (1 - smooth(x, 55, 85)) : 0;
     if (sure > 0) {
       const w = lines.width, d = (y - lines.at(lines.lat, x)) * lines.at(lines.cos, x), n = Math.round(d / w);
