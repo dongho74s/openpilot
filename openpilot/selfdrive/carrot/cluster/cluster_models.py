@@ -253,6 +253,7 @@ class HudTrafficSignal:
     received_at: float
     distance_m: float | None = None    # of this very light, None: not known
     said_at: float = 0.0               # the same as received_at by the comma's own clock (a Jetson has another one), 0: not known
+    counted_at: float | None = None    # since when the seconds go by, if the same ones were told before: None, since received_at
 
     def fresh(self, now: float) -> bool:
         return 0.0 <= now - self.received_at < 2.5 and self.received_at > 0.0
@@ -260,7 +261,7 @@ class HudTrafficSignal:
     def remaining(self, now: float) -> int:
         if not self.fresh(now) or not 1 <= self.seconds <= 999:
             return 0
-        return max(0, self.seconds - int(now - self.received_at))
+        return max(0, self.seconds - int(now - (self.received_at if self.counted_at is None else self.counted_at)))
 
 
 @dataclass(frozen=True, slots=True)

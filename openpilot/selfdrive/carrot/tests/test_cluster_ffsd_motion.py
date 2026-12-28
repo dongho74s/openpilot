@@ -674,6 +674,24 @@ def test_what_an_invalid_message_says_is_not_shown(monkeypatch):
     assert L2.status_chip(got) == ("수동 운전", False) and got.long_actuator == "none" and got.long_actuator_level == 0.0
 
 
+def test_an_invalid_brake_is_not_kept_as_the_last_valid_one(monkeypatch):
+  clock = [100.0]
+  monkeypatch.setattr("time.monotonic", lambda: clock[0])
+  live, state = panel(100.0)
+  live.services += ("carOutput",)
+  live.sm.alive["carOutput"] = True
+
+  def pedal(kind, level, **valid):
+    clock[0] += 0.05
+    live.sm.valid.update(dict(selfdriveState=True, carControl=True, carOutput=True) | valid)
+    got = live._with_ffsd(replace(state, cruise_display_state="engaged", long_actuator=kind, long_actuator_level=level))
+    return got.long_actuator, got.long_actuator_level
+  assert pedal("accelerator", 0.4) == ("accelerator", 0.4)
+  assert pedal("brake", 1.0, carOutput=False) == ("accelerator", 0.4)
+  for _ in range(4):
+    assert pedal("accelerator", 0.4, carControl=False) == ("accelerator", 0.4)
+
+
 @pytest.mark.parametrize("gone", ["all", "position", "a line"])
 def test_a_model_without_a_way_does_not_tell_the_last_one_anew(monkeypatch, gone):
   clock = [100.0]

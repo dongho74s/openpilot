@@ -615,7 +615,7 @@ class Comma:
     self.live.sm = sm = type("Sub", (dict,), {})()
     sm.recv_time, sm.logMonoTime, sm.alive, sm.valid = {}, {}, {}, {}
     if ahead is not None:
-      sm.generations = {}
+      sm.generations, sm.ahead = {}, ahead
     self.live._nav_signal, self.live._nav_signal_source, self.live._next_signal_read, self.live.params_memory = None, "", 0.0, {}
     self.live.road_marks_mode = True
     self.navi_live, self.roads = None, (M.RoadMarksView(), SC.Scene())
@@ -704,6 +704,36 @@ def test_the_colour_and_the_distance_are_those_of_one_light(source):
     assert shown((2, 2), 50, others) == [("red", 16)] * 2
     assert shown((1, 1), 150, others) == [("red", 16)] * 2 and shown((1, 1), 151, others) == [("red", 0)] * 2
     assert shown((2, 0), 400, others, "green") == [None] * 2 and shown((2, 0), 50, others, "green") == [("green", 16)] * 2
+
+
+def test_one_far_away_does_not_make_the_next_one_old():
+  """The same colour and seconds, but of another light, or one that stood still in between: it holds and counts from when it was told."""
+  for source in ("network", "navdy", "legacy"):
+    comma, now, green = Comma(source), 5000.0, (2, 2)
+    comma.go(now, now + 0.5, (1, 1))
+    comma.tell(now + 1.0, "red", 15, 155)
+    comma.go(now + 0.5, now + 3.0, green)
+    comma.tell(now + 3.0, "red", 15, 135)
+    assert comma.go(now + 3.0, now + 3.4, green) == [("red", 15)] * 2
+    assert comma.go(now + 3.4, now + 3.95, green) == [("red", 15)] * 2
+    comma.tell(now + 3.95, "red", 14, 125)
+    assert comma.go(now + 3.95, now + 4.75, green) == [("red", 14)] * 2
+    # told again within the same second it does not start to count anew
+    comma.tell(now + 4.75, "red", 14, 117)
+    assert comma.go(now + 4.75, now + 5.2, green) == [("red", 13)] * 2
+
+
+def test_seconds_that_do_not_go_by_do_not_begin_anew():
+  for source in ("network", "navdy", "legacy"):
+    comma, now, green = Comma(source), 5000.0, (2, 2)
+    comma.go(now, now + 0.5, (1, 1))
+    left = []
+    for k in range(4):                                                     # the car comes nearer, but it always says 15
+      comma.tell(now + 0.5 + k * 0.85, "red", 15, 145 - 10 * k)
+      for j in range(17):
+        left.append(comma.go(now + 0.5 + k * 0.85 + j * 0.05, now + 0.55 + k * 0.85 + j * 0.05, green)[0][1])
+    left = left[left.index(15):]                                           # (it is read ten times a second)
+    assert left == sorted(left, reverse=True) and left[-1] == 12
 
 
 def test_what_the_comma_says_again_is_no_newer():

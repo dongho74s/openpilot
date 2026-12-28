@@ -104,6 +104,11 @@ class RemoteSubMaster:
   def __getitem__(self, key):
     return getattr(self.data[key], key)
 
+  @property
+  def ahead(self):
+    """What this computer's clock shows more than the comma's, s. logMonoTime has also how long that packet was on its way."""
+    return clock.shift or 0.
+
   def update(self, timeout=0):
     self.updated = dict.fromkeys(self.services, False)
     self._car()

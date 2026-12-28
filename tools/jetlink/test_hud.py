@@ -253,7 +253,7 @@ def test_a_light_that_the_navigation_tells_of_is_as_old_as_by_the_commas_clock(m
   assert live._navigation_signal(live.sm['carrotMan'], live.sm['carrotNavi'], True, snapshot[0][0]) is None
 
 
-@pytest.mark.parametrize('ahead', [0., 40., -40., 9000., -9000.])
+@pytest.mark.parametrize('ahead', [0., .4, -.4, 40., -40., 9000., -9000.])
 def test_what_the_navigation_tells_lasts_as_long_as_at_the_comma(monkeypatch, ahead):
   """A comma that has started again while the Jetson went on: its clock is far behind. The next turn is shown all the same, and goes
   when the navigation has told nothing of it for 6 s, also while the rest of what it says goes on."""
@@ -281,3 +281,39 @@ def test_what_the_navigation_tells_lasts_as_long_as_at_the_comma(monkeypatch, ah
   shown = {round(k * .5, 1): comma(10000. + k * .5, .005 + .03 * (k % 2), 9999.9, k) for k in range(15)}
   assert all(shown[t] is not None and shown[t].current is not None and shown[t].current.distance_m == 120 for t in shown if t < 5.5)
   assert all(shown[t] is None or shown[t].current is None for t in shown if t > 6.4)
+  # it goes at the same time as at the comma
+  live._carrot_navi, live._carrot_navi_generation = None, -1
+  comma(11000., .005, 11000., 99)
+  assert live._current_carrot_navi(11000. + ahead + 5.98).current is not None
+  assert live._current_carrot_navi(11000. + ahead + 6.05) is None
+  # also when the first packet was slow
+  live._carrot_navi, live._carrot_navi_generation, live._carrot_navi_ahead = None, -1, None
+  monkeypatch.setattr(hud, 'clock', p.Clock())
+  comma(12000., .35, 12000., 100)
+  comma(12001., .005, 12001., 101)
+  assert live._current_carrot_navi(12001. + ahead + 6.05) is None
+
+
+def test_a_link_that_gets_slower_does_not_keep_a_light_on(monkeypatch):
+  from openpilot.cereal import log
+  from tools.jetlink import hud  # noqa: TID251 - top-level JetLink tools
+  monkeypatch.syspath_prepend(str(hud.ROOT / 'openpilot/selfdrive/carrot/cluster'))
+  from cluster_live import OpenpilotLiveSource
+  light = {'meta': {'present': True, 'receivedMonoTimeNanos': round(99.95e9)}, 'visible': True, 'distanceM': 50, 'greenValid': True, 'greenOn': True}
+  says = {'carrotMan': {'externalNavigationSource': 'network', 'externalNavigationActive': True},
+          'carrotNavi': {'schemaVersion': 1, 'connected': True, 'trafficSignal': light}, 'longitudinalPlan': {'trafficState': 2}}
+  snapshot, lit = [None], []
+  monkeypatch.setattr(hud, 'read_snapshot', lambda: snapshot[0])
+  monkeypatch.setattr(hud, 'clock', p.Clock())
+  live = object.__new__(OpenpilotLiveSource)
+  live.sm, live.params_memory, live._nav_signal, live._next_signal_read, live.road_marks_mode = hud.RemoteSubMaster(list(says)), None, None, 0., True
+  for k in range(40):
+    sent, way = 100. + k * .1, min(.01 + k * .05, .7)
+    snapshot[0] = sent + 10 + way, {
+      'sent': sent, 'valid': dict.fromkeys(says, True), 'alive': dict.fromkeys(says, True),
+      'received': dict.fromkeys(says, sent - .01), 'mono': dict.fromkeys(says, round(sent * 1e9)),
+      'events': {n: base64.b64encode(log.Event.new_message(logMonoTime=round(sent * 1e9), **{n: v}).to_bytes()).decode() for n, v in says.items()}}
+    live.sm.update()
+    now = sent + 10 + way
+    lit.append((now - 109.96, live._navigation_signal(live.sm['carrotMan'], live.sm['carrotNavi'], True, now) is not None))
+  assert all(on == (age < 2.5) for age, on in lit if abs(age - 2.5) > .02) and any(age > 3 for age, _ in lit)

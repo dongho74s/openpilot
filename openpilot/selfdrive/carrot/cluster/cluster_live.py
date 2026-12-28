@@ -69,6 +69,8 @@ CAR_PARAMS_RETRY_S = 0.5
 SELFDRIVE_STATE_TIMEOUT_SECONDS = 5.0
 SELFDRIVE_UNRESPONSIVE_TIMEOUT_SECONDS = 10.0
 FFSD_INVALID_SECONDS = 0.3
+SIGNAL_COUNT_SECONDS = 1.5         # the same seconds told again after longer than this are no longer the same second of the light
+CLOCK_STEP_SECONDS = 0.05
 CLOCK_ODD_SECONDS = 0.5            # the comma's clock is another one than before when it is off by more than this
 
 
@@ -479,8 +481,9 @@ class OpenpilotLiveSource:
         if plan is None:
             return replace(state, road_marks=self._read_road_marks(), road_signal=(-1, 0))
         signal = safe_optional_int(plan, "trafficState") or 0, safe_optional_int(plan, "signalObservationColor") or 0
+        made = getattr(self.sm, "generations", {}).get("longitudinalPlan")
         at = self._service_time("longitudinalPlan")
-        return replace(state, road_marks=self._read_road_marks(), road_signal=signal, road_signal_at=(at, at - self._ahead_of_comma("longitudinalPlan")))
+        return replace(state, road_marks=self._read_road_marks(), road_signal=signal, road_signal_at=(at, made * 1e-9 if made else at))
 
     def _read_road_marks(self) -> cluster_roadmarks.RoadMarksInput | None:
         """None: no message, one that nobody vouches for, or one that cannot be read (broken, another message in its place, a
@@ -537,7 +540,7 @@ class OpenpilotLiveSource:
         now, held, shown = time.monotonic(), self.__dict__.setdefault("_ffsd_vouched", {}), {}
         cruise = "off" if state.cruise_display_state == "engaged" else state.cruise_display_state
         for services, nobody in ((("selfdriveState",), {"cruise_display_state": cruise}), (("carControl",), {"lfa_active": None}),
-                                 (("selfdriveState", "carControl"), {"long_actuator": "none", "long_actuator_level": 0.0})):
+                                 (("selfdriveState", "carControl", "carOutput"), {"long_actuator": "none", "long_actuator_level": 0.0})):
             told_by = [name for name in services if name in self.services]
             if all(self._service_alive(name) and self._service_valid(name) for name in told_by):
                 held[services] = now, {name: getattr(state, name) for name in nobody}
@@ -782,7 +785,7 @@ class OpenpilotLiveSource:
         if now >= self._next_signal_read:
             self._next_signal_read = now + 0.1
             if feed == "cereal":
-                signal = _network_signal(navi, self._ahead_of_comma("carrotNavi"))
+                signal = _network_signal(navi, self._ahead_of_comma())
             else:
                 params = getattr(self, "params_memory", None)
                 signal = _shared_signal(params, phone) if params is not None else None
@@ -790,18 +793,22 @@ class OpenpilotLiveSource:
                 signal = None
             prev = self._nav_signal
             # Duplicate heartbeat packets cannot rewind the countdown or revive a frozen phase. Nor are they news of the light: a
-            # network signal has its own time, but the parameter gets a new one with every heartbeat.
-            if signal and prev and signal.seconds and (prev.lamp, prev.seconds) == (signal.lamp, signal.seconds):
-                same = signal.said_at == prev.said_at if feed == "cereal" else signal.distance_m == prev.distance_m
-                signal = prev if same else replace(signal, received_at=prev.received_at)
+            # network signal has its own time, but the parameter gets a new one with every heartbeat. From another place it is news.
+            if signal and prev and (prev.lamp, prev.seconds) == (signal.lamp, signal.seconds):
+                counted = prev.received_at if prev.counted_at is None else prev.counted_at
+                if feed == "cereal" and signal.said_at == prev.said_at:
+                    signal = prev
+                elif signal.seconds and signal.distance_m == prev.distance_m:
+                    signal = replace(signal, received_at=prev.received_at, counted_at=counted) if feed == "cereal" else prev
+                elif signal.received_at - prev.received_at < SIGNAL_COUNT_SECONDS:
+                    signal = replace(signal, counted_at=counted)
             self._nav_signal = signal
         signal = self._nav_signal
         return signal if signal and signal.fresh(now) else None
 
-    def _ahead_of_comma(self, service: str) -> float:
-        """This computer's clock less the comma's, s: 0 but on a Jetson, where generations has the comma's own (tools/jetlink/hud.py)."""
-        made = getattr(self.sm, "generations", {}).get(service)
-        return (self.sm.logMonoTime[service] - made) * 1e-9 if made else 0.0
+    def _ahead_of_comma(self) -> float:
+        """This computer's clock less the comma's, s: 0 but on a Jetson (tools/jetlink/hud.py)."""
+        return getattr(self.sm, "ahead", 0.0)
 
     def _applied_deceleration(self, car_state, target: float, desired: float, source: str, now: float) -> tuple[float, str] | None:
         """Match the C4 badge's applied cap, including while the planner holds the lower target."""
@@ -1055,8 +1062,9 @@ class OpenpilotLiveSource:
             return
         now = time.monotonic()
         self._carrot_navi_generation = generation
-        ahead, held = self._ahead_of_comma("carrotNavi"), self.__dict__.get("_carrot_navi_ahead", 0.0)
-        if abs(ahead - held) > CLOCK_ODD_SECONDS:       # not for every small step: what is not told anew stays as it is
+        ahead, held = self._ahead_of_comma(), self.__dict__.get("_carrot_navi_ahead")
+        # not for every small step: what is not told anew stays as it is. Less is a packet that came quicker than all before it.
+        if held is None or not -CLOCK_STEP_SECONDS <= ahead - held <= CLOCK_ODD_SECONDS:
             self.__dict__["_carrot_navi_ahead"] = held = ahead
         self._carrot_navi = parse_carrot_navi(data, now, self._carrot_navi, held)
         self._carrot_navi, self._carrot_navi_next_expiry_s = fresh_carrot_navi(self._carrot_navi, now)
