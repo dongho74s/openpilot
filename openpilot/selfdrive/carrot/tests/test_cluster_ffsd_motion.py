@@ -20,7 +20,7 @@ import cluster_ffsd_world as W
 import cluster_layout2 as L2
 import cluster_road as R
 import cluster_roadmarks as M
-from cluster_models import CameraObject, DetectedVehicle, HudTrafficSignal, RadarPoint
+from cluster_models import CameraObject, DetectedVehicle, HudTrafficSignal, ModelPathPoint, RadarPoint
 from test_cluster_road import box, mark, message, road
 
 BLANK = road(lanes=(), model_path=())
@@ -236,6 +236,31 @@ def test_a_clock_that_is_set_back_a_little_is_believed_soon_and_a_stall_is_not()
   assert drive.scene.motion.pose.travel == pytest.approx(good.scene.motion.pose.travel, abs=0.05)
 
 
+@pytest.mark.parametrize("fps", [20, 60])
+@pytest.mark.parametrize("late, stall", [(0.2, 1.5), (0.4, 1.5), (0.4, 6.0), (0.55, 1.5)])
+def test_the_ground_goes_by_evenly_while_the_words_are_held_up(fps, late, stall):
+  """Nothing for a while, then every word so much late, then all is on time again. The comma's clock goes on as it did."""
+  drive = Drive(speed=15.0)
+  drive.run(2.0, fps=fps)
+  start, ways = drive.now, []
+  for k in range(1, round((late + stall + 4.0) * fps) + 1):
+    drive.now = start + k / fps
+    after = drive.now - start
+    made = drive.now if after > late + stall else drive.now - late if after > late else None
+    if made is not None and k % (fps // 10) == 0:
+      told = model()
+      told.timestampEof = round((made - 0.06) * 1e9)
+      drive.send("carState", NS(vEgo=15.0, aEgo=0.0, gearShifter="drive"), made)
+      drive.send("livePose", NS(angularVelocityDevice=NS(valid=True, z=0.0)), made)
+      drive.send("modelV2", told, made)
+    before = drive.scene.motion.pose.travel
+    drive.scene.update(replace(BLANK, ffsd=drive.reader.read(drive.data.get, lambda name: drive.stamps.get(name, 0), drive.now)), drive.now)
+    ways.append((drive.scene.motion.pose.travel - before) * fps)
+    assert drive.scene.ground.known == drive.scene.way == 1.0
+  assert 15.0 * 0.95 < min(ways) and max(ways) < 15.0 * 1.05
+  assert drive.scene.motion.t == pytest.approx(drive.now - W.DELAY_S, abs=0.03)
+
+
 def test_a_late_picture_of_the_road_shows_nothing_that_is_past():
   """A stop line that we passed does not come back when an old message arrives after the newer ones."""
   drive = Drive()
@@ -321,6 +346,33 @@ def test_after_a_silence_the_lever_is_asked_again():
     drive.run(3.0, carState=None)                                     # it stopped, and the lever went to D
     drive.run(1.0, carState=lambda t: NS(vEgo=3.0, aEgo=0.0, gearShifter="drive"))
     assert drive.scene.motion.speed == pytest.approx(3.0, abs=0.01)
+
+
+@pytest.mark.parametrize("word", [dict(vEgo=-0.6), dict(vEgo=0.0), dict(vEgo=1.25), dict(vEgo=-3.0, gearShifter="reverse")], ids=str)
+def test_what_is_not_valid_does_not_tell_the_way(word):
+  """The wheels of this car do not tell which way they turn: its lever does. One broken word changes nothing of that."""
+  for lever, sign in (("drive", 1.0), ("reverse", -1.0)):
+    live, state = panel(100.0)
+    scene, clock = SC.Scene(), [100.0]
+    def drive(seconds, valid=True, scene=scene, live=live, state=state, clock=clock, **says):
+      for _ in range(round(seconds * 20)):
+        clock[0] += 0.05
+        live.sm["carState"] = NS(**dict(vEgo=0.0, aEgo=0.0, gearShifter="park") | says)
+        live.sm.valid["carState"], live.sm.logMonoTime["carState"] = valid, round(clock[0] * 1e9)
+        scene.update(live._with_ffsd(state), clock[0])
+    with pytest.MonkeyPatch.context() as patch:
+      patch.setattr("time.monotonic", lambda clock=clock: clock[0])
+      drive(0.5)
+      drive(1.5, vEgo=1.25, gearShifter=lever)
+      assert scene.motion.speed == pytest.approx(1.25 * sign, abs=0.01)
+      drive(0.05, valid=False, **word)
+      drive(1.0, vEgo=1.25, gearShifter=lever)                        # while it drives,
+      assert scene.motion.speed == pytest.approx(1.25 * sign, abs=0.01)
+      drive(1.0)
+      drive(0.05, valid=False, **word)
+      drive(1.0, gearShifter=lever)
+      drive(1.5, vEgo=1.25, gearShifter=lever)                        # and after it stood
+      assert scene.motion.speed == pytest.approx(1.25 * sign, abs=0.01)
 
 
 # --- how it turns ----------------------------------------------------------------------------------------------------
@@ -426,6 +478,26 @@ def test_a_lamp_of_a_blind_spot_that_goes_out_for_a_moment_is_the_same_car():
     for frame in drive.run(3.0, fps=30, state=lambda t: zone(t, 6.0)):
       most = max(most, len(frame[2]))
     assert most == 1 and len(drive.scene.traffic.tracks) == 1, gap
+
+
+@pytest.mark.parametrize("kph", [10.0, 21.6, 36.0])
+@pytest.mark.parametrize("lit", [0.4, 1.0, 47 / 30, 2.4])
+def test_who_comes_from_behind_is_one_car_when_his_lamp_goes_out_for_a_moment(kph, lit):
+  drive = Drive(speed=15.0)
+  drive.run(1.0, fps=30)
+  drive.run(lit, fps=30, state=lambda t: zone(t, kph / 3.6))
+  out = drive.run(0.4, fps=30) + drive.run(3.0, fps=30, state=lambda t: zone(t, kph / 3.6))
+  assert max(len(frame[2]) for frame in out) == 1
+  xs = [frame[2][0][0] for frame in out]
+  assert np.abs(np.diff(xs)).max() < 1.0                              # and he does not jump
+
+
+@pytest.mark.parametrize("kph", [0.0, 3.6, 10.8, -14.4])
+def test_who_is_beside_us_when_the_picture_begins_stands_there_soon(kph):
+  """Our own speed is not known yet then, so his is a wrong guess and he falls back: he must not be held on to."""
+  said = "approaching" if kph > 0.0 else "receding" if kph < 0.0 else "beside"
+  shown = Drive(speed=15.0).run(1.7, fps=30, state=lambda t: {"left_blindspot": True, "left_blindspot_state": said, "left_blindspot_kph": kph})
+  assert [car for car in shown[-1][2] if car[2] > 0.5 and -9.0 < car[0] < 1.0]
 
 
 def test_a_car_does_not_collect_names():
@@ -577,6 +649,63 @@ def test_who_is_not_valid_does_not_steer(monkeypatch):
   assert live._with_ffsd(state) is state
   live, state = panel(100.0)                                          # never valid: at once
   assert chip(0.02, carControl=False, selfdriveState=False) == {("수동 운전", False)}
+
+
+def test_what_an_invalid_message_says_is_not_shown(monkeypatch):
+  """Until it is known whether more of them come it is as the last valid one had it."""
+  clock = [100.0]
+  monkeypatch.setattr("time.monotonic", lambda: clock[0])
+  on = dict(cruise_display_state="engaged", lfa_active=True, long_actuator="gas", long_actuator_level=0.5)
+  off = dict(cruise_display_state="off", lfa_active=False, long_actuator="none", long_actuator_level=0.0)
+  for before, wrong, chip in ((off, on, "수동 운전"), (on, off, "자동 조향 · 차간 유지")):
+    live, state = panel(100.0)
+    live.sm.valid.update(carControl=True, selfdriveState=True)
+    for _ in range(10):
+      clock[0] += 0.02
+      live._with_ffsd(replace(state, **before))
+    live.sm.valid.update(carControl=False, selfdriveState=False)
+    since = clock[0]
+    while clock[0] - since < 0.28:
+      clock[0] += 0.02
+      got = live._with_ffsd(replace(state, **wrong))
+      assert L2.status_chip(got)[0] == chip and got.long_actuator == before["long_actuator"] and got.long_actuator_level == before["long_actuator_level"]
+    clock[0] += 0.1
+    got = live._with_ffsd(replace(state, **wrong))
+    assert L2.status_chip(got) == ("수동 운전", False) and got.long_actuator == "none" and got.long_actuator_level == 0.0
+
+
+@pytest.mark.parametrize("gone", ["all", "position", "a line"])
+def test_a_model_without_a_way_does_not_tell_the_last_one_anew(monkeypatch, gone):
+  clock = [100.0]
+  monkeypatch.setattr("time.monotonic", lambda: clock[0])
+  live, state = panel(100.0)
+  state = replace(state, model_path=tuple(ModelPathPoint(float(x), 0.0) for x in range(41)))          # the panel's state keeps the last one
+  live.sm.alive["modelV2"] = live.sm.valid["modelV2"] = True
+  scene = SC.Scene()
+  def drive(seconds, make):
+    for _ in range(round(seconds * 20)):
+      clock[0] += 0.05
+      told = make()
+      told.timestampEof = round((clock[0] - 0.06) * 1e9)
+      live.sm["modelV2"] = told
+      live.sm.logMonoTime["modelV2"] = live.sm.logMonoTime["carState"] = round(clock[0] * 1e9)
+      scene.update(live._with_ffsd(state), clock[0])
+  def broken():
+    told = model()
+    if gone == "all":
+      return NS()
+    if gone == "position":
+      del told.position
+    else:
+      del told.laneLines[1].x
+    return told
+  drive(1.0, model)
+  assert scene.way == 1.0 and scene.motion.speed == pytest.approx(10.0) and scene.ground.known == 1.0
+  drive(1.5, broken)
+  assert scene.way == 0.0 and SC.route(scene, EYE, 1.0) is None and scene.ground.known == 0.0
+  assert scene.motion.speed == pytest.approx(10.0)                    # the others are heard
+  drive(1.0, model)
+  assert scene.way == scene.ground.known == 1.0
 
 
 def test_a_model_that_cannot_be_read_does_not_bring_back_who_steers(capsys):

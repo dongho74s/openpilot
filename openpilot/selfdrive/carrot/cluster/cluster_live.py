@@ -76,8 +76,13 @@ FFSD_INVALID_SECONDS = 0.3
 SIGNAL_LAMPS = ("red", "left", "green", "right", "uturn")
 
 
-def _network_signal(navi: Any) -> HudTrafficSignal | None:
-    """Use the signal's own timestamp. A network heartbeat can republish an old TrafficLight value."""
+def _signal_distance(value: Any) -> float | None:
+    return float(value) if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
+
+
+def _network_signal(navi: Any, ahead: float = 0.0) -> HudTrafficSignal | None:
+    """Use the signal's own timestamp. A network heartbeat can republish an old TrafficLight value.
+    ahead: this computer's clock less the comma's, whose time it is."""
     item = safe_get(navi, "trafficSignal")
     meta = safe_get(item, "meta")
     if (safe_get(navi, "schemaVersion") != 1 or not safe_get(meta, "present", False)
@@ -91,7 +96,9 @@ def _network_signal(navi: Any) -> HudTrafficSignal | None:
             seconds = safe_get(item, lamp + "RemainSec", 0)
             if seconds == 0 and safe_get(item, "uiCounterValid", False):
                 seconds = safe_get(item, "uiCounterRemainSec", 0)
-            return HudTrafficSignal(lamp, seconds, stamp * 1e-9) if type(seconds) is int else None
+            if type(seconds) is not int:
+                return None
+            return HudTrafficSignal(lamp, seconds, stamp * 1e-9 + ahead, _signal_distance(safe_get(item, "distanceM")), stamp * 1e-9)
     return None
 
 
@@ -105,8 +112,8 @@ def _shared_signal(params: Any, phone: bool) -> HudTrafficSignal | None:
         if not isinstance(data, dict) or data.get("source", "") != ("navdy" if phone else ""):
             return None
         lamp, seconds, ts = data.get("lamp"), data.get("remain"), data.get("ts")
-        if lamp in SIGNAL_LAMPS and type(seconds) is int and type(ts) in (int, float) and math.isfinite(ts):
-            return HudTrafficSignal(lamp, seconds, ts)
+        if lamp in SIGNAL_LAMPS and type(seconds) is int and 1 <= seconds <= 999 and type(ts) in (int, float) and math.isfinite(ts):
+            return HudTrafficSignal(lamp, seconds, ts, _signal_distance(data.get("distance")), ts)
     except Exception:  # An unavailable Params key or malformed record must not interrupt the live HUD.
         pass
     return None
@@ -468,8 +475,11 @@ class OpenpilotLiveSource:
         if not self.road_marks_mode:
             return state
         plan = self._ar_service("longitudinalPlan")
-        signal = (-1, 0) if plan is None else (safe_optional_int(plan, "trafficState") or 0, safe_optional_int(plan, "signalObservationColor") or 0)
-        return replace(state, road_marks=self._read_road_marks(), road_signal=signal)
+        if plan is None:
+            return replace(state, road_marks=self._read_road_marks(), road_signal=(-1, 0))
+        signal = safe_optional_int(plan, "trafficState") or 0, safe_optional_int(plan, "signalObservationColor") or 0
+        at = self._service_time("longitudinalPlan")
+        return replace(state, road_marks=self._read_road_marks(), road_signal=signal, road_signal_at=(at, at - self._ahead_of_comma("longitudinalPlan")))
 
     def _read_road_marks(self) -> cluster_roadmarks.RoadMarksInput | None:
         """None: no message, one that nobody vouches for, or one that cannot be read (broken, another message in its place, a
@@ -514,23 +524,26 @@ class OpenpilotLiveSource:
         try:
             # the ground goes by as fast as the panel's speed says, which asks no more than that carState comes
             told = reader.read(lambda name: self.sm[name] if name == "carState" and self._service_alive(name) else self._ar_service(name),
-                               lambda name: stamps.get(name) or 0, time.monotonic(), objects)
+                               lambda name: stamps.get(name) or 0, time.monotonic(), objects, self._service_valid("carState"))
+            unread = reader.unread
         except Exception as exc:        # a comma of another version: the road goes by the state alone
-            told = None
-            if not self.__dict__.get("_ffsd_told"):
-                self.__dict__["_ffsd_told"] = True
-                print(f"FFSD cluster: the messages cannot be read: {exc}", flush=True)
-        # who steers and who keeps the distance is only known as long as they say so, and vouch for it but for a moment
-        now, vouched = time.monotonic(), self.__dict__.setdefault("_ffsd_vouched", {})
-        silent = set()
-        for name in ("selfdriveState", "carControl"):
-            if name in self.services:
-                if self._service_valid(name):
-                    vouched[name] = now
-                if not self._service_alive(name) or now - vouched.get(name, -math.inf) > FFSD_INVALID_SECONDS:
-                    silent.add(name)
-        cruise = "off" if "selfdriveState" in silent and state.cruise_display_state == "engaged" else state.cruise_display_state
-        return replace(state, ffsd=told, cruise_display_state=cruise, lfa_active=None if "carControl" in silent else state.lfa_active)
+            told, unread = None, exc
+        if unread is not None and not self.__dict__.get("_ffsd_told"):
+            self.__dict__["_ffsd_told"] = True
+            print(f"FFSD cluster: the messages cannot be read: {unread}", flush=True)
+        # Who steers and who keeps the distance is only known as long as they say so and vouch for it. For a moment without that it
+        # is as they had it last; what a message says that is not valid is never shown.
+        now, held, shown = time.monotonic(), self.__dict__.setdefault("_ffsd_vouched", {}), {}
+        cruise = "off" if state.cruise_display_state == "engaged" else state.cruise_display_state
+        for services, nobody in ((("selfdriveState",), {"cruise_display_state": cruise}), (("carControl",), {"lfa_active": None}),
+                                 (("selfdriveState", "carControl"), {"long_actuator": "none", "long_actuator_level": 0.0})):
+            told_by = [name for name in services if name in self.services]
+            if all(self._service_alive(name) and self._service_valid(name) for name in told_by):
+                held[services] = now, {name: getattr(state, name) for name in nobody}
+                continue
+            at, last = held.get(services, (-math.inf, nobody))
+            shown |= last if now - at <= FFSD_INVALID_SECONDS and all(map(self._service_alive, told_by)) else nobody
+        return replace(state, ffsd=told, **shown)
 
     def _ar_service(self, name: str):
         return self.sm[name] if self._service_alive(name) and self._service_valid(name) else None
@@ -768,18 +781,27 @@ class OpenpilotLiveSource:
         if now >= self._next_signal_read:
             self._next_signal_read = now + 0.1
             if feed == "cereal":
-                signal = _network_signal(navi)
+                # only where the road has a light: the camera road's pill (ClusterHudDisplayMode 4) is as it was
+                signal = _network_signal(navi, self._ahead_of_comma("carrotNavi") if self.road_marks_mode else 0.0)
             else:
                 params = getattr(self, "params_memory", None)
                 signal = _shared_signal(params, phone) if params is not None else None
-            if signal and not signal.remaining(now):
+            if signal and not signal.fresh(now):
                 signal = None
             prev = self._nav_signal
-            # Duplicate heartbeat packets cannot rewind the countdown or revive a frozen phase.
-            if signal is None or prev is None or (prev.lamp, prev.seconds) != (signal.lamp, signal.seconds):
-                self._nav_signal = signal
+            # Duplicate heartbeat packets cannot rewind the countdown or revive a frozen phase. Nor are they news of the light: a
+            # network signal has its own time, but the parameter gets a new one with every heartbeat.
+            if signal and prev and signal.seconds and (prev.lamp, prev.seconds) == (signal.lamp, signal.seconds):
+                same = signal.said_at == prev.said_at if feed == "cereal" else signal.distance_m == prev.distance_m
+                signal = prev if same else replace(signal, received_at=prev.received_at)
+            self._nav_signal = signal
         signal = self._nav_signal
-        return signal if signal and signal.remaining(now) else None
+        return signal if signal and signal.fresh(now) else None
+
+    def _ahead_of_comma(self, service: str) -> float:
+        """This computer's clock less the comma's, s: 0 but on a Jetson, where generations has the comma's own (tools/jetlink/hud.py)."""
+        made = getattr(self.sm, "generations", {}).get(service)
+        return (self.sm.logMonoTime[service] - made) * 1e-9 if made else 0.0
 
     def _applied_deceleration(self, car_state, target: float, desired: float, source: str, now: float) -> tuple[float, str] | None:
         """Match the C4 badge's applied cap, including while the planner holds the lower target."""

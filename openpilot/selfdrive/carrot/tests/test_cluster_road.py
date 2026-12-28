@@ -13,6 +13,7 @@ import pytest
 CARROT_DIR = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(CARROT_DIR / "cluster"), str(CARROT_DIR / "cluster/tests"), str(Path(__file__).resolve().parent)]
 
+import cluster_ffsd_scene as SC
 import cluster_layout3 as L3
 import cluster_road as R
 import cluster_roadmarks as M
@@ -494,6 +495,10 @@ def test_kerbs_have_gaps_where_roads_go_off_and_our_road_an_end():
 
 
 # --- the traffic light -----------------------------------------------------------------------------------------------
+def word(lamp, seconds, at):
+  return M.Told(lamp, seconds, M.Said(at))
+
+
 def test_green_is_shown_only_when_it_is_known_to_be_one():
   """trafficState 2 only says that the model means to drive on, on an open road nearly always."""
   rule = M.SignalRule()
@@ -502,8 +507,8 @@ def test_green_is_shown_only_when_it_is_known_to_be_one():
   assert rule.lamp(2, 0, None, 10.1) == M.GREEN and rule.lamp(2, 0, None, 12.0) == M.GREEN       # just after red, for 2 s
   assert rule.lamp(2, 0, None, 12.2) is None
   assert rule.lamp(2, 2, None, 13.0) == M.GREEN                           # the camera sees it
-  assert rule.lamp(0, 0, ("green", 9, 14.0), 14.0) == M.GREEN             # the navigation says so
-  assert rule.lamp(0, 0, ("red", 9, 19.0), 19.0) is None and rule.lamp(0, 1, None, 19.1) is None
+  assert rule.lamp(0, 0, word("green", 9, 14.0), 14.0) == M.GREEN         # the navigation says so
+  assert rule.lamp(0, 0, word("red", 9, 19.0), 19.0) is None and rule.lamp(0, 1, None, 19.1) is None
   assert rule.lamp(2, 0, None, 20.0) is None
 
 
@@ -512,25 +517,25 @@ def test_no_green_while_the_camera_sees_red():
   assert rule.lamp(1, 1, None, 0.0) == M.RED
   assert rule.lamp(2, 1, None, 0.1) is None and rule.lamp(2, 1, None, 1.0) is None       # the model means to go: the light is still red
   assert rule.lamp(2, 0, None, 1.2) is None                               # nor is it another one when nobody sees it any more
-  assert rule.lamp(0, 1, ("green", 9, 2.9), 3.0) is None and rule.lamp(2, 1, ("green", 9, 2.9), 3.1) is None      # the navigation is not believed over it
-  assert rule.lamp(2, 0, ("green", 9, 2.9), 3.2) is None and rule.lamp(2, 0, ("green", 8, 3.9), 4.0) == M.GREEN   # but what it says after that is
+  assert rule.lamp(0, 1, word("green", 9, 2.9), 3.0) is None and rule.lamp(2, 1, word("green", 9, 2.9), 3.1) is None    # nor by the navigation
+  assert rule.lamp(2, 0, word("green", 9, 2.9), 3.2) is None and rule.lamp(2, 0, word("green", 8, 3.9), 4.0) == M.GREEN   # but what it says after that is
 
 
 def test_a_red_one_that_the_navigation_tells_of_later_wins_over_the_cameras_green():
   """The web has the same rule and the same test (traverse_pretty_marks.test.mjs)."""
   rule = M.SignalRule()
-  old = ("red", 9, 9.5)
+  old = word("red", 9, 9.5)
   assert rule.lamp(2, 2, old, 10.0) == M.GREEN and rule.lamp(2, 2, old, 10.4) == M.GREEN     # told before the camera began to see green: over
   assert rule.seconds(M.GREEN, old) == rule.seconds(M.RED, old) == 0
   for k in range(100):                                                    # and then anew every second, while the camera goes on seeing green
     now = 10.5 + 0.05 * k
-    word = ("red", 8 - int(k / 20), 10.5 + int(k / 20))
-    assert rule.lamp(2, 2 if k % 30 else 0, word, now) == M.RED and rule.seconds(M.RED, word) == word[1]
-  assert rule.lamp(2, 1, word, now + 0.1) == M.RED and rule.lamp(2, 0, word, now + 0.2) == M.RED
+    told_now = word("red", 8 - int(k / 20), 10.5 + int(k / 20))
+    assert rule.lamp(2, 2 if k % 30 else 0, told_now, now) == M.RED and rule.seconds(M.RED, told_now) == told_now.seconds
+  assert rule.lamp(2, 1, told_now, now + 0.1) == M.RED and rule.lamp(2, 0, told_now, now + 0.2) == M.RED
   assert rule.lamp(2, 2, None, now + 1.0) == M.GREEN                      # it is over
   rule = M.SignalRule()
   assert rule.lamp(2, 2, None, 20.0) == M.GREEN and rule.lamp(2, 0, None, 21.0) is None and rule.lamp(2, 2, None, 22.0) == M.GREEN
-  assert rule.lamp(2, 2, ("red", 5, 21.5), 22.1) == M.RED                 # what it lost sight of for a moment is the same green one
+  assert rule.lamp(2, 2, word("red", 5, 21.5), 22.1) == M.RED             # what it lost sight of for a moment is the same green one
   rule = M.SignalRule()
   assert rule.lamp(1, 0, old, 10.0) == M.RED and rule.seconds(M.RED, old) == 9
 
@@ -572,15 +577,14 @@ def test_the_seconds_left_are_the_navigations():
 def test_a_red_one_far_away_is_not_the_light_ahead():
   def seen(plan, metres):
     view, now, light = M.RoadMarksView(), 100.0, None
-    navi = SimpleNamespace(traffic_light=SimpleNamespace(distance_m=metres))
     for k in range(3):                                                    # the navigation counts down
-      state = replace(road(), road_signal=plan, navi_live=navi, nav_signal=HudTrafficSignal("red", 30 - k, now + 0.01))
+      state = replace(road(), road_signal=plan, nav_signal=HudTrafficSignal("red", 30 - k, now + 0.01, metres))
       light, now = lit(view, state, now, 1.0)
     return light
   for metres in (None, 80):
     assert seen((2, 2), metres).lamps == (1.0, 0.0, 0.0) and seen((2, 2), metres).seconds > 0
   assert seen((2, 2), 400).lamps == (0.0, 0.0, 1.0) and seen((2, 2), 400).seconds == 0       # the camera sees a green one before that
-  assert seen((1, 0), 400).seconds == seen((1, 0), 80).seconds > 0
+  assert seen((1, 0), 80).seconds > 0 and seen((1, 0), 400).lamps == (1.0, 0.0, 0.0) and seen((1, 0), 400).seconds == 0      # whose seconds?
 
 
 def test_an_older_green_is_not_believed_after_a_red():
@@ -598,6 +602,129 @@ def test_an_older_green_is_not_believed_after_a_red():
   assert light.lamps[2] > 0.9 and light.seconds == 0
   light, now = lit(view, replace(state, road_signal=(2, 2), nav_signal=replace(green, received_at=now)), now, 0.4)
   assert light.seconds == 20
+
+
+# --- who told of it last ----------------------------------------------------------------------------------------------
+class Comma:
+  """What the panel reads of a light, message by message, each with the time that the comma made it, and both roads that show it.
+  ahead: this computer's clock less the comma's, on a Jetson."""
+
+  def __init__(self, source="network", ahead=None):
+    from cluster_live import OpenpilotLiveSource
+    self.live, self.ahead, self.source = object.__new__(OpenpilotLiveSource), ahead or 0.0, source
+    self.live.sm = sm = type("Sub", (dict,), {})()
+    sm.recv_time, sm.logMonoTime, sm.alive, sm.valid = {}, {}, {}, {}
+    if ahead is not None:
+      sm.generations = {}
+    self.live._nav_signal, self.live._nav_signal_source, self.live._next_signal_read, self.live.params_memory = None, "", 0.0, {}
+    self.live.road_marks_mode = True
+    self.navi_live, self.roads = None, (M.RoadMarksView(), SC.Scene())
+
+  def say(self, name, data, t):
+    """t: by this computer's clock"""
+    sm = self.live.sm
+    sm[name], sm.recv_time[name], sm.logMonoTime[name], sm.alive[name], sm.valid[name] = data, t, round(t * 1e9), True, True
+    if hasattr(sm, "generations"):
+      sm.generations[name] = round((t - self.ahead) * 1e9)
+
+  def plan(self, t, traffic, seen):
+    self.say("longitudinalPlan", SimpleNamespace(trafficState=traffic, signalObservationColor=seen), t)
+
+  def tell(self, t, lamp, seconds, metres, sent=None):
+    """The navigation tells of a light: sent, when the comma sends it (once more)."""
+    if self.source == "network":
+      item = SimpleNamespace(visible=True, meta=SimpleNamespace(present=True, receivedMonoTimeNanos=round((t - self.ahead) * 1e9)), distanceM=metres,
+                             **{lamp + "Valid": True, lamp + "On": True, lamp + "RemainSec": seconds})
+      self.say("carrotNavi", SimpleNamespace(schemaVersion=1, connected=True, trafficSignal=item), sent or t)
+    else:
+      record = {"lamp": lamp, "remain": seconds, "distance": metres, "ts": sent or t} | ({"source": "navdy"} if self.source == "navdy" else {})
+      self.live.params_memory["TrafficLight"] = json.dumps(record)
+
+  def see(self, now, dt=0.05):
+    """What both roads show then: (the lamp, the seconds left) or None"""
+    source = "navdy" if self.source == "navdy" else "network"
+    self.live.sm["carrotMan"] = SimpleNamespace(externalNavigationSource=source, externalNavigationActive=True)
+    self.live.sm.recv_time["carrotMan"], self.live.sm.alive["carrotMan"] = now, True
+    navi = self.live.sm.get("carrotNavi")
+    signal = self.live._navigation_signal(self.live.sm["carrotMan"], navi, navi is not None, now)
+    state = self.live._with_road_marks(replace(road(), nav_signal=signal, navi_live=self.navi_live))
+    self.roads[0].update(state, now)
+    self.roads[1].update(state, now)
+    lights = self.roads[0].light(state, state.model_path, now, dt), self.roads[1].light
+    return [light and (("red", None, "green")[light.lamps.index(max(light.lamps))], light.seconds) for light in lights]
+
+  def go(self, start, end, plan=None):
+    """Frames, 20 a second, and before each of them a plan, if there is one."""
+    for k in range(1, round((end - start) * 20) + 1):
+      if plan is not None:
+        self.plan(start + k * 0.05, *plan)
+      shown = self.see(start + k * 0.05)
+    return shown
+
+
+BOTH = pytest.mark.parametrize("ahead", [None, 10.0, -10.0, 3500.0], ids=["comma", "+10", "-10", "+3500"])
+
+
+@BOTH
+@pytest.mark.parametrize("seen_before", [False, True])
+def test_who_told_of_it_last_does_not_depend_on_when_it_is_drawn(ahead, seen_before):
+  comma = Comma(ahead=ahead)
+  now = 5000.0
+  comma.go(now, now + 0.45, (1, 1))
+  comma.plan(now + 0.49, 2, 2)                                            # the camera sees a green one,
+  if seen_before:
+    comma.see(now + 0.5)
+  comma.tell(now + 0.53, "red", 15, 50)                                   # and then the navigation tells of a red one, before the next frame
+  comma.see(now + 0.55)
+  assert comma.go(now + 0.55, now + 1.2, (2, 2)) == [("red", 15)] * 2
+
+
+@BOTH
+def test_a_plan_that_is_drawn_again_does_not_tell_of_a_red_one_again(ahead):
+  comma = Comma(ahead=ahead)
+  now = 5000.0
+  comma.plan(now, 1, 1)
+  comma.go(now, now + 0.25)
+  comma.tell(now + 0.25, "green", 15, 50)
+  assert comma.go(now + 0.25, now + 0.45)[0][0] == "red"                  # as long as the plan stops for it
+  comma.live.sm.alive["longitudinalPlan"] = False
+  assert comma.go(now + 0.45, now + 1.2) == [("green", 15)] * 2
+
+
+@pytest.mark.parametrize("source", ["network", "navdy", "legacy"])
+def test_the_colour_and_the_distance_are_those_of_one_light(source):
+  def shown(plan, metres, others, lamp="red"):
+    comma, now = Comma(source), 5000.0
+    comma.navi_live = SimpleNamespace(traffic_light=SimpleNamespace(distance_m=others)) if others is not None else None
+    comma.go(now, now + 1.0, plan)
+    comma.tell(now + 1.0, lamp, 16, metres)
+    return comma.go(now + 1.0, now + 1.8, plan)
+  for others in (None, 50, 400):
+    assert shown((2, 2), 400, others) == [("green", 0)] * 2               # so far away it is not the light before us, whatever else is told
+    assert shown((2, 2), 50, others) == [("red", 16)] * 2
+    assert shown((1, 1), 150, others) == [("red", 16)] * 2 and shown((1, 1), 151, others) == [("red", 0)] * 2
+    assert shown((2, 0), 400, others, "green") == [None] * 2 and shown((2, 0), 50, others, "green") == [("green", 16)] * 2
+
+
+def test_what_the_comma_says_again_is_no_newer():
+  for source in ("network", "navdy", "legacy"):
+    comma, now = Comma(source), 5000.0
+    comma.go(now, now + 0.5, (1, 1))
+    comma.tell(now + 0.5, "red", 15, 50)
+    comma.go(now + 0.5, now + 1.0, (1, 1))
+    comma.go(now + 1.0, now + 1.2, (2, 2))
+    comma.tell(now + 0.5, "red", 15, 50, sent=now + 1.2)
+    assert comma.go(now + 1.2, now + 2.0, (2, 2)) == [("green", 0)] * 2
+
+
+@BOTH
+def test_a_colour_without_its_seconds_is_one_too(ahead):
+  comma, now = Comma(ahead=ahead), 5000.0
+  comma.go(now, now + 1.0, (2, 2))
+  for k in range(6):                                                      # for as long as it is told, not only for the first word's 2.5 s
+    comma.tell(now + 1.0 + k, "red", 0, 50)
+    assert comma.go(now + 1.0 + k, now + 2.0 + k, (2, 2)) == [("red", 0)] * 2
+  assert comma.go(now + 7.0, now + 9.0, (2, 2)) == [("green", 0)] * 2
 
 
 # --- which lane ------------------------------------------------------------------------------------------------------

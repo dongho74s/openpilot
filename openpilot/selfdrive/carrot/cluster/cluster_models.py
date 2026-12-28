@@ -249,14 +249,18 @@ class NaviDebugInfo:
 class HudTrafficSignal:
     """One timed lamp from the selected navigation source, using the comma's monotonic clock."""
     lamp: str
-    seconds: int
+    seconds: int                       # 0: not known, only the lamp is
     received_at: float
+    distance_m: float | None = None    # of this very light, None: not known
+    said_at: float = 0.0               # the same as received_at by the comma's own clock (a Jetson has another one), 0: not known
+
+    def fresh(self, now: float) -> bool:
+        return 0.0 <= now - self.received_at < 2.5 and self.received_at > 0.0
 
     def remaining(self, now: float) -> int:
-        age = now - self.received_at
-        if not 0.0 <= age < 2.5 or self.received_at <= 0.0 or not 1 <= self.seconds <= 999:
+        if not self.fresh(now) or not 1 <= self.seconds <= 999:
             return 0
-        return max(0, self.seconds - int(age))
+        return max(0, self.seconds - int(now - self.received_at))
 
 
 @dataclass(frozen=True, slots=True)
@@ -703,6 +707,7 @@ class ClusterUiState:
     nav_signal: HudTrafficSignal | None = None
     road_marks: object | None = None          # what is painted on the road (cluster_roadmarks.RoadMarksInput)
     road_signal: tuple[int, int] = (0, 0)     # longitudinalPlan.trafficState and signalObservationColor
+    road_signal_at: tuple[float, float] | None = None       # when it said so, by this computer's clock and by the comma's own; None: now
     ffsd: object | None = None                # what moves on the road, each with its time (cluster_ffsd_world.Told), in ClusterHudDisplayMode 5
     speed_known: bool = True   # False while the panel at the Jetson has no data from the comma: "--", not a standing car's 0
     ar: object | None = None   # cluster_ar.ArInput, in ClusterHudDisplayMode 4 on a Jetson

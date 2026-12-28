@@ -46,8 +46,9 @@ SWAY_S, SWAY_MAX, SWAY_RATE = 0.07, math.radians(3.0), 3.0         # the camera 
 class Scene:
   """Everything on the road at the moment that is shown."""
 
-  def __init__(self) -> None:
-    self.motion, self.ground, self.traffic = Motion(), Ground(), Traffic()
+  def __init__(self, rule=None) -> None:
+    """rule: of the traffic light (cluster_roadmarks.SignalRule), from another road that was drawn till now"""
+    self.motion, self.ground, self.traffic = Motion(), Ground(rule), Traffic()
     self.cars: list[Seen] = []
     self.end: Glide | None = None
     self.led = -1, 0.0                   # by whom, and where he was

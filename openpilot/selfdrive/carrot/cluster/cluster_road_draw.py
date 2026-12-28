@@ -22,14 +22,14 @@ try:
   import cluster_layout3 as L3
   import cluster_road as R
   from cluster_ar_draw import Canvas
-  from cluster_roadmarks import STRANDS, RoadMarksView, SignalView, without
+  from cluster_roadmarks import STRANDS, RoadMarksView, SignalRule, SignalView, without
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_layout2 as L2
   from openpilot.selfdrive.carrot.cluster import cluster_layout2_draw as L2D
   from openpilot.selfdrive.carrot.cluster import cluster_layout3 as L3
   from openpilot.selfdrive.carrot.cluster import cluster_road as R
   from openpilot.selfdrive.carrot.cluster.cluster_ar_draw import Canvas
-  from openpilot.selfdrive.carrot.cluster.cluster_roadmarks import STRANDS, RoadMarksView, SignalView, without
+  from openpilot.selfdrive.carrot.cluster.cluster_roadmarks import STRANDS, RoadMarksView, SignalRule, SignalView, without
 
 CLAY = Path(__file__).resolve().parent / "assets" / "clay_vehicles.npz"
 CLAY_LENGTH_M = {"car": 4.12, "truck": 5.01, "moto": 2.0, "ped": 0.3}
@@ -196,12 +196,19 @@ class RoadDrawMixin:
       canvas = self.__dict__["_road_canvas"] = Canvas()
     return canvas
 
+  def _road_signal_rule(self) -> SignalRule:
+    """Who told of the light last: the same for this road and the FFSD cluster's, so that a red one stays red from one to the other."""
+    rule = self.__dict__.get("_road_signal_held")
+    if rule is None:
+      rule = self.__dict__["_road_signal_held"] = SignalRule()
+    return rule
+
   def _road_scene(self, state, eye: R.Eye) -> None:
     """The whole drawn road, in panel coordinates."""
     view, now = self._l2_view, self._l2_now()
     canvas, marks = self._road_canvas_held(), self.__dict__.get("_road_marks")
     if marks is None:
-      marks = self.__dict__["_road_marks"] = RoadMarksView()
+      marks = self.__dict__["_road_marks"] = RoadMarksView(self._road_signal_rule())
     before = self.__dict__.get("_road_last")
     self.__dict__["_road_last"] = now
     dt = 0.0 if before is None or not 0.0 <= now - before <= 1.0 else now - before

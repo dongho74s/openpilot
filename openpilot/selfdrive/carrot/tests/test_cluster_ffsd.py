@@ -17,8 +17,9 @@ import cluster_ffsd_ego as EGO
 import cluster_ffsd_scene as SC
 import cluster_layout3 as L3
 import cluster_road as R
+import cluster_roadmarks as M
 from cluster_ffsd_cars import Seen
-from cluster_models import HudLaunchInput, HudRouteGuidance, HudVehicleInfo, PhoneMediaInfo
+from cluster_models import HudLaunchInput, HudRouteGuidance, HudTrafficSignal, HudVehicleInfo, PhoneMediaInfo
 from test_cluster_layout3 import renderer_class  # noqa: F401  (the fixture)
 from test_cluster_road import CROSS, RENDER, ROAD, box, crossing, mark, middle, road, screen, straight, told  # noqa: F401
 
@@ -392,6 +393,27 @@ def test_from_one_mode_to_another_while_the_panel_runs(screen):  # noqa: F811
       got = draw(crossing, 78)
       if mode in own:
         assert np.abs(got - own[mode]).max() <= 2, (order, mode)
+
+
+@RENDER
+def test_the_light_stays_as_it_is_from_one_mode_to_another(screen):  # noqa: F811
+  """While we stand the camera goes on seeing green, and the navigation told of a red one after that: it is red whatever the road is."""
+  for order in ((3, 5, 3), (5, 3, 5), (5, 4, 3)):
+    renderer, draw = screen()
+    shown, light = [], renderer._road_light
+    renderer._road_light = lambda *a, light=light, shown=shown: shown.append(next(one for one in a if isinstance(one, M.SignalView))) or light(*a)
+    start = [None]
+    def crossing_red(now, start=start):
+      start[0] = start[0] or now
+      told_at = start[0] + 0.9
+      red = HudTrafficSignal("red", 15, told_at + int(now - told_at)) if now >= told_at else None
+      return road(speed_kph=0.0, road_signal=(2, 2), nav_signal=red and replace(red, seconds=15 - int(now - told_at)))
+    for k, mode in enumerate(order):
+      renderer.set_ar_mode(mode == 4)
+      renderer.set_ffsd_mode(mode == 5)
+      if mode != 4:
+        draw(crossing_red, 30 if k == 0 else 10)                          # 1.5 s, 0.5 s
+        assert shown[-1].lamps == (1.0, 0.0, 0.0) and shown[-1].seconds in (13, 14, 15), (order, k)
 
 
 @RENDER

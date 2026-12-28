@@ -48,6 +48,7 @@ WALK_MAX_MPS = 3.5
 ZONE_S = 0.1
 ZONE_GAP_S = 0.5             # a lamp that goes out for less than this tells of the same one
 ZONE_M, ZONE_COVER_M = (-8.4, -3.2, 0.6), 14.0       # his rear: coming from behind, beside us, going ahead
+ZONE_ROOM_M = 9.0, 2.2       # the lamp says nothing of where he is: as far from there it may still be him
 TWIN_S = 0.6
 ONE_PLACE_M = (3.5, 1.3), (5.0, 1.7)         # nearer to each other than this they are one; and as long as he is not shown
 SAME_KIND_M = {"truck": (9.0, 1.8), "car": (4.5, 1.5)}       # as close to one that the camera or the lead confirms: an echo of it
@@ -278,7 +279,8 @@ class Traffic:
     pose = self.motion.at(heard.t)
     track = self.keys.get(heard.key)
     far = math.hypot(heard.x, heard.y)
-    if track is not None and not self._fits(track, heard, pose, (max(5.0, 0.18 * far), 1.8 + 0.03 * far)):
+    room = ZONE_ROOM_M if track is not None and self._overtakes(track, heard, pose) else (max(5.0, 0.18 * far), 1.8 + 0.03 * far)
+    if track is not None and not self._fits(track, heard, pose, room):
       if self._corrected(track, heard, pose):
         return
       del self.keys[heard.key]                # the sensor says this of another one now
@@ -306,6 +308,11 @@ class Traffic:
       track.lead_t = heard.t
     else:
       track.zone_t = heard.t
+
+  def _overtakes(self, track: Track, heard: Heard, pose) -> bool:
+    """Whether the lamp tells of one who comes from behind, and he is farther on than it can say: he drove on while it was out for a
+    moment, or since it says no more than that he is beside us. Not one who falls back: his speed was a wrong guess."""
+    return heard.key[0] == "z" and heard.speed > self.motion.speed and heard.t - track.zone_t <= ZONE_GAP_S and self._error(track, heard, pose)[0] < 0.0
 
   def _twin(self, track: Track, heard: Heard, pose, far: float) -> Track | None:
     """The one that only the radar tells of, where only the camera tells of this one, and who drives as he does: the same one."""
@@ -355,7 +362,7 @@ class Traffic:
   def _find(self, heard: Heard, pose, far: float) -> Track | None:
     """Whom this is about when the sensor has a new name for him, or when only the other one knew him till now."""
     best, sensor = None, heard.key[0]
-    room = {"z": (9.0, 2.2), "l": (max(5.0, 0.15 * far), 2.0)}.get(sensor, (max(4.0, 0.12 * far), 1.6 + 0.01 * far))
+    room = {"z": ZONE_ROOM_M, "l": (max(5.0, 0.15 * far), 2.0)}.get(sensor, (max(4.0, 0.12 * far), 1.6 + 0.01 * far))
     for track in self.tracks:
       told = {"r": track.radar_t, "c": track.camera_t, "l": track.lead_t, "z": track.zone_t}[sensor]
       if (sensor != "l" and heard.t - told < 0.12) or (heard.kind is not None and FAMILY[heard.kind] != FAMILY[track.kind] and track.camera_t > heard.t - 1.0):

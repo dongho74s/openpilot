@@ -219,7 +219,7 @@ class FfsdDrawMixin:
   def set_ffsd_mode(self, on: bool) -> None:
     if on != self.ffsd_mode:
       self.ffsd_mode = on
-      # either road begins anew, and is tried even if the other one could not be drawn
+      # either road begins anew, and is tried even if the other one could not be drawn; what is known of the light (_road_signal_rule) stays
       for name in ("_ffsd_view", "_ffsd_held", "_road_marks", "_road_last", "_road_path_end", "_road_off_until"):
         self.__dict__.pop(name, None)
 
@@ -242,7 +242,7 @@ class FfsdDrawMixin:
   def _ffsd_now(self) -> SC.Scene:
     scene = self.__dict__.get("_ffsd_held")
     if scene is None:
-      scene = self.__dict__["_ffsd_held"] = SC.Scene()
+      scene = self.__dict__["_ffsd_held"] = SC.Scene(self._road_signal_rule())
     return scene
 
   def _ffsd_eye(self, state, view: L3.Layout3View, scene: SC.Scene) -> R.Sight:

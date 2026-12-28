@@ -213,3 +213,41 @@ def test_a_broken_time_of_one_service_is_not_that_of_the_others(monkeypatch, nam
   sm = hud.RemoteSubMaster(['modelV2', 'carState'])
   sm.update()
   assert sm.alive['carState'] and sm.valid['carState'] and not sm.alive['modelV2'] and not sm.valid['modelV2']
+
+
+@pytest.mark.parametrize('ahead', [0., 10., -10., 3500., -3500.])
+@pytest.mark.parametrize('seconds', [15, 0])
+def test_a_light_that_the_navigation_tells_of_is_as_old_as_by_the_commas_clock(monkeypatch, ahead, seconds):
+  """The panel at the Jetson takes it for as new as the comma does (cluster_live._navigation_signal), whatever its own clock shows."""
+  from openpilot.cereal import log
+  from tools.jetlink import hud  # noqa: TID251 - top-level JetLink tools
+  monkeypatch.syspath_prepend(str(hud.ROOT / 'openpilot/selfdrive/carrot/cluster'))
+  from cluster_live import OpenpilotLiveSource
+  names = ['carrotMan', 'carrotNavi', 'longitudinalPlan']
+  snapshot = [None]
+
+  def comma(sent, way, told):
+    light = {'meta': {'present': True, 'receivedMonoTimeNanos': round(told * 1e9)}, 'visible': True, 'distanceM': 50,
+             'redValid': True, 'redOn': True, 'redRemainSec': seconds}
+    says = {'carrotMan': {'externalNavigationSource': 'network', 'externalNavigationActive': True},
+            'carrotNavi': {'schemaVersion': 1, 'connected': True, 'trafficSignal': light}, 'longitudinalPlan': {'trafficState': 2, 'signalObservationColor': 2}}
+    snapshot[0] = sent + ahead + way, {
+      'sent': sent, 'valid': dict.fromkeys(names, True), 'alive': dict.fromkeys(names, True), 'received': dict.fromkeys(names, sent - .01),
+      'mono': dict.fromkeys(names, round((sent - .02) * 1e9)),
+      'events': {k: base64.b64encode(log.Event.new_message(logMonoTime=round((sent - .02) * 1e9), **{k: v}).to_bytes()).decode() for k, v in says.items()}}
+  monkeypatch.setattr(hud, 'read_snapshot', lambda: snapshot[0])
+  monkeypatch.setattr(hud, 'clock', p.Clock())
+  live = object.__new__(OpenpilotLiveSource)
+  live.sm, live.params_memory, live._nav_signal, live._next_signal_read = hud.RemoteSubMaster(names), None, None, 0.
+  live.road_marks_mode, times = True, set()
+  for k, way in enumerate((.03, .005, .08, .01, .04)):                    # each of them some other time on its way
+    comma(5000. + k * .1, way, 4999.9)
+    live.sm.update()
+    now = snapshot[0][0] + .01
+    signal = live._navigation_signal(live.sm['carrotMan'], live.sm['carrotNavi'], True, now)
+    assert signal is not None and signal.lamp == 'red' and signal.remaining(now) == seconds
+    times.add(signal.said_at)
+  assert len(times) == 1 and times.pop() == pytest.approx(4999.9)          # by which it is told from what was said before and after it
+  comma(5002.45, .02, 4999.9)
+  live.sm.update()
+  assert live._navigation_signal(live.sm['carrotMan'], live.sm['carrotNavi'], True, snapshot[0][0]) is None

@@ -27,7 +27,8 @@ AHEAD_S = 1.0                # nothing is told of what comes later than this aft
 SPEED_MAX_MPS, TURN_MAX_RPS = 100.0, 3.0      # faster than any car: a broken word
 LAG_ODD_S, LAG_WORDS = 0.1, 8       # a clock that is said to be so much earlier is believed after as many words that agree
 NONE_LATE = math.inf, 0, 0.0
-LATE_S = 0.6                 # and one that is so much later when for so long no word has come sooner
+LATE_S = 0.6                 # and one that is so much later when for so long no word has come sooner, if it was seen to go back,
+LOST_LAG_S, LOST_S = 0.6, 2.5         # or if they are all later than this for so long: too late for a road to be drawn. Less is a link that is held up
 RATE_FADE = 25.0             # 1/s: the way over of the speeds themselves
 SHIFT_LEAK, SHIFT_SLEW = 0.001, 0.02      # s a second
 SHIFT_CATCH, SHIFT_MOST = 2.0, 0.9        # and faster by this much a second of what is more than LAG_ODD_S away, but time never stands still for it
@@ -65,6 +66,7 @@ class Told:
   lead_t: float = 0.0
   objects: tuple = ()                            # (slot, when, CameraObject | None), the oldest first; each only once
   lag: float | None = None                       # this computer's clock was so far ahead of the comma's when the last carState came, at most
+  back: bool = False                             # which the comma sent before the one that was heard before it, by its own clock
 
 
 class Rate:
@@ -119,6 +121,7 @@ class Motion:
     self.lag: float | None = None        # as it is, and as it is used
     self.odd = (0.0, 0)                  # another one that was said last, and how many times
     self.late = NONE_LATE                # the least of those that were all later than it, how many, and since when
+    self.back = False                    # whether the comma's clock went back since then
     self.shift = 0.0
     self.speeds, self.turns = Rate(), Rate()
     self.ways = False, False             # whether it was told lately to go back, and ahead
@@ -136,7 +139,7 @@ class Motion:
       self._start()
       dt = 0.0
     if told.lag is not None:
-      self._clock(told.lag, dt)
+      self._clock(told.lag, told.back, dt)
     lag = self.lag or 0.0
     away = lag - self.shift
     slew = min(SHIFT_MOST, SHIFT_SLEW + SHIFT_CATCH * max(0.0, abs(away) - LAG_ODD_S)) * dt
@@ -169,17 +172,21 @@ class Motion:
       del self.times[:cut], self.poses[:cut]
     return dt
 
-  def _clock(self, lag: float, dt: float) -> None:
+  def _clock(self, lag: float, back: bool, dt: float) -> None:
     """A message can come late, but none before it was sent. One word of quite another time is a broken one, or came very late; many
-    that agree are another comma, or one that began anew. When none is on time any more its clock was set back."""
+    that agree are another comma, or one that began anew. When none is on time any more its clock was set back, if it was seen to go
+    back; else they are held up on their way, and the ground goes by as before."""
     if self.lag is None:
       self.lag = lag
     elif -LAG_ODD_S < lag - self.lag < RESET_S:
+      late = lag - self.lag > LAG_ODD_S
       least, words, since = self.late
-      self.late = (min(least, lag), words + 1, since if words else self.last) if lag - self.lag > LAG_ODD_S else NONE_LATE
+      self.late = (min(least, lag), words + 1, since if words else self.last) if late else NONE_LATE
+      self.back = late and (self.back or back)
       self.lag, self.odd = min(lag, self.lag + SHIFT_LEAK * dt), (0.0, 0)
-      if self.late[1] >= LAG_WORDS and self.last - self.late[2] >= LATE_S:
-        self.lag, self.late = self.late[0], NONE_LATE
+      wait = LATE_S if self.back else LOST_S if self.late[0] - self.lag > LOST_LAG_S else math.inf
+      if self.late[1] >= LAG_WORDS and self.last - self.late[2] >= wait:
+        self.lag, self.late, self.back = self.late[0], NONE_LATE, False
     else:
       self.odd = lag, self.odd[1] + 1 if abs(lag - self.odd[0]) < LAG_ODD_S else 1
       if self.odd[1] >= LAG_WORDS:
@@ -246,34 +253,37 @@ class Reader:
   turn: tuple[float, float] | None = None
   car: tuple[float, float, float] | None = None
   back: bool = False                                          # so says the lever
+  sure: tuple[float, float] | None = None                     # the last valid word of the car's: when, and m/s
+  backward: bool = False                                      # and whether it goes back by that
   wheels: bool = False                                        # they tell which way they turn, as a GM's do: we saw them turn back
   posed: bool = False                                         # the pose's last word had the turning
   heard: dict[int, float] = field(default_factory=dict)      # the camera's objects: which, and when last
+  unread: Exception | None = None                             # why a model could not be read
 
-  def read(self, get, stamp, now: float, objects: tuple = ()) -> Told:
+  def read(self, get, stamp, now: float, objects: tuple = (), valid: bool = True) -> Told:
     """get: the service's data, None when it is not alive or not valid; stamp: when the comma sent it, ns by its clock; now: by
-    this computer's; objects: the camera's, (slot, when, what): the same ones may come again and again."""
+    this computer's; objects: the camera's, (slot, when, what): the same ones may come again and again; valid: whether the comma
+    vouches for its carState. If not, it says how fast the car is all the same, but not which way it goes."""
     fresh = []
     for one in sorted(objects, key=lambda one: one[1]):
       if one[1] > self.heard.get(one[0], 0.0) or one[1] < self.heard[one[0]] - RESET_S:      # or another comma's clock
         self.heard[one[0]] = one[1]
         fresh.append(one)
     told = Told(objects=tuple(fresh), radar_t=stamp("liveTracks") * 1e-9, lead_t=stamp("radarState") * 1e-9)
+    before = self.stamps.get("carState", 0)
     if self._new("carState", stamp):
       data = get("carState")
       if data is not None:
         t = stamp("carState") * 1e-9
         speed, more = float(data.vEgo), float(data.aEgo)
-        self.wheels = self.wheels or -SPEED_MAX_MPS <= speed < -BACK_MPS
-        # most cars' wheels do not say which way they turn, and the lever only when they stood, or when nothing was heard for a while
-        if self.car is None or min(abs(speed), abs(self.car[1])) < BACK_MPS or not 0.0 <= t - self.car[0] <= RESET_S:
-          self.back = str(getattr(data, "gearShifter", "")) == "reverse"
-        if self.back and speed >= 0.0 and not self.wheels:
-          speed, more = -speed, -more
         if abs(speed) <= SPEED_MAX_MPS:
+          if valid:
+            self._which_way(t, speed, str(getattr(data, "gearShifter", "")) == "reverse")
+          if speed < 0.0 and not self.backward or speed >= 0.0 and self.backward:
+            speed, more = -speed, -more
           least, most = (-4.0, 6.0) if speed < 0.0 else (-6.0, 4.0)
           self.car = t, speed, max(least, min(most, more)) if math.isfinite(more) else 0.0
-        told.lag = now - t
+        told.lag, told.back = now - t, stamp("carState") < before
     told.car = self.car
     # the gyroscope's word when the pose has it, else what the pictures say
     pose = get("livePose")
@@ -289,9 +299,19 @@ class Reader:
     told.turn = self.turn
     if self._new("modelV2", stamp):
       data = get("modelV2")
-      self.model = read_model(data) if data is not None else None
+      try:
+        self.model = read_model(data) if data is not None else None
+      except Exception as exc:                                # of another version: what the last one told gets older
+        self.model, self.unread = None, exc
     told.model = self.model
     return told
+
+  def _which_way(self, t: float, speed: float, lever: bool) -> None:
+    """Most cars' wheels do not say which way they turn, and the lever only when they stood, or when nothing was heard for a while."""
+    self.wheels = self.wheels or speed < -BACK_MPS
+    if self.sure is None or min(abs(speed), abs(self.sure[1])) < BACK_MPS or not 0.0 <= t - self.sure[0] <= RESET_S:
+      self.back = lever
+    self.sure, self.backward = (t, speed), speed < 0.0 or self.back and not self.wheels
 
   def _turns(self, t: float, right: float) -> bool:
     """right: how fast, rad/s. Whether that can be."""

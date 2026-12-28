@@ -396,13 +396,14 @@ class Route:
 
 # --- all of it, frame by frame ---------------------------------------------------------------------------------------
 class Ground:
-  def __init__(self) -> None:
+  def __init__(self, rule: M.SignalRule | None = None) -> None:
     self.uid = 0
+    self.rule = rule or M.SignalRule()       # of the traffic light: it goes on when all else begins anew
     self._forget()
 
   def _forget(self) -> None:
     self.strip = M.LaneStrip()
-    self.signal = Light()
+    self.signal = Light(self.rule)
     self.route = Route()
     self.message: M.RoadMarksInput | None = None
     self.heard: M.RoadMarksInput | None = None
@@ -956,7 +957,7 @@ class Ground:
     """The traffic light, with a message or without: the planner and the navigation tell of it."""
     navigation, metres = M.navigation_light(state, now)
     way = state.model_path
-    return self.signal.update(now, dt, self.motion.speed, state.road_signal, navigation, self.stop_line(), way[-1].forward_m + M.BUMPER_M if way else None,
+    return self.signal.update(now, dt, self.motion.speed, M.plan_light(state), navigation, self.stop_line(), way[-1].forward_m + M.BUMPER_M if way else None,
                               metres, self.route.beside)
 
 
@@ -985,13 +986,13 @@ class Light(M.Signal):
   """Where the traffic light stands, without a jerk: what stands on the road comes nearer as we drive, and one word of where it is
   goes over to the next."""
 
-  def __init__(self) -> None:
-    super().__init__()
+  def __init__(self, rule: M.SignalRule | None = None) -> None:
+    super().__init__(rule)
     self.ahead: Glide | None = None
     self.aside = Spring()
 
   def update(self, now: float, dt: float, speed: float, plan, navigation, line, stop, told_m, side) -> M.SignalView | None:
-    lamp = self.rule.lamp(plan[0], plan[1], navigation, now)
+    lamp = self.rule.lamp(plan[0], plan[1], navigation, now, plan[2])
     if lamp is None or lamp != self.passed:
       self.passed = None
     place = line[0] if line else stop if plan[0] == 1 and stop is not None else told_m

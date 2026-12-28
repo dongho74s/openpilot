@@ -11,6 +11,7 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import NamedTuple
 
 import numpy as np
 
@@ -60,6 +61,7 @@ SIGNAL_GREEN_GAP_S = 2.5 # the camera's green one is another one when it has not
 SIGNAL_M = 30.0          # where the light stands when neither a stop line nor the plan says it
 SIGNAL_NEAR_M, SIGNAL_FAR_M = 7.0, 60.0
 SIGNAL_TOLD_M = 150.0    # from the navigation: further away it is not the light ahead of us
+ANOTHER_RUN_S = 10.0     # as the web's
 SIGNAL_PASSED_M = -2.0
 SIGNAL_EASE_S = 0.35
 BUMPER_M = 2.0           # the car's front ahead of the camera (cluster_ar)
@@ -606,17 +608,40 @@ class LaneStrip:
 
 
 # --- the traffic light -----------------------------------------------------------------------------------------------
-def navigation_light(state, now: float) -> tuple[tuple[str, int, float] | None, float | None]:
-  """What the navigation says of the light ahead: its lamp, the seconds left and when it said so; and how far away it is. That a
-  light is red which is still far away says nothing of the one that we come to first: as if that had been said before all else."""
+class Said(NamedTuple):
+  """When something was told: by this computer's clock, and by the comma's own (0: not known)."""
+  at: float
+  made: float = 0.0
+
+
+NEVER = Said(-math.inf)
+
+
+def later(a: Said, b: Said) -> float:
+  """How much later one thing was told than another, s. The comma's clock counts where it is known of both: one of them may have been
+  long on its way. Where the two clocks say the opposite by far the comma has started again (as later() in the web's pretty_marks.js)."""
+  came, made = a.at - b.at, a.made - b.made
+  return made if a.made > 0.0 and b.made > 0.0 and not (made * came < 0.0 and abs(made) > ANOTHER_RUN_S) else came
+
+
+class Told(NamedTuple):
+  """What the navigation says of the light before us: the seconds left are 0 where it does not know them."""
+  lamp: str
+  seconds: int
+  said: Said
+
+
+def navigation_light(state, now: float) -> tuple[Told | None, float | None]:
+  """And how far away it is, if it says so. A light that is still far away is not the one that we come to first."""
   signal = getattr(state, "nav_signal", None)
-  seconds = signal.remaining(now) if signal is not None else 0
-  if not seconds:
+  if signal is None or not signal.fresh(now) or (signal.distance_m or 0.0) > SIGNAL_TOLD_M:
     return None, None
-  metres = getattr(getattr(getattr(state, "navi_live", None), "traffic_light", None), "distance_m", None)
-  far = metres is not None and metres > SIGNAL_TOLD_M
-  said = -math.inf if far and signal.lamp == "red" else signal.received_at
-  return (signal.lamp, seconds, said), float(metres) if metres is not None and metres > 0 and not far else None
+  return Told(signal.lamp, signal.remaining(now), Said(signal.received_at, signal.said_at)), signal.distance_m or None
+
+
+def plan_light(state) -> tuple[int, int, Said | None]:
+  at = getattr(state, "road_signal_at", None)
+  return (*state.road_signal, None if at is None else Said(*at))
 
 
 class SignalRule:
@@ -624,55 +649,65 @@ class SignalRule:
   which it does on every open road, so green has to come right after red, be seen by the camera or be told by the navigation.
   And only as long as nobody, whoever it is, has told of a red one since then. When the navigation tells of a red one after the
   camera began to see a green one, it is red for as long as the navigation says so, also while the camera goes on seeing green:
-  the two of them do not take turns (SignalLight in the web's pretty_marks.js). Less than 0: there is no plan, or none to go by,
-  and nothing that comes later is right after what was before."""
+  the two of them do not take turns. Who told of it last is found as the web does (SignalLight in pretty_marks.js): by when it was
+  told, not by when it was drawn. Less than 0: there is no plan, or none to go by, and nothing that comes later is right after what
+  was before. The same rule goes on when another road is drawn."""
 
   def __init__(self) -> None:
-    self.stop_at = self.go_at = -math.inf          # the plan stopped for a red one last; and right after that it meant to drive on
-    self.red_at = -math.inf                        # somebody told of a red one last
-    self.green_from = self.green_at = -math.inf    # since when the camera has seen a green one, and when last
+    self.stop_at = self.go_at = -math.inf          # when the plan was last drawn that stops for a red one; and right after that one that drives on
+    self.go = NEVER                                # and when that was told
+    self.red = NEVER                               # somebody told of a red one last
+    self.green_from = self.green = NEVER           # since when the camera has seen a green one, and when last
     self.over = False                              # the navigation's red one is newer than that
     self.state = 0
+    self.last = -math.inf
 
-  def lamp(self, traffic: int, seen: int, navigation: tuple[str, int, float] | None, now: float) -> int | None:
-    """navigation: its lamp, the seconds left, and when it said so."""
+  def lamp(self, traffic: int, seen: int, navigation: Told | None, now: float, said: Said | None = None) -> int | None:
+    """said: when the plan told of traffic and seen. Without that: now."""
+    said = said or Said(now)
+    if not 0.0 <= now - self.last <= RESET_S:
+      self.over = False
+    self.last = now
     if traffic == 1:
       self.stop_at, self.go_at = now, -math.inf
     elif traffic == 2 and self.state != 2:
-      self.go_at = now if now - self.stop_at <= SIGNAL_RED_GAP_S else -math.inf
+      self.go_at, self.go = now if now - self.stop_at <= SIGNAL_RED_GAP_S else -math.inf, said
     elif traffic != 2:
       self.go_at = -math.inf
       if traffic < 0:
         self.stop_at = -math.inf
     self.state = traffic
     if traffic == 1 or seen == 1:
-      self.red_at, self.green_from, self.green_at = now, -math.inf, -math.inf
-    elif seen == 2:
-      if now - self.green_at >= SIGNAL_GREEN_GAP_S:
-        self.green_from = now
-      self.green_at = now
-    red = navigation is not None and navigation[0] == "red" and navigation[2] > -math.inf
-    if red:
-      self.red_at = max(self.red_at, navigation[2])
-    self.over = red and (self.over or (navigation[2] > self.green_from and now - self.green_at < SIGNAL_GREEN_GAP_S))
+      self.red = said if later(said, self.red) > 0.0 else self.red
+      self.green_from = self.green = NEVER
+    elif seen == 2 and later(said, self.green) > 0.0:
+      if later(said, self.green) >= SIGNAL_GREEN_GAP_S:
+        self.green_from = said
+      self.green = said
+    red = navigation is not None and navigation.lamp == "red"
+    newer = red and later(navigation.said, self.green_from) > 0.0
+    if newer and later(navigation.said, self.red) > 0.0:
+      self.red = navigation.said
+    self.over = newer and (self.over or now - self.green.at < SIGNAL_GREEN_GAP_S)
     if traffic == 1 or self.over:
       return RED
     if seen == 1:
       return None
-    if seen == 2 or self.is_green(navigation) or (0.0 <= now - self.go_at < SIGNAL_GREEN_S and self.red_at < self.go_at and not red):
+    if (seen == 2 and later(said, self.red) > 0.0) or self.is_green(navigation) or \
+       (0.0 <= now - self.go_at < SIGNAL_GREEN_S and later(self.go, self.red) > 0.0 and not red):
       return GREEN
     return None
 
-  def is_green(self, navigation: tuple[str, int, float] | None) -> bool:
+  def is_green(self, navigation: Told | None) -> bool:
     """Whether the navigation's word is of a green one, and the last one."""
-    return navigation is not None and navigation[0] == "green" and navigation[2] > self.red_at
+    return navigation is not None and navigation.lamp == "green" and later(navigation.said, self.red) > 0.0
 
-  def seconds(self, lamp: int | None, navigation: tuple[str, int, float] | None) -> int:
+  def seconds(self, lamp: int | None, navigation: Told | None) -> int:
     """How long that lamp still shines: the navigation's, when it means the same one."""
     if navigation is None or lamp is None:
       return 0
-    same = self.is_green(navigation) if lamp == GREEN else navigation[0] == "red" and navigation[2] >= self.green_from
-    return navigation[1] if same else 0
+    same = self.is_green(navigation) if lamp == GREEN else navigation.lamp == "red" and later(navigation.said, self.green_from) > 0.0
+    return navigation.seconds if same else 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -687,19 +722,19 @@ class SignalView:
 class Signal:
   """Where the light stands and how bright each lamp is."""
 
-  def __init__(self) -> None:
-    self.rule = SignalRule()
+  def __init__(self, rule: SignalRule | None = None) -> None:
+    self.rule = rule or SignalRule()
     self.lamps = [0.0, 0.0, 0.0]
     self.alpha = 0.0
     self.forward = self.lateral = 0.0
     self.fixed = False
     self.passed: int | None = None
 
-  def update(self, now: float, dt: float, speed: float, plan: tuple[int, int], navigation: tuple[str, int, float] | None,
+  def update(self, now: float, dt: float, speed: float, plan: tuple[int, int, Said | None], navigation: Told | None,
              line: tuple[float, float] | None, stop: float | None, told_m: float | None, side) -> SignalView | None:
-    """plan: longitudinalPlan's trafficState and signalObservationColor; navigation: its lamp, seconds and when it said so;
-    line: the stop line of our lane; stop: where the model stops; told_m: how far the navigation says it is; side: the road's middle at x."""
-    lamp = self.rule.lamp(plan[0], plan[1], navigation, now)
+    """plan: longitudinalPlan's trafficState and signalObservationColor, and when it said so; line: the stop line of our lane; stop:
+    where the model stops; told_m: how far the navigation says it is; side: the road's middle at x."""
+    lamp = self.rule.lamp(plan[0], plan[1], navigation, now, plan[2])
     if lamp is None or lamp != self.passed:
       self.passed = None
     place = line[0] if line else stop if plan[0] == 1 and stop is not None else told_m
@@ -767,8 +802,8 @@ class Layer:
 
 
 class RoadMarksView:
-  def __init__(self) -> None:
-    self.signal = Signal()
+  def __init__(self, rule: SignalRule | None = None) -> None:
+    self.signal = Signal(rule)
     self.strip = LaneStrip()
     self.last: float | None = None
     self.amount = 0.0
@@ -803,7 +838,7 @@ class RoadMarksView:
     self.last = now
     if not 0.0 <= dt <= RESET_S:
       self._forget()
-      self.signal, self.strip, self.amount, dt = Signal(), LaneStrip(), 0.0, 0.0
+      self.signal, self.strip, self.amount, dt = Signal(self.signal.rule), LaneStrip(), 0.0, 0.0
     if message is not None:
       # the same picture sent again, or one from before it, is nothing new and does not keep what is shown alive
       if self.heard is not None and -RESET_S <= message.eof - self.heard.eof <= 0.0:
@@ -1043,5 +1078,5 @@ class RoadMarksView:
     navigation, metres = navigation_light(state, now)
     way = state.model_path
     speed = self.message.speed if self.message is not None else max(0.0, state.speed_kph) / 3.6
-    return self.signal.update(now, dt, speed, state.road_signal, navigation, self.stop_line(center), way[-1].forward_m + BUMPER_M if way else None,
+    return self.signal.update(now, dt, speed, plan_light(state), navigation, self.stop_line(center), way[-1].forward_m + BUMPER_M if way else None,
                               metres, center)
