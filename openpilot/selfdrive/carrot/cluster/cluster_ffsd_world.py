@@ -54,6 +54,7 @@ class ModelTold:
   probs: tuple[float, ...] = ()
   edges: tuple[np.ndarray, ...] = ()             # left, right
   sure: tuple[float, ...] = ()                   # of the edges, 0..1
+  changes: int = 0                               # we go into the next lane: -1 left, 1 right
 
 
 @dataclass(slots=True)
@@ -242,7 +243,10 @@ def read_model(model) -> ModelTold | None:
     lanes, probs = (), ()
   if len(edges) != 2 or len(sure) != 2 or not all(_sound(line) for line in edges):
     edges, sure = (), ()
-  return ModelTold(int(model.timestampEof) * 1e-9, path, lanes, probs, edges, sure)
+  meta = getattr(model, "meta", None)
+  on = meta is not None and str(meta.laneChangeState) in ("laneChangeStarting", "laneChangeFinishing")
+  changes = {"left": -1, "right": 1}.get(str(meta.laneChangeDirection), 0) if on else 0
+  return ModelTold(int(model.timestampEof) * 1e-9, path, lanes, probs, edges, sure, changes)
 
 
 @dataclass

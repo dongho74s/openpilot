@@ -17,7 +17,7 @@ try:
   import cluster_ffsd_scene as SC
   import cluster_layout2_draw as L2D
   import cluster_road as R
-  from cluster_ffsd_camera import AutoView, Pose, mix
+  from cluster_ffsd_camera import AutoView, Pose, bend_turn, mix
   from cluster_ffsd_road import BUMPER_M
   from cluster_road_draw import CLAY_LENGTH_M, ClayModels, draw_deep, upload
 except ModuleNotFoundError:
@@ -27,7 +27,7 @@ except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster import cluster_ffsd_scene as SC
   from openpilot.selfdrive.carrot.cluster import cluster_layout2_draw as L2D
   from openpilot.selfdrive.carrot.cluster import cluster_road as R
-  from openpilot.selfdrive.carrot.cluster.cluster_ffsd_camera import AutoView, Pose, mix
+  from openpilot.selfdrive.carrot.cluster.cluster_ffsd_camera import AutoView, Pose, bend_turn, mix
   from openpilot.selfdrive.carrot.cluster.cluster_ffsd_road import BUMPER_M
   from openpilot.selfdrive.carrot.cluster.cluster_road_draw import CLAY_LENGTH_M, ClayModels, draw_deep, upload
 
@@ -256,7 +256,9 @@ class FfsdDrawMixin:
     horizon = HORIZON_Y[0] + (HORIZON_Y[1] - HORIZON_Y[0]) * nav + HORIZON_Y[2] * tab
     cross = ground.crossing() if ground.amount > 0.0 else None
     see = R.to_see(over, bumper, cross, CROSS_Y[0] + (CROSS_Y[1] - CROSS_Y[0]) * nav) - over.ln if cross is not None and cross < CROSS_M else -math.inf
-    camera.update(self._l2_now(), state.speed_kph if state.speed_known else None, road_width(ground), road_bend(state, ground), see)
+    route = ground.route
+    turn = bend_turn(route.at, route.length if route.known(scene.motion.t) else 0.0, abs(scene.motion.speed))
+    camera.update(self._l2_now(), state.speed_kph if state.speed_known else None, road_width(ground), road_bend(state, ground), see, turn)
     up = HORIZON_UP[0] + (HORIZON_UP[1] - HORIZON_UP[0]) * nav
     pitch, least, most = (R.pitch_for(bumper, y) for y in (horizon, horizon + HORIZON_DOWN, horizon - up))
     pose = camera.pose(Pose(0.0, pitch, 0.0), over, (least, most))

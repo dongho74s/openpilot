@@ -53,6 +53,8 @@ LANE_M = (2.6, 4.6)
 PROB = (0.12, 0.40)          # of the model's own lines; as much as it takes to see one
 PROB_FAR = (0.35, 0.60)      # and of those one lane further
 EDGE_SURE = (0.05, 0.45)
+CHANGE_S, CHANGE_FROM, CHANGE_MPS, CHANGE_LEAN = 1.5, 0.25, 4.0, 0.2     # Changing: how long it holds, from how many lanes aside on, no slower
+OVER = 0.55, 0.7             # lanes from the middle of ours: we are in the next one; when nobody says that we go there
 UNDER_M, UNDER_HALF_M = 3.0, 1.0
 LEAST_STEP_M = 0.02          # two points of a line that are nearer to each other are one
 BUMPER_M = 1.5               # our car is drawn a little smaller, so its front is here
@@ -394,6 +396,49 @@ class Route:
     return np.interp(x, np.maximum.accumulate(self.points[:, 0]), self.points[:, 1])
 
 
+# --- into the next lane ----------------------------------------------------------------------------------------------
+class Changing:
+  """While we change lanes the model is not sure of the lines, and has them more where they are for a car in the middle of a lane: they
+  come along beside us, and are those of the next lane all at once. The road lies where it is meanwhile, and we drive over it."""
+
+  def __init__(self) -> None:
+    self.left = 0.0                          # s: we may still be changing lanes
+    self.other = 0.0                         # s for which the model is sure that the lanes are elsewhere
+    self.way = 0                             # to which side: -1 left, 1 right, 0 not known
+    self.crossed = False
+
+  def on(self, step: float, changes: int, signal: int, speed: float, here: float, lean: float, width: float) -> bool:
+    """here: m to the right that the middle of our lane is; lean: which way it runs there."""
+    if not 0.0 < step < 0.5:
+      self.__init__()
+      step = 0.0
+    if abs(lean) > CHANGE_LEAN or speed < CHANGE_MPS:
+      self.left = 0.0
+    else:
+      self.left = CHANGE_S if changes or signal or abs(here) > CHANGE_FROM * width else max(0.0, self.left - step)
+    self.way = changes or (signal if lean * signal < -0.004 else 0)
+    self.crossed = self.crossed and self.left > 0.0
+    return self.left > 0.0
+
+  def line(self, step: float, by: float, width: float) -> float:
+    """by: m to the right that the model has the line that we go to of where it lies. Until we are over it that is right, however unsure it is."""
+    return by * (1.0 - math.exp(-3.0 * step)) if self.way and not self.crossed and -0.5 * width < by * self.way < 0.0 else 0.0
+
+  def over(self, there: float, width: float) -> int:
+    """How many lanes to the left we are now of where we were. there: of the middle, a little ahead."""
+    if abs(there) <= OVER[0 if self.way else 1] * width:
+      return 0
+    self.crossed = True
+    return round(there / width)
+
+  def share(self, step: float, by: float, prob: float, width: float) -> float:
+    """How much of the way over to where the model has the nearest lane is gone. The road goes to the other side beside us: what goes along
+    with us is most likely no line."""
+    far, sure = abs(by) / width, clip((prob - 0.2) / 0.4, 0.0, 1.0)
+    self.other = self.other + step if far > 0.2 and sure > 0.7 else 0.0
+    return (1.0 - math.exp(-2.1 * step)) * sure * (1.0 if self.other > 1.2 else clip(1.5 - 4.0 * far, 0.0, 1.0)) * (0.25 if by * self.way > 0.0 else 1.0)
+
+
 # --- all of it, frame by frame ---------------------------------------------------------------------------------------
 class Ground:
   def __init__(self, rule: M.SignalRule | None = None) -> None:
@@ -418,6 +463,7 @@ class Ground:
     self.point = self.way = self.way_speed = np.zeros((0, 2))       # the stations on the curve told last, in the world, and their way over
     self.want = self.off = self.speed = np.zeros((2, 0))       # how far to the right the two kerbs and then the lines are told to be, and theirs
     self.leaving = False                     # another road is told: this one goes first
+    self.changing = Changing()
     self.clear = np.zeros(0)                 # how much is seen of the road at each station
     self.sweeps = False
     self.sight = self.sight_told = np.zeros((2, 0))
@@ -456,7 +502,7 @@ class Ground:
       self._forget_marks()
     model = told.model if told.model is not None and -AHEAD_S < motion.t - told.model.t < MODEL_STALE_S else None
     if model is not None and model.t > self.model_t and now - self.marks_at > MARKS_HOLD_S:
-      road = self._model_road(model, state)
+      road = self._as_it_lies(model, state) or self._model_road(model, state)
       if road is not None:
         self._lay(road)
         self.model_t = model.t
@@ -620,27 +666,69 @@ class Ground:
         out.append(M.LineTold(place, "solid" if place == 0 else "dashed", "white", sure, False))
     return out
 
-  def _model_road(self, model: ModelTold, state) -> RoadTold | None:
-    """The model's own lines and edges beside the middle of our lane, or of the way that it drives when it sees none. What the two
-    beside us look like the car's own camera tells."""
+  def _model_lane(self, model: ModelTold) -> tuple | None:
+    """The model's own lines: how far ahead (x), each one's lateral there, and of our lane the middle, None when it sees neither side of it,
+    and the width."""
     if not model.lanes:
       return None
     x = max((line[:, 0] for line in model.lanes), key=lambda x: float(x[-1]))
     x = x[(x <= 130.0) & np.concatenate([[True], x[1:] > np.maximum.accumulate(x)[:-1] + LEAST_STEP_M])]
-    n = len(x)
-    if n < 2:
+    if len(x) < 2:
       return None
     ys = [_at(line, x) for line in model.lanes]
     left, right = (_share(model.probs[i], *PROB) for i in (1, 2))
     near = (x > 3.0) & (x < 25.0)
     width = float(np.median((ys[2] - ys[1])[near])) if near.any() else 0.0
     if left > 0.0 and right > 0.0 and LANE_M[0] <= width <= LANE_M[1]:
-      middle = (ys[1] + ys[2]) * 0.5
-    elif max(left, right) > 0.0:
-      width = min(LANE_M[1], max(LANE_M[0], self.width))
-      middle = ys[1] + width * 0.5 if left >= right else ys[2] - width * 0.5
-    else:
-      width = min(LANE_M[1], max(LANE_M[0], self.width))
+      return x, ys, (ys[1] + ys[2]) * 0.5, width
+    width = min(LANE_M[1], max(LANE_M[0], self.width))
+    if max(left, right) > 0.0:
+      return x, ys, ys[1] + width * 0.5 if left >= right else ys[2] - width * 0.5, width
+    return x, ys, None, width
+
+  def _as_it_lies(self, model: ModelTold, state) -> RoadTold | None:
+    """The road that is there already, while we may be changing lanes."""
+    lane = self._model_lane(model)
+    if lane is None or not len(self.point) or self.known <= 0.0 or self.leaving:
+      self.changing = Changing()
+      return None
+    q = self.motion.at(model.t).seen(self.point)          # as it was told: what is drawn may still be on the way there
+    ahead = np.maximum.accumulate(q[:, 0])
+    here, there, near, far = (float(v) for v in np.interp((0.0, 4.0, 8.0, 10.0), ahead, q[:, 1]))
+    left, right = L2.turn_signals(state)
+    change, step, width = self.changing, model.t - self.model_t, self.width
+    if not change.on(step, model.changes, int(right) - int(left), self.motion.speed, here, (far - here) / 10.0, width):
+      return None
+    x, ys, middle, _width = lane
+    line = change.line(step, float(np.interp(8.0, x, ys[2 if change.way > 0 else 1])) - near - change.way * width * 0.5, width)
+    n = change.over(there + line, width)
+    near += line - n * width
+    by = 0.0
+    if middle is not None:
+      by = float(np.interp(8.0, x, middle)) - near
+      by -= round(by / width) * width
+      by *= change.share(step, by, max(model.probs[1:3]), width)
+    by += line
+    at = min(len(q) - 1, max(0, round((self.at + OWN_AT_M) / STEP_M) - self.first))
+    beside = self.want[:, at] + n * width
+    lines = [(replace(line.told, place=line.place + n), float(beside[line.row])) for line in self.lines if line.told is not None]
+    if change.crossed:                       # the lane that we just went into has two lines, seen or not
+      lines += [(M.LineTold(place, "dashed", "white", 1.0, False), (place - 0.5) * width) for place in (0, 1)
+                if not any(abs(off - (place - 0.5) * width) < SAME_LINE * width for _told, off in lines)]
+    own = ahead > -BACK_M
+    x = np.concatenate([[True], np.diff(ahead) > LEAST_STEP_M]) & own
+    lateral = q[x, 1] - n * width + by
+    return RoadTold(model.t, np.stack([ahead[x], lateral], axis=1), lines, (None, None), width, False)
+
+  def _model_road(self, model: ModelTold, state) -> RoadTold | None:
+    """The model's own lines and edges beside the middle of our lane, or of the way that it drives when it sees none. What the two
+    beside us look like the car's own camera tells."""
+    lane = self._model_lane(model)
+    if lane is None:
+      return None
+    x, ys, middle, width = lane
+    n = len(x)
+    if middle is None:
       far = max(1.0, float(model.path[-1, 0]))
       if far < 20.0:
         return None

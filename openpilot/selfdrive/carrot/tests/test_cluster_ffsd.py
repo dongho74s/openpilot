@@ -119,6 +119,58 @@ def test_it_turns_a_little_to_where_we_go():
   assert view.pose(BASE, F.OVER, (0.5, 0.6)).pitch == pytest.approx(max(0.5, min(0.6, BASE.pitch)), abs=0.06)
 
 
+def arc(radius):
+  """A way that bends to the right with that radius, to the left with a negative one."""
+  return lambda s: (radius * math.sin(s / radius), radius * (1.0 - math.cos(s / radius)))
+
+
+def bent(view, way, mps, seconds, now=0.0, reach=60.0, dt=0.05):
+  """-> (time, degrees that the camera is turned to the right at each frame)"""
+  out = []
+  for _ in range(round(seconds / dt)):
+    now += dt
+    view.update(now, mps * 3.6, turn=C.bend_turn(way, reach, mps))
+    out.append(math.degrees(view.pose(BASE, F.OVER).yaw))
+  return now, np.array(out)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_in_a_bend_the_camera_stands_on_the_outside(side):
+  view = C.AutoView()
+  now, straight_on = bent(view, lambda s: (s, 0.0), 8.0, 3.0)
+  assert np.all(straight_on == 0.0)
+  now, turned = bent(view, arc(side * 12.0), 6.0, 4.0, now)
+  assert 25.0 < side * turned[-1] <= C.BEND_MOST_DEG and np.all(np.diff(side * turned) >= 0.0)
+  assert np.abs(np.diff(turned)).max() < 3.0                                  # never in one jump
+  eye = R.Sight(view.pose(BASE, F.OVER), F.BUMPER_Y[0])
+  assert -side * eye.eye[1] > 3.0                                            # to the other side than the bend goes
+  spot = eye.project(np.array([R.REAR_M]), np.array([0.0]))[0]
+  assert spot[0] == pytest.approx(R.CENTER_X, abs=0.5) and spot[1] == pytest.approx(F.BUMPER_Y[0], abs=0.5)
+  now, back = bent(view, lambda s: (s, 0.0), 8.0, 4.0, now)
+  assert abs(back[-1]) < 0.3 and np.all(np.diff(side * back) <= 0.0)
+
+
+def test_a_road_that_hardly_bends_leaves_the_camera_as_it_is():
+  assert C.bend_turn(arc(400.0), 60.0, 22.0) == 0.0 and abs(C.bend_turn(arc(60.0), 60.0, 10.0)) > 0.0
+  assert C.bend_turn(arc(12.0), 3.0, 6.0) == 0.0                              # a way that is hardly told
+
+
+def test_when_it_waits_in_a_bend_it_keeps_its_turn_a_moment_and_a_way_that_flickers_does_not_shake_it():
+  view = C.AutoView()
+  now, turned = bent(view, arc(12.0), 6.0, 5.0)
+  now, slow = bent(view, arc(-12.0), 1.5, 3.0, now)                           # it creeps, and the way that it is told means little
+  assert np.ptp(slow) < 1.0 and slow[-1] == pytest.approx(turned[-1], abs=1.0)
+  now, still = bent(view, arc(12.0), 0.0, 1.0, now)
+  assert still[10] == pytest.approx(slow[-1], abs=1.0) and still[-1] < still[10]
+  bent(view, arc(12.0), 0.0, 6.0, now)
+  assert view.top.value > 0.99 and view.pose(BASE, F.OVER).yaw == pytest.approx(F.OVER.yaw, abs=1e-3)
+
+
+def test_the_turn_is_the_same_however_many_frames_there_are():
+  ends = [bent(C.AutoView(), arc(12.0), 3.0, 1.2, dt=dt)[1][-1] for dt in (0.01, 0.04, 0.1)]
+  assert max(ends) - min(ends) < 1.5 and ends[0] > 5.0
+
+
 def test_it_is_at_the_same_place_however_many_frames_there_are():
   ends = []
   for dt in (0.01, 0.05, 0.1):

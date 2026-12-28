@@ -1005,3 +1005,59 @@ def test_both_sides_of_the_field_go_over_into_the_dark():
     assert all(a[0] + a[1] == b[0] and a[3] == b[2] for a, b in zip(side, side[1:], strict=False))        # no gap and no step
   assert left[0][2] == right[-1][3] == 255 and left[-1][3] == right[0][2] == 0
   assert 40 <= left[-1][0] + left[-1][1] - R.LEFT <= 60
+
+
+def changing(to, told="model", back=False, seconds=4.0, speed=15.0):
+  """Over to the next lane (to: 1 right) with the model alone. It is not sure of the lines in the midst of it, and has them then where they are
+  for a car in the middle of a lane. -> at each frame: how far to the right we are, the lines (their number, lateral 5 m ahead, how much is seen)"""
+  width, drive, out = 3.4, Drive(speed), []
+
+  def side(t):
+    s = min(1.0, max(0.0, t / seconds))
+    return to * width * (0.45 * math.sin(math.pi * s) ** 2 if back else s * s * (3.0 - 2.0 * s))
+  start = drive.now + 3.0
+  state = {"left_signal": told == "driver" and to < 0, "right_signal": told == "driver" and to > 0}
+
+  def lean(t):
+    return math.atan2(side(t + 0.05) - side(t - 0.05), 0.1 * speed)
+
+  def sees(at):
+    t = at - 0.06 - start
+    y, slope, on = side(t), math.tan(lean(t)), 0.0 < t < seconds
+    off = y - width * round(y / width)
+    sure = abs(off) < 0.3 * width
+    offs = [(k - 1.5) * width - (off if sure else 0.0) for k in range(4)]
+    lines = [NS(x=X.tolist(), y=(v - (0.4 if on else 1.0) * slope * X).tolist()) for v in offs]
+    meta = NS(laneChangeState="laneChangeStarting" if on and told == "model" else "off", laneChangeDirection={1: "right", -1: "left"}[to])
+    return model(probs=(0.1, 0.9, 0.9, 0.1) if sure else (0.03,) * 4, stds=(2.0, 2.0), laneLines=lines, meta=meta)
+  for _ in range(round((seconds + 6.0) * 20)):
+    t = drive.now + 0.05 - start
+    drive.turn = -(lean(t + 0.025) - lean(t - 0.025)) / 0.05
+    drive.run(0.05, state=state, modelV2=sees)
+    ground = drive.scene.ground
+    if t < -1.0:
+      continue
+    drawn, at = ground.want + ground.off, drive.scene.motion.t - start
+    lines = {line.uid: (float(np.interp(5.0, np.maximum.accumulate(ground.q[:, 0]), ground.q[:, 1] + drawn[line.row])), line.seen) for line in ground.lines}
+    out.append((t, side(at), lean(at), lines, ground.shifted))
+  return out
+
+
+@pytest.mark.parametrize("told", ["model", "driver", "nobody"])
+@pytest.mark.parametrize("to", [1, -1])
+def test_the_lines_go_by_to_the_other_side_while_we_change_lanes(to, told):
+  frames = changing(to, told)
+  assert frames[-1][4] == -to and all(b[4] in (a[4], a[4] - to) for a, b in zip(frames, frames[1:], strict=False))
+  crossed = min(frames[0][3], key=lambda uid: abs(frames[0][3][uid][0] - to * 1.7))      # the line that we go over
+  for _t, y, slope, lines, _shifted in frames:
+    assert crossed in lines and lines[crossed][1] > 0.9
+    assert abs(lines[crossed][0] - (to * 1.7 - y - 5.0 * math.tan(slope))) < (1.4 if told == "nobody" else 0.9)
+  assert sum(abs(at - side) < 0.3 for side in (-1.7, 1.7) for at, seen in frames[-1][3].values() if seen > 0.9) == 2
+  steps = [abs(b[3][crossed][0] - a[3][crossed][0]) for a, b in zip(frames, frames[1:], strict=False)]
+  assert max(steps) < 0.12                          # 2.4 m/s
+
+
+@pytest.mark.parametrize("to", [1, -1])
+def test_a_lane_change_that_is_given_up_leaves_the_road_where_it_was(to):
+  frames = changing(to, back=True)
+  assert not any(frame[4] for frame in frames) and set(frames[-1][3]) >= {uid for uid, (_at, seen) in frames[0][3].items() if seen > 0.9}
