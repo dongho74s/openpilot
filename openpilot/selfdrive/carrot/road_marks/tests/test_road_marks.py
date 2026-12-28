@@ -169,6 +169,15 @@ def test_the_road_is_found_as_it_is(driven):
   assert np.abs(np.array(last['rightEdge']) - 1.5 * LANE - .5).max() < .3
 
 
+@pytest.mark.parametrize('apart, style', [(.15, 'doubleSolid'), (0., 'solid')])
+def test_the_yellow_line_beyond_the_next_lane_is_yellow_and_as_many_as_it_is(core, apart, style):
+  road = Road(min(FOCAL), crosswalk=900., arrow=900., pocket=(-200., -190.))
+  road.double = apart
+  lines = {line['place']: line for line in drive(road, hud_marks.Finder(core))[-1][1]['lines'] if line['alpha'] > .5}
+  assert (lines[-1]['style'], lines[-1]['color']) == (style, 'yellow') and min(lines) == -1
+  assert (lines[0]['style'], lines[0]['color']) == ('dashed', 'white')
+
+
 def test_while_we_stand_a_line_remains_what_it_was(core):
   """whatever falls on it: only where we have not looked before, it may be another one"""
   finder, road = hud_marks.Finder(core), Road(min(FOCAL), crosswalk=900., arrow=900.)
@@ -703,7 +712,7 @@ def test_a_slanted_crosswalk_that_is_not_seen_while_the_car_stands_stays(core, b
 def test_the_number_of_lanes_is_forgotten_without_one_side(core):
   from openpilot.selfdrive.carrot.road_marks.road import Road as Lanes
   lanes, x = Lanes(core), np.linspace(0, 100, 33)
-  lanes.here, lanes.ahead, lanes.shape, lanes.white = [5.1, 1.7, -1.7, -5.1], x, np.zeros(33), True
+  lanes.here, lanes.ahead, lanes.shape, lanes.white, lanes.light = [5.1, 1.7, -1.7, -5.1], x, np.zeros(33), True, 90.
   own = [(.9, False, True)] * 4
   for probs, seconds in (([.1, .95, .95, .1], 5), ([.1, .95, 0., .1], 15)):
     counts = []

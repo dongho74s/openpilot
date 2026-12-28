@@ -35,9 +35,10 @@ FADES = 8., 22.                       # m beyond the last that was seen of it: i
 PITCH, STRIPE = 2.5, .45              # as it is drawn, m
 RIM, PIECE = .15, 5.
 HUE = .08, .2                          # how yellow the line beside it is at most when it is white, and at least when it is yellow
-GAP = .2                              # from the last line to it
+GAP = .05                             # from the middle of the last line to it: that is painted over its beginning
 THIN = .4                             # where less than that is left of it, there is none
 BROADER = .25                         # m a metre
+EVENLY = 4000.                        # how much its far side would rather run straight on than be where it was seen, and as it is drawn 300
 AFAR = 1.2                            # farther from the last line than that: it has its own rim there, too
 
 
@@ -65,6 +66,15 @@ def askew(paint, seen):
 def runs(on, least=1):
   edge = np.flatnonzero(np.diff(np.concatenate([[False], on, [False]]).astype(int))).reshape(-1, 2)
   return [(a, b) for a, b in edge if b - a >= least]
+
+
+def even(v, stiff):
+  """the same without its waves: what goes straight on stays as it is"""
+  n = len(v)
+  if n < 4:
+    return v.copy()
+  bend = np.diff(np.eye(n), 2, axis=0)
+  return np.linalg.solve(np.eye(n) + stiff * bend.T @ bend, v)
 
 
 def again(paint, slope):
@@ -121,7 +131,8 @@ class Margin:
     self.on, self.inner, self.outer = np.zeros(n), np.zeros(n), np.zeros(n)     # hatched ground: how sure, and from where to where
     self.zero, self.hue = 0., None
     self.clear = np.zeros(n)                      # how sure there is none
-    self.shown, self.near, self.far, self.apart = np.zeros(n), np.zeros(n), np.zeros(n), False      # as it is drawn
+    self.shown, self.near, self.far, self.apart = np.zeros(n), np.zeros(n), np.zeros(n), False      # as it is told
+    self.edge = np.zeros(n)                       # the far side of it as it is drawn
 
   def move(self, way):
     """m ahead, or back"""
@@ -132,7 +143,7 @@ class Margin:
     self.rest -= n
     if n:
       new = slice(len(PLACES) - n, None) if n > 0 else slice(None, -n)
-      for v in (self.on, self.clear, self.shown, self.inner, self.outer, self.near, self.far):
+      for v in (self.on, self.clear, self.shown, self.inner, self.outer, self.near, self.far, self.edge):
         last = v[-1 if n > 0 else 0]
         v[:] = np.roll(v, -n)
         v[new] = 0. if v is self.on or v is self.clear or v is self.shown else last
@@ -142,7 +153,7 @@ class Margin:
     for step in self.steps:
       step.a, step.b = step.a + lanes, step.b + lanes
     self.steps = [step for step in self.steps if min(step.a, step.b) >= 0 and step.most <= MOST]
-    for v in (self.inner, self.outer, self.near, self.far):
+    for v in (self.inner, self.outer, self.near, self.far, self.edge):
       v += lanes * wide
 
   # ---- one look ----
@@ -304,7 +315,7 @@ class Margin:
         continue
       self.apart = off < -AFAR
       by = 0. if self.apart else off
-      far = np.interp(at, at[a:b], outer + by)
+      far = np.interp(at, at[a:b], last[a:b] + even(outer + by - last[a:b], EVENLY))
       for v in (far, far[::-1]):                  # it does not jut out
         for k in range(1, len(v)):
           v[k] = min(v[k], v[k - 1] + BROADER)
@@ -318,11 +329,14 @@ class Margin:
     if not self.apart:
       self.near = last + GAP
     self.shown += np.clip(want - self.shown, -step / .5, step / .5)
+    self.edge = self.far.copy()
+    for a, b in runs(self.shown > 0):             # what is told anew does not make it uneven, either
+      self.edge[a:b] = last[a:b] + even(self.far[a:b] - last[a:b], 300.)
 
   def reach(self, x, last):
     """m from the middle of the lane to the far side of it; last: m to the last line, that is what is left where there is none"""
     at = PLACES - self.rest
-    return last + np.interp(x, at, np.minimum(2 * self.shown, 1)) * np.maximum(np.interp(x, at, self.far) - last, 0)
+    return last + np.interp(x, at, np.minimum(2 * self.shown, 1)) * np.maximum(np.interp(x, at, self.edge) - last, 0)
 
   def pieces(self):
     """what each is and which one, how much of it is there, and its corners (x, m from the middle): stripes and the rim. They lie still on
@@ -330,21 +344,24 @@ class Margin:
     at, on = PLACES - self.rest, np.flatnonzero(self.shown > 0)
     if not len(on):
       return [], np.zeros(0), np.zeros((0, 4, 2))
-    share = self.shown * np.clip((self.far - self.near - THIN) / .3, 0, 1)
+    share = self.shown * np.clip((self.edge - self.near - THIN) / .3, 0, 1)
     low, high = at[on[0]], at[on[-1]]
     n = np.arange(np.ceil((low + self.zero) / PITCH), (high + self.zero) // PITCH + 1)
     x = n * PITCH - self.zero
-    here, rim = (np.interp(at, at[on], v[on]) for v in (self.near, self.far))      # nothing is known of it where there is none
+    here, rim = (np.interp(at, at[on], v[on]) for v in (self.near, self.edge))      # nothing is known of it where there is none
     near, far = np.interp(x, at, here), np.interp(x, at, rim)
     back = x - (far - near)                       # they lead back into the lane, half way between along and across
-    far, h = np.interp(back, at, rim), STRIPE / 2
+    h, inside = STRIPE / 2, RIM / 2 - .01         # and end at the rim, not on it
+    left, right = (np.interp(back + v, at, rim) - inside for v in (h, -h))
+    near = near + inside * self.apart
     names, alpha = [('stripe', int(k)) for k in n], [np.interp(x, at, share)]
-    rings = [np.stack([np.stack([x - h, near], 1), np.stack([x + h, near], 1), np.stack([back + h, far], 1), np.stack([back - h, far], 1)], 1)]
+    rings = [np.stack([np.stack([x - h, near], 1), np.stack([x + h, near], 1), np.stack([back + h, left], 1), np.stack([back - h, right], 1)], 1)]
     n = np.arange((low + self.zero) // PIECE, (high + self.zero) // PIECE + 1)
-    a, b, h = np.maximum(n * PIECE - self.zero, low), np.minimum((n + 1) * PIECE - self.zero, high), RIM / 2
+    a, h = n * PIECE - self.zero, RIM / 2         # each as long as the others, also the first and the last: they fade, and none of them grows
+    b = a + PIECE
     for what, v in (('rim', rim), ('inner', here))[:2 if self.apart else 1]:
       y0, y1 = np.interp(a, at, v), np.interp(b, at, v)
       names += [(what, int(k)) for k in n]
-      alpha.append(np.where(b - a > .5, np.interp((a + b) / 2, at, share), 0.))
+      alpha.append(np.interp((a + b) / 2, at, share))
       rings.append(np.stack([np.stack([a, y0 - h], 1), np.stack([b, y1 - h], 1), np.stack([b, y1 + h], 1), np.stack([a, y0 + h], 1)], 1))
     return names, np.concatenate(alpha), np.concatenate(rings)

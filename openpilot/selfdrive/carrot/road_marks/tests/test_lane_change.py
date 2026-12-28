@@ -235,3 +235,23 @@ def bent(signal, radius, speed):
 @pytest.mark.parametrize('signal', [1, -1])
 def test_a_bend_is_no_change_of_lanes(signal, radius, speed):
   assert bent(signal, radius, speed) < bent(0, radius, speed) + .1
+
+
+def test_beyond_a_crossing_the_next_lanes_are_seen_anew():
+  """Before it there is a lane for turning beside ours, and the yellow line is beyond that; after it the yellow line is the next one, and at first
+  a car hides it."""
+  drive, far, told, forgot = Drive(1, speed=10.), np.full(33, 40.), {}, []
+  drive.beyond = lambda: forgot.append(drive.time)
+  lines = [np.full(33, (1.5 - k) * WIDTH) for k in range(4)]
+  for n in range(110):
+    drive.stand(n * STEP - 100.)
+    drive.time = t = n * STEP
+    drive.road.shown = {(0, 2): (0., 1., 1., 1.)} if t < 6 else {}
+    drive.lines = [None if 12 < t < 15 else ('dashed', 'white') if t < 12 else ('solid', 'yellow'), ('dashed', 'white'), ('solid', 'yellow'), None]
+    probs = [.6, .9, .9, .1] if t < 6 else [.05] * 4 if t < 12 else [.1 if t < 15 else .6, .9, .9, .1]
+    drive.tidy.follow(drive, X, lines, probs, [far, -far], [2., 2.], 10. * STEP)
+    told[round(t, 1)] = {line['place']: (line['style'], line['color']) for line in drive.tidy.tell(drive)['lines'] if line['alpha'] > .5}
+  assert told[5.] == {-2: ('solid', 'yellow'), -1: ('dashed', 'white'), 0: ('dashed', 'white'), 1: ('solid', 'yellow')}
+  assert not told[11.8] and len(forgot) == 1 and 11.9 < forgot[0] < 12.3
+  assert all(told[t] == {0: ('dashed', 'white'), 1: ('solid', 'yellow')} for t in (13., 14., 14.8))
+  assert told[16.] == {-1: ('solid', 'yellow'), 0: ('dashed', 'white'), 1: ('solid', 'yellow')}

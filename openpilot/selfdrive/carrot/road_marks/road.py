@@ -9,7 +9,7 @@ import numpy as np
 REACH, STEP = 19., .1
 AT = np.arange(-REACH, REACH + .01, STEP).astype(np.float32)       # metres to the left of the way
 AHEAD = 1 / np.linspace(1 / 11, 1 / 62, 46)      # m, where the picture is combed
-YELLOW = .2
+YELLOW = .14
 floats = np.ctypeslib.ndpointer(np.float32, flags='C')
 
 
@@ -28,7 +28,8 @@ class Road:
     self.paint, self.tint, self.known, self.before = np.zeros(len(AT)), np.zeros(len(AT)), np.zeros(len(AT)), None
     self.outer, self.shown, self.votes = [], {}, (np.zeros(8), np.zeros(8))      # lines beyond the model's; lanes to the left and to the right of ours
     self.count = self.index = 0
-    self.still, self.white, self.found = 0., True, []
+    self.still, self.white, self.found, self.hues = 0., True, [], []
+    self.pale = 0.                                # how yellow white paint looks: below 0 where the sky alone lights the road
     self.beside = [False, False]                  # whether the line to the left of us, and that to the right, was yellow
     self.least = np.zeros((2, 8))                 # for how many metres so many lanes at least were seen on that side, the last one's end was not
 
@@ -84,6 +85,18 @@ class Road:
       if not 0 < self.index <= self.count:
         self.count = self.index = 0
 
+  def forget(self, line):
+    """another line is where that one of the model's four was: its color is to be seen anew"""
+    self.tint[np.abs(AT - self.here[line]) < .8] *= .2
+
+  def beyond(self):
+    """a crossing is behind us: how many lanes there are, and what is painted beside the next ones, is to be seen anew"""
+    for line in (0, 3):
+      self.forget(line)
+    self.outer, self.shown, self.count, self.index = [], {}, 0, 0
+    for v in (*self.votes, self.least):
+      v *= .1
+
   def passed(self, side, n):
     """a lane has begun or ended beside the car: there are n on that side now"""
     votes, least = self.votes[side], self.least[side]
@@ -99,12 +112,20 @@ class Road:
     """lines across the road: where, how much of it is painted, yellow or not"""
     p = np.convolve(self.paint, (.25, .5, .25), 'same')
     tint = np.convolve(self.tint, (.25, .5, .25), 'same')      # how much more yellow than the ground beside it
+    self.hues = []                                # and how yellow, white paint around 0
     around = np.sort([np.roll(p, k) for k in (-10, -8, -6, 6, 8, 10)], 0)[2:4].mean(0)      # the median
+    for d in self.here[1:3]:
+      k = abs(AT - d) < .35
+      if self.light > 25 and k.any() and p[k].max() > .08:
+        i = np.flatnonzero(k)[p[k].argmax()]
+        if tint[i] < .08 * p[i]:
+          self.pale += .1 * (max(float(tint[i] / p[i]), -.25) - self.pale)
     out = []
     for i in np.flatnonzero((p[2:-2] >= p[1:-3]) & (p[2:-2] > p[3:-1])) + 2:
       ground = float(around[i])
       if p[i] > .055 and p[i] > 1.7 * ground + .02 and p[max(i - 4, 0):i + 5].max() == p[i] and self.known[i] > .5:
-        out.append((float(AT[i]), float(p[i]), bool(tint[i] > (YELLOW if self.light > 25 else .33) * p[i])))
+        out.append((float(AT[i]), float(p[i]), bool(tint[i] > (YELLOW + min(self.pale, 0.) if self.light > 25 else .33) * p[i])))
+        self.hues.append((float(AT[i]), float(tint[i] / p[i]) - min(self.pale, 0.)))
     return out
 
   def count_lanes(self, x, probs, edges, stds, own_lines, posts, light, way, turn):

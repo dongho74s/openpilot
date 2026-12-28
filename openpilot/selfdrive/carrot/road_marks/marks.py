@@ -67,6 +67,11 @@ class LaneLine:
     self.where = 0.                               # how far the car had come when it was last looked at closely
     self.shown, self.other, self.since = {}, {}, {}
 
+  def forget(self):
+    """what it looked like"""
+    self.full, self.age, self.color, self.double, self.sides, self.close, self.tint = None, 0, np.zeros(2), 0., np.ones(2), 0, 0.
+    self.shown, self.other, self.since = {}, {}, {}
+
   def hold(self, what, value, now):
     """what is shown: another value only once it has been told for a while"""
     old = self.shown.get(what)
@@ -91,6 +96,8 @@ class RoadMarks:
     self.plan, self.signal = None, 0             # since when and where the model is going to go, in the world; what the driver signals: 1 left, -1 right
     self.scale, self.way, self.looked, self.gone = .95, 0., 0., 0.
     self.gray = [np.array([-.03, -.015])] * 12      # what color the road had lately
+    self.turned = 0                                 # which of the yellow lines was looked at last
+    self.pale = 0.                                  # and white paint, against the road: below 0 where the sky alone lights it
     self.things, self.lines, self.names = [], [], 0
     self.placed = None
     self.looks = 0
@@ -111,6 +118,12 @@ class RoadMarks:
     self.tidy.crossroads.reset()                        # their places were in the world of before
     self.plan = None
     self.calm.reset()
+
+  def beyond(self):
+    """a crossing is behind us, or this is another road: the lines of the next lanes are not those of before"""
+    for line in (self.lines[0], self.lines[3]) if len(self.lines) == 4 else ():
+      line.forget()
+    self.road.beyond()
 
   # ---- where the camera sees what ----
   def place(self, view_from_road, intrinsics, width, height, stride, uv_stride=None):
@@ -202,10 +215,18 @@ class RoadMarks:
       for d, _, yellow in self.road.found:            # beside a pale curb the comb sees the color better
         if yellow and prob > .4 and line.tint > .08 and abs(d - here) < .3:
           line.color[0] += .3 * (1 - line.color[0])
+    for n in (0, 3) if self.light > 25 else ():       # and the lines of the next lanes are too far to the side for more than a few looks from close by
+      near = [hue for d, hue in self.road.hues if abs(d - self.road.here[n]) < .45]
+      if near and probs[n] > .4 and not .1 < near[0] < .2:
+        line = self.lines[n]
+        line.color[0] += .25 * ((near[0] > .2) - line.color[0])
+        if near[0] > .3 and line.color[0] > .5:
+          line.shown['color'], line.other['color'] = 'yellow', None
     slow = self.speed < 24                          # nobody paints crosswalks and stop lines where it goes faster
     if slow:
       self.parts(x, lines, probs, edges)
     self.tidy.follow(self, x, lines, probs, edges, stds, moved)
+    self.twins(picture, uv_offset)
     if slow:
       self.stop_lines(x, lines, probs)
     self.tidy.look(self)
@@ -334,6 +355,9 @@ class RoadMarks:
     hue, light = seen(range(*best))
     own, tint = float(np.median(hue / (np.maximum(light, 0) + 8))) - float(self.usual[1] - self.usual[0]), tinted(*best)
     day = self.light > 25             # a wet road and lamps color white paint too
+    if day and top > .3 and tint < .1 and line in self.lines[1:3]:
+      self.pale += .1 * (max(tint, -.25) - self.pale)
+    tint -= min(self.pale, 0.) if day and tint > self.pale else 0.
     # paint that stands out and is as grey as the road, or is yellow for certain: the line that was here has ended, a lane may begin beside us.
     # In the shade or worn it tells less
     if day and (tint > .24 or top > .45 and tint < .08):
@@ -341,7 +365,7 @@ class RoadMarks:
     line.tint += f * (tint - line.tint)
     if not (day and tint < .1 and own > .05):     # a faded yellow one beside a pale curb: it tells nothing
       was = line.color[0] > .5
-      line.color += f * (np.array([tint > .24 if day else line.tint > .42, day and tint < -.3 and own < -.3], float) - line.color)
+      line.color += f * (np.array([tint > .19 if day else line.tint > .42, day and tint < -.3 and own < -.3], float) - line.color)
       if day and line.close > 5 and was != (line.color[0] > .5):
         line.double, line.sides = float(two), np.ones(2)      # it is another line: what the one before it was like tells nothing of it
 
@@ -644,6 +668,68 @@ class RoadMarks:
     """the drawing as plain values, as of the last move()"""
     told = self.calm(dict(self.tidy.tell(self)), self, tidy.ALONG)
     return dict(told, laneCount=self.road.count, laneIndex=self.road.index, speed=self.speed * self.scale, yawRate=self.turn)
+
+  def twins(self, picture, uv_offset):
+    """One yellow line of the road a look: is it two? From farther off than close_up(), also those of the lanes beyond, and where one of the two is worn"""
+    todo = [k for k, line in sorted(self.tidy.lines.items()) if line.look[1] == 'yellow' and line.alpha > .3]
+    if not todo or self.light < 25 or self.tidy.middle is None:
+      return
+    self.turned += 1
+    k = todo[self.turned % len(todo)]
+    two = self.pair(tidy.ALONG, self.tidy.middle + self.tidy.side(k), picture, uv_offset)
+    if two is not None:
+      line = self.tidy.lines[k]
+      # from far to the side the two often run into one: that they are two says more than that they are not
+      far = abs(float(np.interp(12., tidy.ALONG, self.tidy.middle + self.tidy.side(k)))) > 3
+      line.twin += (.1 if far and not two else .3) * (two - line.twin)
+
+  def pair(self, x, y, picture, uv_offset):
+    """whether there is another yellow line close beside the yellow one there: None if there is none at all"""
+    near = max(8.2, 1.9 * abs(float(np.interp(12., x, y))))
+    ahead, across = np.arange(near, near + 10, .25), np.arange(-1., 1.01, .02)
+    way = np.interp(ahead, x, y)
+    slope = np.gradient(way, .25)
+    m, px, py = self.view, ahead[:, None] - slope[:, None] * across, way[:, None] + across
+    u, v, w = (m[i, 0] * px + m[i, 1] * py + m[i, 3] for i in range(3))
+    u, v = (u / w).astype(int), (v / w).astype(int)
+    good = ((u > 2) & (u < self.limits[0] - 3) & (v > 2) & (v < self.limits[1])).all(1)
+    if good.sum() < 12:
+      return None
+    u, v = u[good], v[good]
+    light = picture[v * self.stride + u].astype(np.float32) - 16
+    at = uv_offset + v // 2 * self.uv_stride + u // 2 * 2
+    hue = picture[at + 1].astype(np.float32) - picture[at]
+    light, hue = light - np.median(light, 1)[:, None], hue - np.median(hue, 1)[:, None]
+    paint = np.clip(light + 2 * np.maximum(hue, 0), 0, None) / (self.light + 7)
+    paint[:, 1:-1] = (paint[:, :-2] + paint[:, 1:-1] + paint[:, 2:]) / 3
+    rows = np.flatnonzero(paint.max(1) > .15)
+    if len(rows) < 10:
+      return None
+    n = len(across)
+    wide = np.pad(np.clip(paint[rows], 0, 1), ((0, 0), (15, 15)))
+    windows = np.lib.stride_tricks.sliding_window_view(wide, n, 1)
+    heavy = (np.clip(paint[rows], 0, 1) * np.arange(n)).sum(1) / np.maximum(np.clip(paint[rows], 0, 1).sum(1), 1e-3)
+    shift = np.clip(np.round(heavy - np.median(heavy)).astype(int), -15, 15) + 15
+    for _ in range(3):
+      mean = windows[np.arange(len(rows)), shift].mean(0)
+      shift = (windows @ (mean - mean.mean())).argmax(1)
+    pick = np.clip(np.arange(n)[None] + shift[:, None] - 15, 0, n - 1)
+    mean = np.median(windows[np.arange(len(rows)), shift], 0)
+    tint, white = (np.median(np.take_along_axis(v[rows], pick, 1), 0) for v in (hue, light))
+    yellow = tint / (np.maximum(white, 0) + 8) - min(self.pale, 0.)
+    main = int(np.argmax(mean * (yellow > .15)))
+    if mean[main] < .12 or yellow[main] < .15:
+      return None
+    for sign in (-1, 1):
+      k = main + sign * np.arange(9, 34)            # its middle 18 to 66 cm away
+      k = k[(k > 13) & (k < n - 14)]
+      if len(k) < 4:
+        continue
+      other = int(k[np.argmax(mean[k] * (yellow[k] > .12))])
+      between, beyond = mean[min(main, other):max(main, other) + 1].min(), mean[other + sign * np.arange(6, 14)].min()
+      if yellow[other] > .12 and mean[other] > max(.22 * mean[main], .07) and between < .88 * mean[other] and beyond < .55 * mean[other]:
+        return 1.                                   # a line, not a curb or gutter, which are wide
+    return 0.
 
   def lane(self, line):
     """what kind of line it is, and its color"""

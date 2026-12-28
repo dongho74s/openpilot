@@ -139,6 +139,25 @@ def test_it_lies_still_on_the_road_and_begins_at_the_line():
   assert margin.reach(np.array([10.]), np.array([LANE / 2]))[0] == pytest.approx(LANE / 2 + 2.3, abs=.5)
 
 
+def test_its_far_side_is_one_even_line_however_uneven_it_was_seen():
+  margin, chance = Margin(1), np.random.default_rng(1)
+  margin.on[20:70], margin.inner[:] = 1., LANE / 2
+  steps, turns, moved, was = [], [], [], {}
+  for n in range(60):
+    margin.outer[:] = LANE / 2 + 1.5 + .03 * (np.arange(len(margin.outer)) + n * .7) + chance.normal(0, .15, len(margin.outer))
+    margin.tell(lambda x: np.full(np.shape(x), LANE / 2), .1)
+    names, alpha, rings = margin.pieces()
+    rim = {k: ring for (what, k), ring, share in zip(names, rings, alpha, strict=True) if what == 'rim' and share > .1}
+    for k in rim.keys() & {k - 1 for k in rim}:
+      steps.append(np.abs(rim[k][[1, 2]] - rim[k + 1][[0, 3]]).max())
+      turns.append(abs(np.ptp(rim[k][:2, 1]) * np.sign(rim[k][1, 1] - rim[k][0, 1]) - (rim[k + 1][1, 1] - rim[k + 1][0, 1])) / 5)
+    if n > 20:
+      moved += [np.abs(rim[k] - was[k] + (.7, 0.)).max() for k in rim.keys() & was.keys()]
+    was = rim
+    margin.move(.7)
+  assert len(steps) > 200 and max(steps) < 1e-6 and max(turns) < .04 and max(moved) < .1
+
+
 def test_not_even_its_ends_reach_into_our_lane():
   margin = Margin(1)
   margin.on[20:50], margin.inner[20:50], margin.outer[20:50] = 1., LANE / 2, LANE / 2 + 2      # and nothing is known beyond them

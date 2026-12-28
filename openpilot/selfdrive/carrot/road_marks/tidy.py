@@ -32,6 +32,7 @@ BEHIND = -12.                         # m: what begins or ends there is no longe
 SLANTS = np.linspace(-.12, .12, 49)   # how much the lines may run across ours, m a metre
 EVENLY = np.arange(-6., 26.)          # m ahead, where that is seen
 PLAIN = 1.25                          # they stand out so much more that way than as we have them
+ASIDE = -4., 50.                      # m ahead, where a line that goes over to another place is not followed
 PAINT = .3, .1                        # lanes: a painted line that is nearer to one of ours is that one; and how much paint there has to be
 
 
@@ -55,6 +56,7 @@ class Line:
     self.look, self.other, self.since, self.alpha = look, None, 0., 0.
     self.met = 0., 0.                             # when there was last a sign of it, and m since
     self.known = False                            # what it looks like was seen in the picture
+    self.twin = 0.                                # how sure it is that there are two yellow ones side by side
     self.begin = self.end = None                  # it is only there from so far ahead, or up to there
     self.bends = None                             # x0, x1, y0, y1: it goes from so much to the left of its place to so much
 
@@ -93,9 +95,11 @@ class Row:
 class Tidy:
   def __init__(self):
     self.names, self.crossroads = 0, Crossroads()
+    self.middle, self.anew = None, False          # anew: this is another road than at the last look
     self.reset()
 
   def reset(self):
+    self.anew = self.anew or self.middle is not None
     self.middle, self.width, self.pose = None, 3.4, None
     self.on, self.blind, self.before, self.time, self.odd, self.looked = 0., 0., False, None, [], None
     self.lines, self.rows, self.arrows, self.posts, self.beside, self.oncoming = {}, [], [], {}, {}, 0.
@@ -163,9 +167,15 @@ class Tidy:
     now = self.at(0.)[0]
     return float(now - self.gone), self.at(ahead)[0] - now
 
+  def leaves(self):
+    """whether the line to the left of us, and that to the right, goes aside there, since a lane begins or ends beside ours: it does not tell
+    where our lane is then, nor which way that runs"""
+    return [g is not None and min(g.a, g.b) == 0 and g.x0 < ASIDE[1] and g.x1 > ASIDE[0] for g in self.goes]
+
   def onto(self, found):
     """what is painted on the road says best where the lanes are: m that they are farther to the left, or None"""
-    y = self.at(0.)[0]
+    y, (left, right) = self.at(0.)[0], self.leaves()
+    found = [f for f in found if not (left and f[0] - y > .3 * self.width or right and f[0] - y < -.3 * self.width)]
     off = [((d - y - .5 * self.width + self.width * PAINT[0]) % self.width - self.width * PAINT[0], v) for d, v, _ in found if v]
     off = [(by, v) for by, v in off if abs(by) < PAINT[0] * self.width]
     much = sum(v for _, v in off)
@@ -189,12 +199,16 @@ class Tidy:
 
   def measure(self, x, lines, probs, moved, step=0., found=(), lean=LEAN[0], speed=99.):
     """the middle of the lane from the model's lines; how many lanes to the left that is of the last one, or None: not to be believed"""
-    done = 0
+    done, leaves = 0, self.leaves()
+    if leaves[0] != leaves[1] and probs[2 if leaves[0] else 1] > .3:
+      probs = np.array(probs, float)
+      probs[[0, 1] if leaves[0] else [2, 3]] *= .1
     paint = self.onto(found) if self.over and self.middle is not None else None
     if paint is not None:                         # the road goes to the other side beside us: what is seen going with us is taken for it by mistake
       self.middle, self.blind = self.middle + (.08 if paint * self.way > 0 else .3) * paint, 0.
       self.unseen = 0.
-    if self.way and not self.crossed and self.middle is not None:      # the line that we go to: until we are over it the model has it, however unsure
+    if self.way and not self.crossed and self.middle is not None and not leaves[self.way < 0]:
+      # the line that we go to: until we are over it the model has it, however unsure
       ours = float(np.interp(8., ALONG, self.middle)) + self.way * self.width / 2
       by = float(np.interp(8., x, lines[1 if self.way > 0 else 2])) - ours
       if -.5 * self.width < by * self.way < 0:
@@ -204,6 +218,12 @@ class Tidy:
       self.shift(done)
     here = [float(np.interp(0., x, y)) for y in lines]
     p1, p2 = float(probs[1]), float(probs[2])
+    if self.way and leaves[self.way < 0] and self.middle is not None:
+      # into a lane that begins there: the model has the lines lean across, our way does so too late
+      lean_, w = float(np.interp(20., ALONG, self.middle) - self.at(0.)[0]) / 20, np.array(probs) ** 2
+      more = lean_ - float(sum(k * (np.interp(20., x, y) - h) for k, y, h in zip(w, lines, here, strict=True)) / max(w.sum(), 1e-6)) / 20
+      if more * self.way > 0:
+        self.middle = self.middle - (1 - math.exp(-4 * step)) * min(max(p1, p2) / .3, 1.) * min(abs(more), .1) * self.way * ALONG
     if self.middle is not None:
       mid = (here[1] + here[2]) / 2
       aside = abs(float(np.interp(1.5, x, lines[1]) + np.interp(1.5, x, lines[2])) / 2 - mid) / 1.5 * speed
@@ -301,10 +321,16 @@ class Tidy:
   def follow(self, marks, x, lines, probs, edges, stds, moved):
     """the road itself, first; how many lanes to the left the car is now of where it was"""
     self.carry(marks)
-    self.driven = moved
+    self.driven, lost = moved, self.lost
     n = self.measure(x, lines, probs, moved, self.changing(marks), marks.road.found, self.most(marks), getattr(marks, 'speed', 99.))
     if self.middle is None or n is None:
       return 0
+    if (self.anew or lost and not self.lost) and hasattr(marks, 'beyond'):
+      marks.beyond()                              # there may be more lanes there, or fewer: only our own goes on
+      for k, line in self.lines.items():
+        if k not in (0, 1):
+          line.known, line.met = False, (-1e3, 1e3)
+    self.anew = False
     if self.over and not self.lost:
       self.straighten(marks, self.since)
     self.pose, self.gone = marks.pose.copy(), float(self.at(0.)[0])
@@ -325,7 +351,9 @@ class Tidy:
     the lines painted on the road tell"""
     if getattr(marks, 'core', None) is None:
       return
-    out = np.arange(-1.6 * self.width, 1.6 * self.width, .1)
+    left, right = self.leaves()                   # the last line of the road goes aside where a lane begins or ends: the others tell, if there are any
+    left, right = left or self.first == 0 and self.last > 1, right or self.last == 1 and self.first < 0
+    out = np.arange(-(.3 if right and not left else 1.6) * self.width, (.3 if left and not right else 1.6) * self.width, .1)
     x, d = np.meshgrid(EVENLY, out, indexing='ij')
     paint = self.ground(marks, x, d)[..., 0]
     line = paint.copy()
@@ -398,7 +426,7 @@ class Tidy:
   def side(self, place):
     return (.5 - place) * self.width
 
-  def goes_over(self, road):
+  def goes_over(self, road, marks):
     """The places are those of the road where it is widest. first, last: as the lanes were counted; what comes out is with the lane that is only
     beyond the step, or only up to it"""
     for n, margin in enumerate(self.margins):
@@ -413,6 +441,10 @@ class Tidy:
       if new and road.count and new.middle < 0 and not new.passed:
         new.passed = True
         road.passed(n, new.b)
+        if new.a < min(new.b, 2):                 # the line that was the last one goes on beside the lane that has begun, another one is in its place
+          k = (1 - new.a, 2 + new.a)[n]
+          marks.lines[k].color *= .2
+          road.forget(k)
 
   def exchange(self, n, was, new):
     """another step, or none: the last line remains what it is, whichever it is counted as now"""
@@ -450,7 +482,7 @@ class Tidy:
 
   def road_lines(self, marks, x, probs, lines, edges, stds, road, now, moved):
     seen = {}
-    self.goes_over(road)
+    self.goes_over(road, marks)
     for (side, n), (_, yellow, share, on) in road.shown.items():
       if on > .45:
         seen[1 + n if side else -n] = 'solid' if share > .5 else 'dashed', 'yellow' if yellow > .5 else 'white'
@@ -464,15 +496,17 @@ class Tidy:
           seen.setdefault(n - 1, None)
     first, last = (1 - road.index, 1 + road.count - road.index) if road.count else (0, 1)
     if not road.count:                            # not sure how many: those that are seen, without a gap
-      while first - 1 in seen and not self.margins[0].begins(self.side(first)):
+      # nobody goes on in our direction beyond a yellow one
+      ends = {k for k, look in ({k: v.look for k, v in self.lines.items() if v.known} | {k: v for k, v in seen.items() if v}).items() if look[1] == 'yellow'}
+      while first - 1 in seen and first not in ends and not self.margins[0].begins(self.side(first)):
         first -= 1
-      while last + 1 in seen and not self.margins[1].begins(-self.side(last)):
+      while last + 1 in seen and last not in ends and not self.margins[1].begins(-self.side(last)):
         last += 1
     if not road.count:                            # and those seen just now, while it stands above all
       stays = {k for k, v in self.lines.items() if k in self.want and self.stays(v, now, moved)}
-      while first - 1 in stays and not self.margins[0].begins(self.side(first)):
+      while first - 1 in stays and first not in ends and not self.margins[0].begins(self.side(first)):
         first -= 1
-      while last + 1 in stays and not self.margins[1].begins(-self.side(last)):
+      while last + 1 in stays and last not in ends and not self.margins[1].begins(-self.side(last)):
         last += 1
     for n, goes in enumerate(self.goes):
       if not goes:
@@ -499,6 +533,8 @@ class Tidy:
       ends_here = bool(road.count) and k in (first, last)
       if style == 'dashed' and (ends_here or color == 'yellow'):
         style = 'solid'
+      if style == 'solid' and color == 'yellow' and line is not None and line.twin > (.35 if line.look[0] == 'doubleSolid' else .6):
+        style = 'doubleSolid'
       want[k] = style, color, ends_here
     hatched = {k: margin.color for k, margin in ((first, self.margins[0]), (last, self.margins[1])) if margin.color}
     for k, color in hatched.items():
@@ -530,7 +566,10 @@ class Tidy:
         line = self.lines[k] = Line(look)
       if line is None:                            # neither the picture nor the model knows of one there
         continue
-      line.known = line.known or bool(seen.get(k))
+      if seen.get(k) and not line.known:
+        line.known = True
+        if look[1] == seen[k][1]:                 # nothing was known of it until now
+          line.look, line.other = look, None
       if road.count or k in seen or k in hatched:
         line.hold(look, now)
       line.met = (now, 0.) if sign else (line.met[0], line.met[1] + moved)

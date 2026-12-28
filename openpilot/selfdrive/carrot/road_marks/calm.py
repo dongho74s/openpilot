@@ -84,6 +84,12 @@ def opened(a, b, share):
   return [(a + b) / 2 - (b - a) / 2 * share, (a + b) / 2 + (b - a) / 2 * share]
 
 
+def pushed(mark, along, gap):
+  """it, so much farther to the right as the lane is shown there"""
+  p = pairs(mark['xy'])
+  return dict(mark, xy=flat(np.column_stack([p[:, 0], p[:, 1] + np.interp(p[:, 0], along, gap)])))
+
+
 class End:
   """a place ahead from which on there is nothing: it comes from afar and goes there again"""
   def __init__(self, at=None):
@@ -117,8 +123,11 @@ class Calm:
     steps, self.time = max((now - self.time) / LOOK, 0.), now
     gone = -float(marks.ahead(self.pose[:2])[0])  # m ahead; back, when it is less than nothing
     self.pose = pose
-    told = dict(told)
+    told, was = dict(told), told['center']
     self.middle(told, marks, along, steps, gone)
+    if told['center']:                            # hatched ground is one piece, and goes with the lines: not one corner of it after the other
+      gap = pairs(told['center'])[:, 1] - pairs(was)[:, 1]
+      told['marks'] = [pushed(o, along, gap) if o['kind'] == 'hatch' else o for o in told['marks']]
     told['marks'] = self.follow('marks', told['marks'], marks, steps, ('xy',))
     told['posts'] = [dict({k: v for k, v in p.items() if k != 'xy'}, x=p['xy'][0], y=p['xy'][1]) for p in self.follow(
       'posts', [dict(p, xy=[p['x'], p['y']]) for p in told['posts']], marks, steps, ('xy',))]
@@ -210,7 +219,7 @@ class Calm:
     for o in new:
       was = old.get(o['id'])
       points = {k: pairs(o[k]) for k in names}
-      if was is not None:
+      if was is not None and o.get('kind') != 'hatch':
         for k in names:
           p = marks.ahead(was[1][k]) if len(was[1][k]) else was[1][k]
           if len(p) == len(points[k]) and len(p):
