@@ -102,6 +102,30 @@ def test_a_change_that_is_given_up_counts_nothing_at_any_speed(to, told, speed):
   assert not said[:, 2].any() and abs(said[-1, 0]) < .15
 
 
+@pytest.mark.parametrize('late', [.1, .2, .3, .4])
+@pytest.mark.parametrize('told, speed', [('model', 5.), ('model', 6.), ('model', 25.), ('driver', 5.), ('driver', 6.), ('driver', 8.), ('driver', 25.)])
+@pytest.mark.parametrize('to', [1, -1])
+def test_a_change_that_is_given_up_counts_nothing_whenever_we_look(to, told, speed, late):
+  drive = Drive(to, told, back=True, speed=speed, step=.5, tells=5)
+  stand = drive.stand
+  drive.stand = lambda now: stand(now + late)
+  said = drive.go()
+  assert not said[:, 2].any() and abs(said[-1, 0]) < .15 and np.abs(np.diff(said[:, 0])).max() < 1.2
+
+
+@pytest.mark.parametrize('speed', [5., 25.])
+def test_lines_that_nobody_sees_are_let_go_after_some_seconds_however_slowly_we_drive(speed):
+  drive, last = Drive(1, speed=speed), None
+  far = np.full(33, 40.)
+  for n in range(80):
+    drive.stand(n * STEP - 100.)
+    drive.time, drive.signal = n * STEP, 1
+    drive.tidy.follow(drive, X, [np.full(33, (1.5 - k) * WIDTH) for k in range(4)], [.1, .9, .9, .1] if n < 20 else [.05] * 4, [far, -far], [2., 2.], speed * STEP)
+    if drive.tidy.tell(drive)['lines']:
+      last = n * STEP - 4.
+  assert 4.5 < last < 7.
+
+
 @pytest.mark.parametrize('to', [1, -1])
 @pytest.mark.parametrize('speed', [15., 25., 33.])
 def test_the_road_is_there_all_the_while_when_the_model_sees_no_lines(speed, to):

@@ -25,7 +25,7 @@ OVER = .25, 1.5                       # lanes from the middle of ours, and s aft
 LEAN = .2, .35, 1.7
 # only the signal, for now or for long: lanes aside, m/s to the side and how sure the model is of the lines; and lanes from there to where we have them
 QUIET = .12, .15, .5, .3
-DIM = 2.5                             # m a second: while we change lanes the model is not sure for some seconds, however fast we go
+DIM = 2.5, 5.                         # m a second: while we change lanes the model is not sure for some seconds, however fast we go; no longer than that many
 PAINT = .3, .1                        # lanes: a painted line that is nearer to one of ours is that one; and how much paint there has to be
 
 
@@ -82,6 +82,7 @@ class Tidy:
     self.want, self.span, self.stand, self.first, self.last, self.more = set(), (0, 1), [], 0, 1, 0
     self.over, self.other, self.when = 0., 0., None      # s: we may still be changing lanes; the model has had the lanes elsewhere for so long then
     self.still = self.quiet = False               # nobody but the signal says that we go there; and we do not
+    self.unseen = 0.                              # s for which nothing told of the lines
     self.gone = 0.                                # how far to the left the middle was beside the car at the last look
     self.way, self.crossed = 0, False             # and to which side we go, once it is known: 1 left, -1 right; and whether we went over the line
 
@@ -164,6 +165,7 @@ class Tidy:
     paint = self.onto(found) if self.over and self.middle is not None else None
     if paint is not None:                         # the road goes to the other side beside us: what is seen going with us is taken for it by mistake
       self.middle, self.blind = self.middle + (.08 if paint * self.way > 0 else .3) * paint, 0.
+      self.unseen = 0.
     if self.way and not self.crossed and self.middle is not None:      # the line that we go to: until we are over it the model has it, however unsure
       ours = float(np.interp(8., ALONG, self.middle)) + self.way * self.width / 2
       by = float(np.interp(8., x, lines[1 if self.way > 0 else 2])) - ours
@@ -182,10 +184,11 @@ class Tidy:
     if min(p1, p2) > .5:
       self.width += .06 * (min(max(here[1] - here[2], 2.8), 3.9) - self.width)
     if max(p1, p2) < (.35 if self.middle is None or self.blind else .22):
-      self.blind += min(moved * .3, DIM * step) if self.over else moved * 1.2
+      self.unseen += step
+      self.blind += min(moved * .3, DIM[0] * step) if self.over and self.unseen < DIM[1] else moved * 1.2
       self.odd = []
       return done
-    self.blind = 0.
+    self.blind = self.unseen = 0.
     if min(p1, p2) > .22:
       at = (here[1] + here[2]) / 2
     else:
@@ -229,6 +232,8 @@ class Tidy:
       self.middle = self.middle + (1 - math.exp(-3 * step)) * np.clip((ALONG - ALONG[b]) / 10, 0, 1) * (bent - self.middle)
       return done
     self.other = 0.
+    if n and round((at - self.at(0.)[0]) / self.width) * n <= 0:
+      n = 0                                       # only ahead it is another lane, not beside us: it runs another way than we had it
     if n:
       self.shift(n)
     off = abs(np.interp(50., ALONG, new - self.middle))     # the road begins to bend: along with it, not after it
