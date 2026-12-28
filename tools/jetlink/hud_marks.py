@@ -1,5 +1,6 @@
-"""What is painted on the road and stands on it, found on the Jetson in the road camera's recording (selfdrive/carrot/road_marks):
-for the cluster's drawn road here, and for the web page's on the comma, which gets it back (cluster_link). Drawing only.
+"""What is painted on the road and stands on it, found on the Jetson in the road camera's recording (selfdrive/carrot/road_marks), and
+who else is on it (hud_cars.py): for the cluster's drawn road here, and for the web page's on the comma, which gets it back
+(cluster_link). Drawing only.
 
 A program of its own, so that neither the panel nor the driving model has to wait for it: cluster_link.receive runs it as long as
 the comma asks for it. The recording comes as for the AR view (hud_road), what the car does out of the snapshots.
@@ -116,9 +117,10 @@ class Keeper:
 class Finder:
   """Takes what the car does and the pictures, both by the comma's clock, and says what is on the road at the moment of a picture."""
   def __init__(self, lib):
+    from openpilot.selfdrive.carrot.road_marks.cars import Cars
     from openpilot.selfdrive.carrot.road_marks.marks import RoadMarks
     from openpilot.selfdrive.carrot.road_marks.pace import Pace
-    self.marks = RoadMarks(lib)
+    self.marks, self.cars, self.others_seen = RoadMarks(lib), Cars(), ([], None)  # (as plain values, when)
     self.way = deque(maxlen=40)  # s, m/s, rad/s (left positive), not used yet
     self.model = self.meant = self.angles = self.view = None
     self.others, self.standing, self.height, self.signal, self.changes = [], False, HEIGHT, 0, 0
@@ -264,7 +266,18 @@ class Finder:
       self.meant = self.model
       self.marks.means(self.model[-2])
     self.marks.signal, self.marks.changes = self.signal, self.changes
-    return dict(frameId=picture.frame_id, timestampEof=round(picture.t * 1e9), valid=True, **self.marks.message())
+    others, when = self.others_seen
+    others = dict(others=others, othersEof=round(when * 1e9)) if when is not None and 0 <= picture.t - when < FRESH else {}
+    return dict(frameId=picture.frame_id, timestampEof=round(picture.t * 1e9), valid=True, **self.marks.message(), **others)
+
+  def see(self, t, size, found):
+    """found: hud_cars.Eye.found"""
+    from cluster_ar import FOCAL
+    from openpilot.selfdrive.carrot.road_marks.cars import Camera
+    if self.view is None or self.model is None or size not in FOCAL or self.marks.time is None or not abs(self.marks.time - t) < FRESH:
+      return
+    camera = Camera(self.view[1], FOCAL[size], *size)
+    self.others_seen = self.cars.see(t, found, camera, self.marks.speed, self.marks.turn, self.model[-2]), t
 
   def _look(self, picture):
     import numpy as np
@@ -291,6 +304,7 @@ class Finder:
 def serve(run):
   """The program: ends with the one that has started it."""
   import hud
+  import hud_cars
   import hud_protocol
   import hud_road
   from openpilot.cereal import log
@@ -300,7 +314,7 @@ def serve(run):
   finder, sm, pictures = Finder(library()), hud.RemoteSubMaster(SERVICES), deque(maxlen=8)
   reader = hud_road.RoadReader(run / 'marks-ready', ADDRESS, plain=True)
   reader.show = pictures.append
-  temporary, said = run / 'marks.tmp', None
+  temporary, said, eye = run / 'marks.tmp', None, hud_cars.Eye()
 
   def say(exc):
     nonlocal said
@@ -317,6 +331,13 @@ def serve(run):
         finder.junctions(snapshot[1].get('junctions') if snapshot else None)
       except Exception as exc:
         say(exc)
+      try:
+        if (found := eye.found()) is not None:
+          finder.see(*found)
+      except Exception as exc:
+        from openpilot.selfdrive.carrot.road_marks.cars import Cars
+        finder.cars, finder.others_seen = Cars(), ([], None)
+        say(exc)
       if not pictures:
         time.sleep(.005)
         continue
@@ -327,6 +348,7 @@ def serve(run):
       pictures.popleft()
       if time.monotonic() - picture.taken > FRESH:
         continue
+      eye.look(picture)
       try:
         answer = finder.picture(picture)
         made = time.monotonic()
@@ -340,6 +362,7 @@ def serve(run):
         finder = Finder(finder.marks.lib)
         say(exc)
   finally:
+    eye.close()
     reader.close()
     temporary.unlink(missing_ok=True)
 

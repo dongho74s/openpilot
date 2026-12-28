@@ -348,7 +348,17 @@ struct RoadMarks @0xcb9fd56c7057593a {
   leftOpen @18 :List(Float32);       # where no left kerb is drawn, as open for the lines: the corners of the sides are there
   rightOpen @19 :List(Float32);
   roadEnd @20 :Float32;              # so far ahead the road ends at the far kerb of the one it meets, 0: it goes on
+  others @21 :List(Other);           # who else is on the road, as a small network has found them in one picture (tools/jetlink/hud_cars.py).
+  othersEof @22 :UInt64;             # The same ones come again until it has looked at the next one. When that one was taken, 0: it does not look
 
+  struct Other {
+    id @0 :UInt32;           # stays the same while he is followed
+    kind @1 :Who;
+    x @2 :Float32;           # his near end, metres ahead of the camera at othersEof (within about 5 %, 10 % beyond 50 m)
+    y @3 :Float32;           # to the right
+    speed @4 :Float32;       # m/s over the ground along our way, below 0: toward us
+    across @5 :Float32;      # and across it, to the right
+  }
   struct Mark {
     id @0 :UInt32;           # stays the same while the mark is followed
     kind @1 :Kind;
@@ -381,6 +391,7 @@ struct RoadMarks @0xcb9fd56c7057593a {
     inner @5 :List(Float32); # x0, y0, x1, y1: on the middle of this road, before and behind the junction. While there is no center the
                              # ground is drawn from there on
   }
+  enum Who { car @0; truck @1; moto @2; ped @3; }
   enum Kind { crosswalk @0; stopLine @1; arrow @2; symbol @3; }
   enum Color { white @0; yellow @1; blue @2; }
   enum Style { solid @0; dashed @1; doubleSolid @2; solidDashed @3; dashedSolid @4; }   # left to right
