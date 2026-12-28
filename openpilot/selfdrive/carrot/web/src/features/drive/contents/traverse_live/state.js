@@ -162,7 +162,8 @@ export class LiveState {
     if (![...m.laneLines, ...(m.roadEdges || []), m.position].every((l) => every(l?.x, (v) => !unlikely(v, PLACE_MOST)) && every(l?.y, (v) => !unlikely(v, PLACE_MOST)))) return;
     // the same picture sent again, or one from just before it, keeps the screen on, but nothing in it is seen once more
     const eof = Number(m.timestampEof) * 1e-9 || 0, back = this.mdEof - eof;
-    if (!(eof > 0 && back >= 0 && back < 1)) { this.mdEof = eof; this.tell('md', t, made); }
+    if (this.md && eof > 0 && back >= 0 && back < 1) { this.rx.model = t; return; }
+    this.mdEof = eof; this.tell('md', t, made);
     const xy = (l) => [Array.from(l?.x || []), Array.from(l?.y || [])];
     this.md = {
       ll: m.laneLines.map(xy), lp: Array.from(m.laneLineProbs || [0, 0, 0, 0]),

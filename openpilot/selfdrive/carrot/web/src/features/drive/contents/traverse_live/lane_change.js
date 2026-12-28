@@ -32,8 +32,8 @@ function laneMiddle({ ll, lp }, width, x) {
 export class LaneChange {
   constructor() { this.reset(); }
   /** hold: s, we may still be changing lanes; other: s for which the model is sure that the lanes are elsewhere; unseen: s for which it has not seen the lines; way: to which side, -1, 1
-   * or 0 (not known); crossed: we are over the line. */
-  reset() { this.hold = 0; this.other = 0; this.unseen = 0; this.way = 0; this.crossed = false; this.at = null; }
+   * or 0 (not known); crossed: we are over the line; aside: m to the right that the model has the lines of where they lie. */
+  reset() { this.hold = 0; this.other = 0; this.unseen = 0; this.way = 0; this.crossed = false; this.at = null; this.aside = 0; }
   /** With each picture of the model (`md`: LiveState.md, taken at `at`). told: { signal (-1, 0, 1), speed, width, wide (that it is going to) }; held(x): how far to the
    * right the middle of our lane is x metres ahead, by all that was told before. null: we are not changing lanes. Else { lanes: so many to
    * the right we are now of where we were, by: so far to the right the road lies of where it was told, wider: m that the lane is }. */
@@ -57,8 +57,9 @@ export class LaneChange {
     if (lanes) this.crossed = true;
     // and over to where it has the nearest lane, as far as it is sure; what goes along with us is most likely no line
     const off = laneMiddle(md, width, LOOK_M) - (near + by + lanes * width);
+    this.aside = Number.isFinite(off) ? off - Math.round(off / width) * width : 0;
     if (Number.isFinite(off)) {
-      const rest = off - Math.round(off / width) * width, far = Math.abs(rest) / width, sure = clamp((Math.max(md.lp[1] ?? 0, md.lp[2] ?? 0) - 0.2) / 0.4, 0, 1);
+      const rest = this.aside, far = Math.abs(rest) / width, sure = clamp((Math.max(md.lp[1] ?? 0, md.lp[2] ?? 0) - 0.2) / 0.4, 0, 1);
       this.other = far > 0.2 && sure > 0.7 ? this.other + dt : 0;
       by += rest * (1 - Math.exp(-2.1 * dt)) * sure * (this.other > 1.2 ? 1 : clamp(1.5 - 4 * far, 0, 1)) * (rest * way > 0 ? 0.25 : 1);
     } else this.other = 0;

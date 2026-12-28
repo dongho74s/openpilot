@@ -69,7 +69,7 @@ export const ROAD_WIDTH_M = 10.5;                                     // the des
 const SPEED_SHARE = [[0, 0.82], [30, 0.90], [55, 1], [80, 1.14], [110, 1.35]], WIDTH_SHARE = [[3.5, 0.90], [7, 0.95], [10.5, 1], [14, 1.07], [17.5, 1.14]];
 const SPEED_PITCH = [[30, 3], [55, 0], [110, -4]], SPEED_AHEAD = [[55, 0], [110, 3]];
 export const ZOOM = Object.freeze({ auto: [0.8, 1.45], hand: [0.35, 3] });
-const JUNCTION_M = 60, JUNCTION_PAST_M = 3, JUNCTION_MOST = Math.log(1 / 0.55), JUNCTION_AIM = 0.75, JUNCTION = 2.2;      // (SLOW, JUNCTION: rates of a spring, 1/s)
+const JUNCTION_M = 60, JUNCTION_PAST_M = 3, JUNCTION_MOST = Math.log(1 / 0.55), JUNCTION_AIM = 0.75, JUNCTION = 2.2, JUNCTION_PITCH = 38 * RAD, CROSSING_M = 40;      // (SLOW, JUNCTION: rates of a spring, 1/s)
 const STOP_PITCH = 52 * RAD, REVERSE_PITCH = 78 * RAD, TOP_AHEAD_M = { wide: 12, upright: 15 }, REVERSE_BEHIND_M = { wide: 7, upright: 11 }, BEND_SIDE_M = 1.5, BEND_YAW = 4 * RAD;
 const CURVE_M = [6, 14], CURVE_S = 1.6, CURVE_LEAST_M = 4, CURVE_SHARE = 1.7, CURVE_MOST = 40 * RAD, CURVE_FREE = 4 * RAD, CURVE_LAG_S = 0.7;
 const CURVE_CHANGE = [12 * RAD, 20 * RAD];                                   // into the next lane: a way less to the side than that is no curve, more than that is one
@@ -103,10 +103,15 @@ export function curveAhead(way, speed, changing = false) {
   }
   return 0;
 }
-/** The junction ahead of us: metres from our car's middle to its far kerb, or null when there is none near enough. */
+/** The junction ahead of us: metres from our car's middle to its far kerb, and to the end of the crosswalk before or behind it; that of a
+ * crosswalk alone where no junction is told. null when there is none near enough. */
 export function junctionAhead(view) {
   let at = JUNCTION_M, to = null;
   for (const o of view.road?.sides || []) if (o.alpha > 0.3 && o.at > 0 && o.at < at) { at = o.at; to = o.to; }
+  const walks = (view.road?.marks || []).filter((o) => o.kind === 'crosswalk' && o.alpha > 0.3 && o.x1 > REAR_M + EGO_LENGTH_M && o.x0 < JUNCTION_M && o.y0 < 3 && o.y1 > -3);
+  const near = to ?? Math.min(...walks.map((o) => (o.x0 < CROSSING_M ? o.x1 : Infinity)));
+  if (near === Infinity) return null;
+  for (const o of walks) if (o.x0 < near + 6) to = Math.max(to ?? 0, o.x1);
   return to === null ? null : to - EGO_MIDDLE_M;
 }
 /** How far away it stands from the road's width and our speed, as a share of the design's distance. */
@@ -133,9 +138,19 @@ export function topPoses(base) {
     return now;
   };
   const kind = base.wide ? 'wide' : 'upright', half = EGO_LENGTH_M / 2, stop = clear(pose(0.6), half + TOP_AHEAD_M[kind], base.wide ? 0.07 : 0.2), low = Math.min(0.94, base.low / base.H + 0.04);
-  // with a junction ahead: our car lower on the screen and its far kerb still on it, but never nearer than without one nor much further
-  const lower = pose(Math.max(0.6, Math.min(JUNCTION_AIM, low - 0.1)));
-  const junction = (to) => { const one = clear(lower, to + JUNCTION_PAST_M, base.wide ? 0.07 : 0.2); one.ln = clamp(one.ln, stop.ln, stop.ln + JUNCTION_MOST); one.aim -= Math.max(0, under(one)); return one; };
+  // with a junction ahead: our car as large, but lower on the screen, and we look less far down until the far kerb is on it. Only where that is
+  // not enough it goes further away, and not much
+  const high = base.wide ? 0.07 : 0.2, lower = Math.max(0.6, Math.min(JUNCTION_AIM, low - 0.1));
+  const from = (pitch, ln) => { const one = { ...pose(lower, pitch), ln }; one.aim -= Math.max(0, under(one)); return one; };
+  const shows = (one, forward) => new Sight(base, one).at(0, EGO_MIDDLE_M + forward).y / base.H >= high;
+  /** Between two values of which only the second will do: the first that does. */
+  const least = (no, yes, does) => { for (let i = 0; i < 16; i++) { const v = (no + yes) / 2; if (does(v)) yes = v; else no = v; } return yes; };
+  const junction = (to) => {
+    const goal = to + JUNCTION_PAST_M, most = stop.ln + JUNCTION_MOST, down = from(STOP_PITCH, stop.ln), flat = from(JUNCTION_PITCH, stop.ln);
+    if (shows(down, goal)) return down;
+    if (shows(flat, goal)) return from(least(STOP_PITCH, JUNCTION_PITCH, (v) => shows(from(v, stop.ln), goal)), stop.ln);
+    return from(JUNCTION_PITCH, least(stop.ln, most, (v) => shows(from(JUNCTION_PITCH, v), goal)));
+  };
   return { stop, junction, reverse: fit(pose(base.wide ? 0.4 : 0.42, REVERSE_PITCH), -half - REVERSE_BEHIND_M[kind], low) };
 }
 
@@ -234,8 +249,9 @@ export class AutoView {
     drive.yaw += this.curve; drive.side = across * c + long * n; drive.ahead = long * c - across * n - EGO_MIDDLE_M + REAR_M;
     const top = {}, out = {}, over = this.cross > 0.001 && m > 0 ? tops.junction(this.crossAt) : tops.stop;
     for (const k of Object.keys(tops.stop)) top[k] = lerp(lerp(tops.stop[k], over[k], this.cross), tops.reverse[k], r);
-    top.ln += s.wide;
+    top.ln += s.wide > 0 ? s.wide : s.wide * (1 - this.cross);      // (a narrow road is no reason to lose sight of a junction)
     for (const k of Object.keys(top)) out[k] = lerp(drive[k], top[k], m);
+    out.aim -= Math.max(0, (new Sight(base, out).at(0, REAR_M).y - base.low) / base.H);
     return out;
   }
 }
@@ -258,6 +274,7 @@ export class Camera {
     this.auto.update(now, dt);
     const own = this.auto.pose(this.base, this.tops);
     if (this.hand) {
+      this.zoom(1);      // (another screen has other limits)
       this.coast(dt);
       // a pose set by hand stays while we stand; on the way it goes back once it has been left alone for a while
       if (this.held || (Number.isFinite(now.kph) && Math.abs(now.kph) < STOP_KPH)) this.idle = 0;

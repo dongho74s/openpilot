@@ -59,23 +59,51 @@ test("at a stop we look down on our car, a little below the middle, and the road
 });
 
 // ---------- by itself ----------
-test("with a junction ahead the view from above goes further away, our car lower, until its far kerb is on the screen", () => {
+test("with a junction ahead we look less far down, our car as large but lower, until its far kerb is on the screen; only where that is not enough it goes further away", () => {
   for (const [w, h] of SCREENS) {
     const base = viewBase(scene(w, h)), tops = topPoses(base), y = (pose, x) => new Sight(base, pose).at(0, x).y / base.H;
     for (const to of [25, 45, 60]) {
-      const one = tops.junction(to);
-      assert.ok(one.ln >= tops.stop.ln - 1e-9 && one.ln <= tops.stop.ln + Math.log(1 / 0.55) + 1e-9, `${w}x${h}, ${to} m: ${one.ln - tops.stop.ln}`);
+      const one = tops.junction(to), top = y(one, EGO_MIDDLE_M + to);
+      assert.ok(one.ln >= tops.stop.ln - 1e-9 && one.ln <= tops.stop.ln + Math.log(1.15) && one.pitch >= 37.9 * RAD && one.pitch <= tops.stop.pitch, `${w}x${h}, ${to} m: ${one.ln - tops.stop.ln}, ${one.pitch / RAD}`);
+      assert.ok(top > 0.06 && top < 0.5, `${w}x${h}, ${to} m: the far kerb is there, ${top}`);
       assert.ok(y(one, EGO_MIDDLE_M) > y(one, EGO_MIDDLE_M + 5), "ahead is up");
     }
-    assert.ok(tops.junction(60).ln >= tops.junction(25).ln);
+    assert.ok(tops.junction(60).ln >= tops.junction(25).ln && tops.junction(60).pitch <= tops.junction(25).pitch);
+    for (let to = 1, was = tops.junction(0); to < 70; was = tops.junction(to), to++) for (const k of ["ln", "pitch", "aim"]) assert.ok(Math.abs(tops.junction(to)[k] - was[k]) < 0.06, `${w}x${h}: ${k} at ${to} m`);
     const car = y(tops.junction(45), EGO_MIDDLE_M), far = y(tops.junction(25), EGO_MIDDLE_M + 25);
-    assert.ok(car > y(tops.stop, EGO_MIDDLE_M) && car > 0.55 && car < 0.8, `our car stands lower: ${car}`);
+    assert.ok(car > y(tops.stop, EGO_MIDDLE_M) && car > 0.53 && car < 0.8, `our car stands lower: ${car}`);
     assert.ok(far > 0.02 && far < 0.5, `${w}x${h}: the far kerb is there, ${far}`);
   }
   assert.equal(junctionAhead({ road: null }), null);
   const side = (at, over) => ({ alpha: 1, at, to: at + 12, ...over });
   assert.equal(junctionAhead({ road: { sides: [side(-3), side(70), side(20, { alpha: 0.1 })] } }), null, "behind us, too far, hardly there");
   assert.ok(near(junctionAhead({ road: { sides: [side(50), side(30)] } }), 42 - EGO_MIDDLE_M));
+  const walk = (x0, over) => ({ kind: "crosswalk", alpha: 1, x0, x1: x0 + 4, y0: -5, y1: 5, ...over });
+  assert.ok(near(junctionAhead({ road: { marks: [walk(20)] } }), 24 - EGO_MIDDLE_M), "a crosswalk alone");
+  assert.ok(near(junctionAhead({ road: { marks: [walk(24), walk(44)], sides: [side(30)] } }), 48 - EGO_MIDDLE_M), "and the one behind the junction");
+  assert.equal(junctionAhead({ road: { marks: [walk(-3), walk(50), walk(20, { alpha: 0.1 }), walk(20, { kind: "arrow" }), walk(20, { y0: 6, y1: 12 })] } }), null, "under us, too far, hardly there, something else, not on our way");
+});
+test("at a stop a crosswalk and the far kerb of a wide junction stay on the screen, on a road of any width", () => {
+  for (const [w, h] of SCREENS) for (const width of [3.4, 10.2, 17]) for (const far of [24, 55]) {
+    const vp = scene(w, h), base = viewBase(vp), tops = topPoses(base), auto = new AutoView();
+    for (let i = 0; i < 900; i++) auto.update({ kph: 0, reverse: false, width, bend: 0, junction: far - EGO_MIDDLE_M, speed: 0 }, 1 / 60);
+    const sight = new Sight(base, auto.pose(base, tops)), y = sight.at(0, far).y;
+    assert.ok(y > 0.05 * base.H && y > (vp.quiet?.top ?? 0) && sight.at(0, M.REAR_M).y <= base.low + 0.5, `${w}x${h}, ${width} m wide: ${far} m ahead at ${y}`);
+  }
+});
+test("our car stays above what is written at the bottom on a road of any width, standing or not", () => {
+  for (const [w, h] of [...SCREENS, [640, 640], [1024, 600]]) for (const width of [3.4, 7, 17]) for (const kph of [0, 20, 110]) {
+    const base = viewBase(scene(w, h)), auto = new AutoView();
+    for (let i = 0; i < 900; i++) auto.update({ kph, reverse: false, width, bend: 0, speed: kph / 3.6 }, 1 / 60);
+    assert.ok(new Sight(base, auto.pose(base, topPoses(base))).at(0, M.REAR_M).y <= base.low + 0.5, `${w}x${h}, ${width} m, ${kph} km/h`);
+  }
+});
+test("turned round after fingers took it as far away as it goes, it is as far away as this screen lets it, and does not jump at the next touch", () => {
+  const camera = new Camera(), now = { kph: 0, reverse: false, width: 10.5, bend: 0, speed: 0 }; let t = 0;
+  const on = (vp, n) => { for (let i = 0; i < n; i++) camera.update(vp, now, (t += 1 / 60)); return camera.sight().dist; }, wide = scene(844, 390), upright = scene(390, 844);
+  on(wide, 200); camera.grab(); camera.zoom(1e-3); camera.let(); on(wide, 5);
+  const turned = on(upright, 5); camera.grab(); camera.zoom(1.001); assert.ok(near(on(upright, 1) / turned, 1, 0.01), `${turned}`);
+  camera.zoom(1e-3); assert.ok(near(on(upright, 1) / turned, 1, 0.01));
 });
 
 const drive = (auto, kph, seconds, over = {}, dt = 1 / 60) => { for (let i = 0; i < Math.round(seconds / dt); i++) auto.update({ kph, reverse: false, width: 10.5, bend: 0, ...over }, dt); return auto; };

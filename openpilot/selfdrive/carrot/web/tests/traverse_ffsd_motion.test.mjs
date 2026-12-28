@@ -49,9 +49,9 @@ function drive(seconds, { v = 15, told = () => ({}), model = () => ({}), car = (
 }
 
 /** The same drive on both screens: each(pretty mode's view, FFSD mode's, t). */
-function both(seconds, { each, ...over }) {
+function both(seconds, { each, types = () => [2, 2, 2, 1], ...over }) {
   const smoother = new PrettySmoother(), keeper = new LaneKeeper(), paint = new RoadPaint();
-  drive(seconds, { ...over, each: (view, t, _, input, st) => { const pretty = smoother.update(keeper.update(input, st, 50 + t, [2, 2, 2, 1]), 50 + t); pretty.road = paint.update(input.road, pretty, 50 + t); each(pretty, view, t); } });
+  drive(seconds, { ...over, types, each: (view, t, _, input, st) => { const pretty = smoother.update(keeper.update(input, st, 50 + t, types(t)), 50 + t); pretty.road = paint.update(input.road, pretty, 50 + t); each(pretty, view, t); } });
 }
 
 test("a dash is whole only in its middle; the paint is all still there, however long the shutter is open", () => {
@@ -737,6 +737,43 @@ test("a line beyond the road's edge stays left out in pretty mode when the signa
   both(6, { v: 12, told: () => null, car: (t) => ({ rightBlinker: t > 2 }), model: () => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, 0.95, 0.6], roadEdges: [line(-3), line(2)], roadEdgeStds: [0.1, 0.1] }),
     each: (pretty, _view, t) => { if (t > 1) most = Math.max(most, ...pretty.lanes.filter((l) => l.opacity > 0.05).map((l) => lateralAt(l.points, 10))); } });
   assert.ok(most < 2, `a line at ${most} m`);
+});
+
+test("a line beyond a road's edge that is seen only later, or one that ends near ahead, is left out in pretty mode, too", () => {
+  const edges = (r) => [line(-3), line(r)], short = { x: [0, 2, 4, 6, 8], y: [4.6, 4.6, 4.6, 4.6, 4.6] };
+  for (const [what, model] of [["seen later", (t) => ({ roadEdges: t < 2.2 ? [] : edges(2) })], ["nearer now", (t) => ({ roadEdges: edges(t < 2.2 ? 6 : 2) })], ["a short line", () => ({ roadEdges: edges(2), laneLines: [...ASIDE.slice(0, 3).map(line), short] })]]) {
+    let line_ = -9, road = -9, held = 0;
+    both(6, { v: 12, told: () => null, car: (t) => ({ rightBlinker: t > 1.8 }), model: (t) => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, 0.95, 0.6], roadEdgeStds: [0.1, 0.1], ...model(t) }),
+      each: (pretty, _view, t) => { if (t < 3.7) return; held++; line_ = Math.max(line_, ...pretty.lanes.filter((l) => l.opacity > 0.05).map((l) => lateralAt(l.points, 10))); road = Math.max(road, lateralAt(pretty.rightEdge, 10)); } });
+    assert.ok(held > 100 && line_ < 2 && road < 2.5, `${what}: a line at ${line_} m, the road to ${road} m`);
+  }
+});
+
+test("a line that comes back while the signal is on looks as it does now, not as it did when it went", () => {
+  for (const gone of [0.2, 1.1]) {
+    const kinds = (t) => [2, 2, t < 1.6 ? 2 : 1, 2]; let there = 0;
+    both(7, { v: 15, told: () => null, types: kinds, car: (t) => ({ rightBlinker: t > 2 }), model: (t) => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, t > 1.5 && t < 1.9 + gone ? 0.05 : 0.95, 0.05] }),
+      each: (pretty, view, t) => { if (t < 5) return; there++;
+        assert.equal(view.road.lines.tracks.find((o) => o.on && o.place === 1).looks.at(-1).style, "solid", `gone for ${gone} s`);
+        assert.equal(pretty.lanes.find((l) => l.opacity > 0.5 && lateralAt(l.points, 5) > 0).style, "solid", `in pretty mode, gone for ${gone} s`); } });
+    assert.ok(there > 50);
+  }
+});
+
+test("a kerb of which nothing says how sure the model is of it is none", () => {
+  for (const odd of [[NaN, NaN], []]) {
+    let most = 0;
+    drive(6, { v: 12, told: () => null, car: (t) => ({ rightBlinker: t > 1.5 }), model: (t) => ({ laneLines: ASIDE.map(line), laneLineProbs: [0.05, 0.95, 0.95, 0.05], roadEdges: [line(-4), line(4)], roadEdgeStds: Math.abs(t - 2) < 0.026 ? odd : [2, 2] }),
+      each: (view, t) => { if (t > 1) for (const rim of view.road.lines.rims) most = Math.max(most, rim.show); } });
+    assert.equal(most, 0, `${odd.length}`);
+  }
+});
+
+test("an older picture that comes right after a newer one does not turn the camera", () => {
+  const auto = new AutoView(); let most = 0;
+  drive(6, { v: 15, told: () => null, model: (t) => ({ timestampEof: (50 + t) * 1e9, position: line(0) }), also: (st, now, t) => { if (t > 2 && st.md) st.onModel({ laneLines: [-5.1, -1.7, 1.7, 5.1].map(line), laneLineProbs: [0.9, 0.9, 0.9, 0.9], roadEdges: [line(-8), line(8)], position: line((x) => 0.25 * x), timestampEof: (st.md.eof - 0.05) * 1e9 }, now); },
+    each: (view) => { auto.update({ kph: 54, reverse: false, width: 10.5, bend: 0, curve: curveAhead(view.way, view.speed, view.changing), speed: view.speed }, 1 / FPS); most = Math.max(most, Math.abs(auto.curve)); } });
+  assert.ok(most < 0.5 * Math.PI / 180, `${most * 180 / Math.PI} degrees`);
 });
 
 test("the lines are there again as soon as the model is, also when the signal came on meanwhile", () => {
