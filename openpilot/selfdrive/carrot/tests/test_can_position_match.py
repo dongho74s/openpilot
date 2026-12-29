@@ -86,6 +86,11 @@ def test_reads_logs_and_prints_no_payload(tmp_path, monkeypatch, capsys):
     folder.mkdir()
     (folder / 'qlog').write_bytes(b''.join(q))
     (folder / 'rlog').write_bytes(b''.join(r) + (r[0][:20] if block == 3 else b''))    # one cut off
+  # a busier drive from before the low-speed CAN was logged must not push the others out
+  old = tmp_path / '00000000--old--0'
+  old.mkdir()
+  (old / 'qlog').write_bytes(b''.join(out[0][0] * 3))
+  (old / 'rlog').write_bytes(b''.join(m for i, m in enumerate(out[0][1]) if i % 4 != 2))
   recording = tmp_path / '00000001--abc--4'
   recording.mkdir()
   (recording / 'rlog.lock').write_text('')
@@ -95,7 +100,8 @@ def test_reads_logs_and_prints_no_payload(tmp_path, monkeypatch, capsys):
   monkeypatch.setitem(sys.modules, 'openpilot.common.params', types.SimpleNamespace(
     Params=lambda: types.SimpleNamespace(get_bool=lambda _k: on[0])))
   M.main([])
-  text = capsys.readouterr().out
+  text, progress = capsys.readouterr()
+  assert '저속 CAN이 들어 있는 구간 4개' in progress and 'low: 주소 1개, 표본 1000개' in text
   assert '* low 0x10300123' in text and '표본 1000개' in text
   assert 'b1' not in text and 'b130' not in text
   on[0] = True

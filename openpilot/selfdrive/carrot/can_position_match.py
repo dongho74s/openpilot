@@ -173,7 +173,8 @@ def report(samples, found):
   for bus, count in sorted(Counter(bus for bus, _ in samples.rows).items()):
     ids = {a for b, a in samples.rows if b == bus}
     stock = '' if bus == 'low' else f', 순정 카메라 물체 {len(ids & CAMERA)}개, 순정 레이더 물체 {len(ids & RADAR)}개'
-    lines.append(f'{bus}: 주소 {count}개{stock}')
+    most = max(len(rows) for (b, _), rows in samples.rows.items() if b == bus)
+    lines.append(f'{bus}: 주소 {count}개, 표본 {most}개{stock}')
   for name, title in NAMES.items():
     rows = found[name]
     count = sum(map(likely, rows))
@@ -224,6 +225,23 @@ def busy_seconds(path, read_events):
   return n
 
 
+def has_low(path, read_events):
+  """B1 보드의 저속 CAN이 이 구간 앞 20초에 있는가. 2026-12-29 전의 주행에는 남아 있지 않다."""
+  from openpilot.selfdrive.carrot import b1_log
+  first = None
+  try:
+    for e in read_events(path):
+      if e.which() == b1_log.SERVICE and (got := b1_log.unpack(bytes(getattr(e, b1_log.SERVICE)))) and not got[0]:
+        return True
+      if e.which() == 'can':
+        first = first or e.logMonoTime
+        if e.logMonoTime - first > 20e9:
+          break
+  except Exception:
+    pass
+  return False
+
+
 def main(argv):
   from openpilot.common.params import Params
   from openpilot.selfdrive.carrot.tuning_advice.extract import REALDATA, read_events
@@ -249,7 +267,14 @@ def main(argv):
   for _, qlog, rlog in segments:
     parked()
     ranked.append((busy_seconds(qlog, read_events), rlog))
-  ranked = [r for r in sorted(ranked, reverse=True)[:count] if r[0] > 0]
+  ranked = [r for r in sorted(ranked, reverse=True) if r[0] > 0]
+  low = []
+  for r in ranked:
+    parked()
+    if len(low) < count and has_low(r[1], read_events):
+      low.append(r)
+  print(f'저속 CAN이 들어 있는 구간 {len(low)}개' + ('' if low else ': 없어서 고속 CAN만 봅니다'), file=sys.stderr, flush=True)
+  ranked = low or ranked[:count]
   samples = Samples()
   for i, (_, rlog) in enumerate(ranked):
     parked()
