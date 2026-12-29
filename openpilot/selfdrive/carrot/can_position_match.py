@@ -1,6 +1,7 @@
 """주행 로그의 CAN에 앞차 위치(거리·상대속도·좌우)나 사각지대가 실려 있는지, 주행 모델이 본 앞차와 맞춰 찾는다 (차 주인 요청, 2026-12-29).
 
 콤마에서 주차 중에: python -m openpilot.selfdrive.carrot.can_position_match [구간 수, 기본 20]
+GM 정의표에 있는 저속 CAN 신호만 바로 풀어 보기: … can_position_match known
 
 - 읽기만 한다. 차나 보드에 보내는 것이 없고, 주행이 시작되면 멈춘다.
 - 화면에는 주소·비트 자리·맞는 정도만 나온다. rlog에는 와이파이 암호와 차대번호도 있어 CAN 내용은 찍지 않는다.
@@ -186,6 +187,87 @@ def report(samples, found):
   return '\n'.join(lines)
 
 
+# ---- 정의를 아는 저속 CAN 신호 (opendbc gm_global_a_lowspeed_1818125.dbc). 끝 바이트는 보낸 장치라 보지 않는다 ----
+
+KNOWN = (   # 이름, 주소 앞부분, 바이트, 오른쪽으로 밀 비트, 마스크, 1칸, 견줄 것
+  ('앞차와의 거리 m (FlwDst)', 0x102340, 5, 0, 0xFF, 1.0, 'distance'),
+  ('차간 시간 초 (FlwTme)', 0x102340, 4, 0, 0x7F, 0.1, 'headway'),
+  ('앞차 표시 단계 (IndLvl)', 0x102340, 3, 0, 0x07, 1, 'distance'),
+  ('앞차 표시 (VehAhdIndRq)', 0x102200, 7, 4, 0x0F, 1, 'lead'),
+  ('왼쪽 사각지대', 0x1072C0, 0, 4, 1, 1, 'bsdL'),
+  ('오른쪽 사각지대', 0x107320, 0, 0, 1, 1, 'bsdR'),
+)
+
+
+class Known:
+  """띄엄띄엄 오는 신호라 다음 것이 올 때까지 마지막 값을 쓴다."""
+  def __init__(self):
+    self.frames, self.gaps, self.segments = Counter(), {}, {}
+    self.latest, self.pairs = {}, {k[0]: [] for k in KNOWN}
+
+  def new_block(self):
+    self.latest = {}
+
+  def frame(self, t, address, data, block):
+    head = address >> 8
+    if any(k[1] == head for k in KNOWN):
+      if head in self.latest:
+        self.gaps.setdefault(head, []).append(t - self.latest[head][0])
+      self.latest[head] = (t, bytes(data))
+      self.frames[head] += 1
+      self.segments.setdefault(head, set()).add(block)
+
+  def sample(self, v, lead, bsd_l, bsd_r):
+    truth = {'lead': lead is not None, 'bsdL': bsd_l, 'bsdR': bsd_r}
+    if lead:
+      truth['distance'] = lead[0]
+      if v > 3:
+        truth['headway'] = lead[0] / v
+    for name, head, byte, shift, mask, scale, against in KNOWN:
+      if against in truth and head in self.latest and len(self.latest[head][1]) > byte:
+        self.pairs[name].append(((self.latest[head][1][byte] >> shift & mask) * scale, float(truth[against])))
+
+  def report(self):
+    lines = []
+    for name, head, *_ in KNOWN:
+      where = f'[{name}] 0x{head:X}xx'
+      if not self.frames[head]:
+        lines.append(f'{where}: 이 차에 안 옴')
+        continue
+      gap = float(np.median(self.gaps[head])) if self.gaps.get(head) else float('nan')
+      lines.append(f'{where}: {self.frames[head]}번, {len(self.segments[head])}개 구간, 보통 {gap:.1f}초마다')
+      pairs = np.array(self.pairs[name]).reshape(-1, 2)
+      if not len(pairs):
+        continue
+      x, y = pairs.T
+      common = ', '.join(f'{value:g}({n * 100 // len(x)}%)' for value, n in Counter(x.tolist()).most_common(4))
+      lines.append(f'    표본 {len(x)}개, 값 {x.min():g}~{x.max():g}, 많은 값 {common}, 맞는 정도 {corr(x, y):.2f}')
+      live = (x > 0) & (x < x.max())
+      if name.endswith(('(FlwDst)', '(FlwTme)')) and live.sum() > 50:
+        lines.append(f'    0과 최댓값 빼고 {int(live.sum())}개: 맞는 정도 {corr(x[live], y[live]):.2f}, '
+                     + f'차이 가운데값 {np.median(np.abs(x[live] - y[live])):.1f}')
+    return '\n'.join(lines)
+
+
+def feed_known(known, events, block):
+  from openpilot.selfdrive.carrot import b1_log
+  known.new_block()
+  v, left, right, count = 0.0, False, False, 0
+  for e in events:
+    which = e.which()
+    if which == b1_log.SERVICE:
+      if got := b1_log.unpack(bytes(getattr(e, which))):     # 처음 한 번 오는 전체 값도 쓴다
+        for f in got[1]:
+          known.frame(e.logMonoTime * 1e-9, f.address, f.data, block)
+    elif which == 'carState':
+      v, left, right = e.carState.vEgo, e.carState.leftBlindspot, e.carState.rightBlindspot
+    elif which == 'radarState':
+      count += 1
+      if count % 4 == 0:
+        lead = e.radarState.leadOne
+        known.sample(v, (lead.dRel, lead.vRel, lead.yRel) if lead.status else None, left, right)
+
+
 # ---- 콤마의 로그 ----
 
 def feed(samples, events, block):
@@ -245,6 +327,8 @@ def has_low(path, read_events):
 def main(argv):
   from openpilot.common.params import Params
   from openpilot.selfdrive.carrot.tuning_advice.extract import REALDATA, read_events
+  only_known = argv[:1] == ['known']
+  argv = argv[only_known:]
   count = int(argv[0]) if argv else 20
   params = Params()
 
@@ -275,14 +359,20 @@ def main(argv):
       low.append(r)
   print(f'저속 CAN이 들어 있는 구간 {len(low)}개' + ('' if low else ': 없어서 고속 CAN만 봅니다'), file=sys.stderr, flush=True)
   ranked = low or ranked[:count]
-  samples = Samples()
+  samples, known = Samples(), Known()
   for i, (_, rlog) in enumerate(ranked):
     parked()
     print(f'읽는 중 {i + 1}/{len(ranked)}', file=sys.stderr, flush=True)
     try:
-      feed(samples, read_events(rlog), i)
+      if only_known:
+        feed_known(known, read_events(rlog), i)
+      else:
+        feed(samples, read_events(rlog), i)
     except Exception as error:      # 전원이 끊겨 잘린 로그: 앞부분은 쓴다
       print(f'  끝이 잘린 구간({type(error).__name__})', file=sys.stderr)
+  if only_known:
+    print(known.report())
+    return
   if len(samples.t) < MIN_ROWS:
     raise SystemExit('앞차를 따라 달린 로그가 모자랍니다.')
   print('맞춰 보는 중… 몇 분 걸릴 수 있습니다', file=sys.stderr, flush=True)

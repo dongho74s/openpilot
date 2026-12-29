@@ -104,6 +104,8 @@ def test_reads_logs_and_prints_no_payload(tmp_path, monkeypatch, capsys):
   assert '저속 CAN이 들어 있는 구간 4개' in progress and 'low: 주소 1개, 표본 1000개' in text
   assert '* low 0x10300123' in text and '표본 1000개' in text
   assert 'b1' not in text and 'b130' not in text
+  M.main(['known'])
+  assert '0x102340xx: 이 차에 안 옴' in capsys.readouterr().out
   on[0] = True
   with pytest.raises(SystemExit):
     M.main([])
@@ -111,3 +113,30 @@ def test_reads_logs_and_prints_no_payload(tmp_path, monkeypatch, capsys):
 
 def test_still_values_do_not_match():
   assert M.corr(np.ones(5), np.arange(5.0)) == 0.0
+
+
+def test_known_signals_sent_only_now_and_then():
+  """The DBC's places, and frames 5 s apart: the last value holds."""
+  import re
+  from pathlib import Path
+  dbc = (Path(M.__file__).parents[3] / 'opendbc_repo/opendbc/dbc/gm_global_a_lowspeed_1818125.dbc').read_text(errors='replace')
+  for signal, message, head, byte, shift, mask in (
+      ('VADIR_FlwDst', 'FCA_VisionBased_Info_LS', *M.KNOWN[0][1:5]), ('VADIR_FlwTme', 'FCA_VisionBased_Info_LS', *M.KNOWN[1][1:5]),
+      ('FOAI_VehAhdIndRq', 'ACC_YawRate_Information_LS', *M.KNOWN[3][1:5]),
+      ('LftLnChgThrt', 'Side_Blind_Zone_Alert_Status', *M.KNOWN[4][1:5]), ('RgtLnChgThrt', 'Lane_Change_Threat_LS', *M.KNOWN[5][1:5])):
+    ident, body = re.search(rf'BO_ (\d+) {message}: (.*?)\n\n', dbc, re.S).groups()
+    assert (int(ident) & 0xFFFFFF) >> 8 == head & 0xFFFF, signal
+    start, size = map(int, re.search(rf' {signal} : (\d+)\|(\d+)@0', body).groups())
+    assert (start // 8, start % 8 - size + 1, (1 << size) - 1) == (byte, shift, mask), signal
+  known, distance = M.Known(), 30.0
+  for i in range(3000):
+    distance = 30 + 20 * np.sin(i / 300)
+    lit = i // 200 % 2 == 1
+    if i % 25 == 0:
+      known.frame(i * 0.2, 0x10234058, bytes([0, 0, 0, 2, 15, round(distance)]), 0)
+    if i % 200 == 0:
+      known.frame(i * 0.2, 0x1072C0B9, bytes([16 if lit else 0, 0]), 0)
+    known.sample(15.0, (distance, 0, 0), lit, False)
+  text = known.report()
+  assert '보통 5.0초마다' in text and re.search(r'왼쪽 사각지대.*\n.*맞는 정도 1.00', text)
+  assert float(re.search(r'차이 가운데값 (\S+)', text)[1]) < 3
