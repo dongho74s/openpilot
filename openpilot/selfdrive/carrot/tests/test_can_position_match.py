@@ -140,3 +140,19 @@ def test_known_signals_sent_only_now_and_then():
   text = known.report()
   assert '보통 5.0초마다' in text and re.search(r'왼쪽 사각지대.*\n.*맞는 정도 1.00', text)
   assert float(re.search(r'차이 가운데값 (\S+)', text)[1]) < 3
+
+
+def test_known_distance_is_compared_when_it_was_sent():
+  """A batch arrives up to a second late: each frame counts at the board's own time."""
+  from openpilot.selfdrive.carrot.b1_can import Frame
+  known = M.Known()
+  known.new_block()
+  for i in range(1200):       # closing at 5 m/s, then away
+    t = i * 0.05
+    known.model.append((t, 10.0, 50 - 5 * (t % 8)))
+  for start in range(2, 58, 2):
+    known.batch(start + 1.0, [Frame(0x10234058, bytes([0, 0, 0, 1, 20, round(50 - 5 * (start % 8))]), True, False, 1, start * 1000),
+                              Frame(0x10220040, bytes(8), True, False, 2, start * 1000 + 1000)], 0)
+  known.end_block()
+  text = known.report()
+  assert '28개, 맞는 정도 1.00, 차이 가운데값 0.0 m' in text and '묶음이 덮은 시간 47%' in text and '40/40/36/2' in text

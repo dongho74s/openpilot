@@ -204,9 +204,33 @@ class Known:
   def __init__(self):
     self.frames, self.gaps, self.segments = Counter(), {}, {}
     self.latest, self.pairs = {}, {k[0]: [] for k in KNOWN}
+    self.model, self.sent = [], []       # 이 구간: (초, 속도, 앞차 거리), (초, 순정이 잰 거리, 차간 시간)
+    self.arrived = []                    # 온 순간끼리: (순정 거리, 모델 거리, 속도 km/h, 차간 시간)
+    self.total, self.covered, self.seconds = 0, 0.0, 0.0
 
   def new_block(self):
     self.latest = {}
+
+  def batch(self, t, frames, block):
+    """한 번에 묶어 온 프레임들. 보드 시각으로 실제로 온 때를 되짚는다."""
+    ages = [(frames[-1].board_ms - f.board_ms & 0xFFFFFFFF) / 1000 for f in frames]
+    self.total += len(frames)
+    self.covered += ages[0] if ages[0] < 10 else 0.0
+    for f, age in zip(frames, ages, strict=True):
+      if age < 10:
+        self.frame(t - age, f.address, f.data, block)
+        if f.address >> 8 == KNOWN[0][1] and len(f.data) > 5:
+          self.sent.append((t - age, f.data[5], (f.data[4] & 0x7F) / 10))
+
+  def end_block(self):
+    if self.model:
+      times = np.array([m[0] for m in self.model])
+      self.seconds += times[-1] - times[0]
+      for t, distance, headway in self.sent:
+        i = int(np.abs(times - t).argmin())
+        if abs(times[i] - t) < 0.3:
+          self.arrived.append((distance, self.model[i][2], self.model[i][1] * 3.6, headway))
+    self.model, self.sent = [], []
 
   def frame(self, t, address, data, block):
     head = address >> 8
@@ -246,6 +270,15 @@ class Known:
       if name.endswith(('(FlwDst)', '(FlwTme)')) and live.sum() > 50:
         lines.append(f'    0과 최댓값 빼고 {int(live.sum())}개: 맞는 정도 {corr(x[live], y[live]):.2f}, '
                      + f'차이 가운데값 {np.median(np.abs(x[live] - y[live])):.1f}')
+    if self.seconds:
+      lines.append(f'[전송] 저속 CAN 초당 {self.total / self.seconds:.0f}개, 묶음이 덮은 시간 {self.covered * 100 / self.seconds:.0f}%')
+    both = np.array([(d, m, v) for d, m, v, _ in self.arrived if d and m is not None], float).reshape(-1, 3)
+    if len(both) > 5:
+      gap = both[:, 0] - both[:, 1]
+      lines.append(f'[온 순간끼리 비교] {len(both)}개, 맞는 정도 {corr(both[:, 0], both[:, 1]):.2f}, 차이 가운데값 {np.median(np.abs(gap)):.1f} m, '
+                   + f'치우침 {np.median(gap):+.1f} m')
+    lines.append('순정 거리/모델 거리/속도/차간 시간:')
+    lines.append(' '.join(f"{d}/{'-' if m is None else f'{m:.0f}'}/{v:.0f}/{h:g}" for d, m, v, h in self.arrived))
     return '\n'.join(lines)
 
 
@@ -257,14 +290,18 @@ def feed_known(known, events, block):
     which = e.which()
     if which == b1_log.SERVICE:
       if got := b1_log.unpack(bytes(getattr(e, which))):     # 처음 한 번 오는 전체 값도 쓴다
-        for f in got[1]:
-          known.frame(e.logMonoTime * 1e-9, f.address, f.data, block)
+        if got[0]:
+          for f in got[1]:
+            known.frame(e.logMonoTime * 1e-9, f.address, f.data, block)
+        elif got[1]:
+          known.batch(e.logMonoTime * 1e-9, got[1], block)
     elif which == 'carState':
       v, left, right = e.carState.vEgo, e.carState.leftBlindspot, e.carState.rightBlindspot
     elif which == 'radarState':
       count += 1
+      lead = e.radarState.leadOne
+      known.model.append((e.logMonoTime * 1e-9, v, lead.dRel if lead.status else None))
       if count % 4 == 0:
-        lead = e.radarState.leadOne
         known.sample(v, (lead.dRel, lead.vRel, lead.yRel) if lead.status else None, left, right)
 
 
@@ -370,6 +407,7 @@ def main(argv):
         feed(samples, read_events(rlog), i)
     except Exception as error:      # 전원이 끊겨 잘린 로그: 앞부분은 쓴다
       print(f'  끝이 잘린 구간({type(error).__name__})', file=sys.stderr)
+    known.end_block()
   if only_known:
     print(known.report())
     return
