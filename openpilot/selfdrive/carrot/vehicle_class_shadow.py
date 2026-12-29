@@ -43,15 +43,25 @@ COCO_LABEL = {0: 'person', 1: 'bicycle', 2: 'car', 3: 'motorcycle', 5: 'bus', 7:
 # Calibration pitch/roll are ignored; matching tolerance absorbs them.
 FOCAL_FRAC = 2648.0 / 1928.0
 WIDTH_M = {'car': 1.8, 'truck': 2.45, 'moto': 0.8, 'ped': 0.6}
-LENGTH_M = {'car': 4.5, 'truck': 8.0, 'moto': 2.0, 'ped': 0.3}
+LENGTH_M = {'car': 4.5, 'truck': 6.0, 'moto': 2.0, 'ped': 0.3}
+OVERHANG_M = {'car': 0.8, 'truck': 1.2, 'moto': 0.3, 'ped': 0.0}   # the box ends at the wheels, the car this much nearer
 # Road camera frame width -> focal length / width (common.transformations.camera)
 FOCAL_FRACS = {1928: 2648.0 / 1928.0, 1344: 1141.5 / 1344.0}
 CAMERA_HEIGHT_M = 1.22
+# camera.py's 567 px is "probably wrong": laid over the road camera's picture the wide one (ar_ox) fits at 1/4.3 of its
+# scale in 67 of 67 pairs of comma10k, 616 px. os04c10 has the same optics at 3/4 there; it was not measured.
+WIDE_FOCAL_FRACS = {1928: 616.0 / 1928.0, 1344: 462.0 / 1344.0}
+WHOLE = (0.0, 0.0, 1.0)            # left, top, size of the part looked at, as fractions of the picture
+WIDE_PART = (0.15, 0.12, 0.7)      # some 47 degrees to each side; in the whole picture cars are too small to be found
 PLACE_MIN_M = 4.5   # nearer, or wider in the picture, is our own hood: the detector takes it for a car at times
+WIDE_MIN_M = 2.5    # the wide camera sees the road, and a car beside our nose, from here on
 PLACE_MAX_W = 0.7
 PLACE_MAX_M = 90.0
 GROUND_NEAR, GROUND_FAR = 0.055, 0.02   # slope down to the wheels: ranged by the ground above, by the width below
-EDGE = 0.005                            # a box this near the frame's side is cut off there
+EDGE = 0.02                             # a box this near the frame's side is cut off there (it may end a little before)
+# The road camera sees 3.5 m to the side at 6 m: cars right ahead in the next lanes are cut off or missing. Standing
+# and driving slowly the wide camera takes every other picture.
+SLOW_ON_MPS, SLOW_OFF_MPS = 20 / 3.6, 30 / 3.6
 
 
 def requested(directory=DIRECTORY):
@@ -66,6 +76,10 @@ def validate_artifact(directory=DIRECTORY):
   if hashlib.sha256(path.read_bytes()).hexdigest() != MODEL_SHA256:
     raise ValueError('vehicle-class ONNX checksum mismatch')
   return path
+
+
+def is_slow(was, speed):
+  return speed < (SLOW_OFF_MPS if was else SLOW_ON_MPS)
 
 
 def next_delay(work_wall, work_cpu):
@@ -131,14 +145,26 @@ def decode_yolox(out, img_w, img_h, size=INPUT_SIZE, conf_min=CONF_MIN, rows=Non
   return kept[:12]
 
 
-def place(d, img_w, img_h, rpy=None, height=None):
+def cut_sides(d, part=WHOLE):
+  """Whether the box ends at the left and right side of the part of the picture that was looked at."""
+  return d['cx'] - d['w'] / 2 < part[0] + EDGE * part[2], d['cx'] + d['w'] / 2 > part[0] + (1 - EDGE) * part[2]
+
+
+def in_picture(d, part):
+  """A detection in part of the picture, as fractions of the whole."""
+  left, top, size = part
+  return {**d, 'cx': left + d['cx'] * size, 'cy': top + d['cy'] * size, 'w': d['w'] * size, 'h': d['h'] * size,
+          'bottom': top + d['bottom'] * size}
+
+
+def place(d, img_w, img_h, rpy=None, height=None, wide=False, part=WHOLE):
   """Estimated (forward, right-positive lateral) metres from the camera of a detection's rear, or None.
 
   Near cars are ranged by where the box meets the road (camera height and calibration, flat road), far ones by
   how wide they look, where a small pitch error or hill would move the ground point by tens of metres. The side
   a car in the next lane shows us is allowed for in its width.
   """
-  frac = FOCAL_FRACS.get(img_w)
+  frac = (WIDE_FOCAL_FRACS if wide else FOCAL_FRACS).get(img_w)
   kind = d.get('voted_kind') or d['kind']
   if frac is None or kind not in WIDTH_M:
     return None
@@ -151,8 +177,8 @@ def place(d, img_w, img_h, rpy=None, height=None):
     x, z = x * math.cos(pitch) - z * math.sin(pitch), x * math.sin(pitch) + z * math.cos(pitch)
     return y / x, z / x
   left_u, right_u = d['cx'] - d['w'] / 2, d['cx'] + d['w'] / 2
-  cut_left, cut_right = left_u < EDGE, right_u > 1 - EDGE
-  if cut_left and cut_right or d['w'] > PLACE_MAX_W:
+  cut_left, cut_right = cut_sides(d, part)
+  if cut_left and cut_right or d['w'] > PLACE_MAX_W * part[2]:
     return None
   left, right = ray(left_u, d['bottom'])[0], ray(right_u, d['bottom'])[0]
   down = ray(d['cx'], d['bottom'])[1]
@@ -166,9 +192,9 @@ def place(d, img_w, img_h, rpy=None, height=None):
   for _ in range(4):
     seen = width + max(0.0, outer * by_width - width) * length / (by_width + length)
     by_width = seen / max(1e-4, outer - inner)
-  if d['bottom'] > 1 - EDGE:   # the wheels are below the picture
+  if d['bottom'] > part[1] + (1 - EDGE) * part[2]:   # the wheels are below the picture
     down = 0.0
-  ground = (height or CAMERA_HEIGHT_M) / down if down > GROUND_FAR else None
+  ground = (height or CAMERA_HEIGHT_M) / down - OVERHANG_M[kind] if down > GROUND_FAR else None
   if cut:
     if ground is None:
       return None
@@ -178,23 +204,27 @@ def place(d, img_w, img_h, rpy=None, height=None):
     trust = 0.0 if ground is None else min(1.0, (down - GROUND_FAR) / (GROUND_NEAR - GROUND_FAR))
     forward = by_width if ground is None else 1.0 / (trust / ground + (1.0 - trust) / by_width)
     lateral = outer * forward - width / 2
-  if not PLACE_MIN_M < forward <= PLACE_MAX_M:
+  if not (WIDE_MIN_M if wide else PLACE_MIN_M) < forward <= PLACE_MAX_M:
     return None
   return forward, side * lateral
 
 
 def calibration(sm):
-  """(rpy, camera height) from liveCalibration, or the defaults until it is calibrated."""
+  """(rpy, camera height, the wide camera's rpy) from liveCalibration, or the defaults until it is calibrated."""
   try:
     calib = sm['liveCalibration']
     if not sm.seen['liveCalibration'] or str(calib.calStatus) != 'calibrated':
-      return None, None
+      return None, None, None
     rpy, height = [float(v) for v in calib.rpyCalib], [float(v) for v in calib.height]
+    turned = [float(v) for v in calib.wideFromDeviceEuler]
   except (KeyError, AttributeError, TypeError, ValueError):
-    return None, None
+    return None, None, None
   if len(rpy) != 3 or not all(math.isfinite(v) and abs(v) < 0.3 for v in rpy):
     rpy = None
-  return rpy, height[0] if height and 0.8 < height[0] < 2.5 else None
+  wide = rpy   # the two cameras' small angles add up
+  if rpy is not None and len(turned) == 3 and all(math.isfinite(v) and abs(v) < 0.2 for v in turned):
+    wide = [a + b for a, b in zip(rpy, turned, strict=True)]
+  return rpy, height[0] if height and 0.8 < height[0] < 2.5 else None, wide
 
 
 class KindTracker:
@@ -204,7 +234,7 @@ class KindTracker:
   sightings; 'car' is the safe default and needs no confirmation to fall
   back to after the track is lost (expiry drops the track entirely).
   """
-  def __init__(self, max_age_s=3.5):   # a comma takes 1 to 3 s from picture to picture
+  def __init__(self, max_age_s=6.0):   # a comma takes 1 to 3 s from picture to picture, twice that with two cameras
     self.tracks = {}   # id -> {cx,bottom,kind,pending,pending_n,last,conf}
     self.next_id = 1
     self.max_age_s = max_age_s
@@ -263,7 +293,7 @@ def match_kind(dets, forward, lateral):
   return best
 
 
-def small_rgb(data, width, height, stride, uv_offset):
+def small_rgb(data, width, height, stride, uv_offset, part=WHOLE):
   """The camera's NV12 frame as RGB at the network's scale: shrunk first, so only 1/10 of the pixels are converted.
   BT.601 limited range, as signal_color_shadow.rgb_from_nv12."""
   import cv2
@@ -276,8 +306,10 @@ def small_rgb(data, width, height, stride, uv_offset):
     raise ValueError('truncated NV12 buffer')
   s = INPUT_SIZE / max(width, height)
   size = (int(width * s), int(height * s))
-  y = cv2.resize(raw[:height * stride].reshape(height, stride)[:, :width], size)
-  uv = cv2.resize(raw[uv_offset:end].reshape(height // 2, stride // 2, 2)[:, :width // 2], size)
+  x0, y0 = 2 * int(part[0] * width / 2), 2 * int(part[1] * height / 2)
+  x1, y1 = x0 + 2 * int(part[2] * width / 2), y0 + 2 * int(part[2] * height / 2)
+  y = cv2.resize(raw[:height * stride].reshape(height, stride)[y0:y1, x0:x1], size)
+  uv = cv2.resize(raw[uv_offset:end].reshape(height // 2, stride // 2, 2)[y0 // 2:y1 // 2, x0 // 2:x1 // 2], size)
   y = (y.astype(np.float32) - 16) * (298 / 256)
   u, v = uv[..., 0].astype(np.float32) - 128, uv[..., 1].astype(np.float32) - 128
   rgb = np.stack((y + v * (409 / 256), y - u * (100 / 256) - v * (208 / 256), y + u * (516 / 256)), axis=2)
@@ -316,41 +348,57 @@ def run(directory=DIRECTORY, duration=None):
     from msgq.visionipc import VisionIpcClient, VisionStreamType
     from openpilot.cereal import messaging
     from openpilot.common.swaglog import cloudlog
-    sm = messaging.SubMaster(['liveCalibration'])
+    sm = messaging.SubMaster(['liveCalibration', 'carState'])
     net = cv2.dnn.readNetFromONNX(str(validate_artifact(directory)))
     net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
     net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
-    client = VisionIpcClient('camerad', VisionStreamType.VISION_STREAM_ROAD, True)
-    tracker = KindTracker()
-    start, previous_id, last_log = time.monotonic(), None, 0.0
+    clients = {'road': VisionIpcClient('camerad', VisionStreamType.VISION_STREAM_ROAD, True),
+               'wide': VisionIpcClient('camerad', VisionStreamType.VISION_STREAM_WIDE_ROAD, True)}
+    trackers = {name: KindTracker() for name in clients}
+    start, previous, last_log = time.monotonic(), {}, dict.fromkeys(clients, 0.0)
+    slow, camera = False, 'road'
     cloudlog.event('vehicleClassShadowLoaded', model_sha256=MODEL_SHA256, max_hz=2,
-                   target_cpu_duty=0.33, stream='road', display_only=True)
+                   target_cpu_duty=0.33, stream='road+wide', display_only=True)
     while requested(directory) and (duration is None or time.monotonic() - start < duration):
+      sm.update(0)
+      slow = is_slow(slow, sm['carState'].vEgo) if sm.seen['carState'] else False
+      if not slow:
+        camera = 'road'
+      client = clients[camera]
       if not client.is_connected() and not client.connect(False):
+        if camera == 'wide':
+          camera = 'road'   # no wide camera: the road camera alone
+          time.sleep(0.5)
+          continue
         time.sleep(1)
         continue
       frame = client.recv(timeout_ms=100)
-      if frame is None or int(client.frame_id) == previous_id:
+      if frame is None or int(client.frame_id) == previous.get(camera):
+        camera = 'road'
         time.sleep(0.05)
         continue
-      previous_id = int(client.frame_id)
+      previous_id = previous[camera] = int(client.frame_id)
       eof = int(client.timestamp_eof)
       if not 0 <= (time.monotonic_ns() - eof) / 1e6 <= 300:
         time.sleep(0.5)   # stale input: skip, never chase old frames
         continue
       work_start, cpu_start = time.monotonic(), time.process_time()
-      small = small_rgb(frame.data, frame.width, frame.height, frame.stride, frame.uv_offset)
-      dets = tracker.update(detect(net, small, frame.width, frame.height), time.monotonic())
-      sm.update(0)
-      rpy, height = calibration(sm)
+      wide = camera == 'wide'
+      part = WIDE_PART if wide else WHOLE
+      small = small_rgb(frame.data, frame.width, frame.height, frame.stride, frame.uv_offset, part)
+      found = [in_picture(d, part) for d in detect(net, small, frame.width, frame.height)]
+      dets = trackers[camera].update(found, time.monotonic())
+      rpy, height, wide_rpy = calibration(sm)
       for d in dets:
-        spot = place(d, frame.width, frame.height, rpy, height)
+        spot = place(d, frame.width, frame.height, wide_rpy if wide else rpy, height, wide, part)
+        d['cut'] = any(cut_sides(d, part))
         if spot is not None:
           d['forward'], d['lateral'] = spot
       elapsed, cpu = time.monotonic() - work_start, time.process_time() - cpu_start
       record = {'mode': 'display_only', 'model_sha256': MODEL_SHA256,
                 'frame_id': previous_id, 'timestamp_eof': eof,
-                'focal_frac': FOCAL_FRACS.get(frame.width, FOCAL_FRAC),
+                'focal_frac': (WIDE_FOCAL_FRACS if wide else FOCAL_FRACS).get(frame.width, FOCAL_FRAC),
+                'camera': camera, 'both_cameras': slow,
                 'recorded_monotonic_ns': time.monotonic_ns(),
                 'work_ms': elapsed * 1000, 'cpu_ms': cpu * 1000,
                 'detections': [{k: (round(v, 4) if isinstance(v, float) else v)
@@ -358,9 +406,11 @@ def run(directory=DIRECTORY, duration=None):
       temporary = directory / 'latest.tmp'
       temporary.write_text(json.dumps(record))
       temporary.replace(directory / 'latest.json')
-      if time.monotonic() - last_log >= 10:
-        last_log = time.monotonic()
+      if time.monotonic() - last_log[camera] >= 10:
+        last_log[camera] = time.monotonic()
         cloudlog.event('vehicleClassShadow', **record)
+      if slow:
+        camera = 'road' if wide else 'wide'
       time.sleep(next_delay(elapsed, cpu))
 
 

@@ -14,24 +14,25 @@ from cluster_camera_cars import CameraCars, KEEP_NS
 from cluster_models import DetectedVehicle
 from cluster_scene import detected_vehicles_with_camera_kinds
 from openpilot.selfdrive.carrot.tests.test_cluster_layout2 import base_state
-from openpilot.selfdrive.carrot.vehicle_class_shadow import FOCAL_FRACS, KindTracker, LENGTH_M, WIDTH_M, place
+from openpilot.selfdrive.carrot.vehicle_class_shadow import (
+  FOCAL_FRACS, LENGTH_M, OVERHANG_M, WHOLE, WIDE_FOCAL_FRACS, WIDE_PART, WIDTH_M, KindTracker, place)
 
 S = 1_000_000_000
 CAMERAS = ((1928, 1208), (1344, 760))
 
 
-def box(forward, lateral, size, pitch=0.0, yaw=0.0, height=1.22, kind="car"):
-  """The box a car would have, from the corners of its body; the forward transform of place()."""
+def box(forward, lateral, size, pitch=0.0, yaw=0.0, height=1.22, kind="car", wide=False, part=WHOLE):
+  """The box a car would have, from the corners of its body and its wheels; the forward transform of place()."""
   w, h = size
-  frac, half, us, vs = FOCAL_FRACS[w], WIDTH_M[kind] / 2, [], []
-  for x in (forward, forward + LENGTH_M[kind]):
+  frac, half, us, vs = (WIDE_FOCAL_FRACS if wide else FOCAL_FRACS)[w], WIDTH_M[kind] / 2, [], []
+  for x, low in ((forward, height - 0.35), (forward + OVERHANG_M[kind], height), (forward + LENGTH_M[kind], height - 0.35)):
     for y in (lateral - half, lateral + half):
-      for z in (height, height - 1.5):
+      for z in (low, height - 1.5):
         a, c = x * math.cos(pitch) + z * math.sin(pitch), z * math.cos(pitch) - x * math.sin(pitch)
         a, b = a * math.cos(yaw) - y * math.sin(yaw), a * math.sin(yaw) + y * math.cos(yaw)
         us.append(0.5 + frac * b / a)
         vs.append(0.5 + frac * c / a * w / h)
-  l, r, b = max(0.0, min(us)), min(1.0, max(us)), min(1.0, max(vs))
+  l, r, b = max(part[0], min(us)), min(part[0] + part[2], max(us)), min(part[1] + part[2], max(vs))
   return {"kind": kind, "cx": (l + r) / 2, "w": r - l, "bottom": b}
 
 
@@ -178,3 +179,60 @@ def test_any_other_lead_stays_where_it_is(case):
   """While driving, seen by a radar, with only next-lane cars about, or with a car in the picture at its place."""
   _objects, vehicles = car_park(**case)
   assert vehicles[0].longitudinal_m == 14.1 and len(vehicles) == 2
+
+
+@pytest.mark.parametrize("size", CAMERAS)
+@pytest.mark.parametrize("forward,lateral", [(6, -3.3), (6, 3.3), (5, -3.3), (8, 6.5), (12, -3.5), (20, 3.5)])
+def test_the_wide_camera_finds_the_car_beside_the_lead(size, forward, lateral):
+  d = box(forward, lateral, size, 0.02, 0.01, wide=True, part=WIDE_PART)
+  x, y = place(d, *size, (0.0, 0.02, 0.01), 1.22, True, WIDE_PART)
+  assert x == pytest.approx(forward, abs=max(1.0, 0.08 * forward))
+  assert y == pytest.approx(lateral, abs=1.0)
+
+
+@pytest.mark.parametrize("inside", [0.0, 0.006, 0.012])
+def test_a_truck_cut_off_beside_us_is_not_the_lead(inside):
+  """At a red light on 2026-12-29 the lead was drawn as the truck in the next lane, and that lane empty: the box ended
+  a little inside the picture, was taken for whole, and came out 1.7 m to the side."""
+  d = box(5, -3.3, CAMERAS[1], kind="truck")
+  right = d["cx"] + d["w"] / 2
+  d.update(cx=(inside + right) / 2, w=right - inside)
+  forward, lateral = place(d, *CAMERAS[1])
+  ahead = DetectedVehicle("L1", 4.8, 0.0, source="radarState", primary=True, absolute_speed_kph=0.0)
+  cars = CameraCars()
+  for t in (10, 11.5):
+    objects, vehicles = cars.around(record(t, (1, "truck", forward - 1.52, lateral)), int(t * S), 0.0, (ahead,))
+  drawn = {c.lead: c for c in L2.car_candidates(
+    base_state(speed_kph=0.0, detected_vehicles=vehicles, radar_points=(), camera_objects=objects))}
+  assert (drawn[True].kind, drawn[True].lateral_m) == ("car", 0.0)
+  assert drawn[False].kind == "truck" and -5.5 < drawn[False].lateral_m < -2.4
+
+
+def two_cameras(t, camera, *cars):
+  return {**record(t, *cars), "camera": camera, "both_cameras": True}
+
+
+def test_two_cameras_in_turn():
+  """Each every 3 s: nothing blinks, a car both see is drawn once, near us where the wide one has it, and the road
+  camera's pictures without the car beside us do not take it away."""
+  cars, seen = CameraCars(), []
+  beside, ahead = (4.5, -3.3), (25.0, 3.5)
+  for i in range(300):
+    t = 100 + i / 10
+    n = i // 15
+    r = (two_cameras(100 + n * 1.5, "wide", (1, "car", *beside), (2, "car", 23.0, 3.3)) if n % 2 else
+         two_cameras(100 + n * 1.5, "road", (1, "car", *ahead)))
+    seen.append(cars.update(r, int(t * S), 0.0))
+  first = next(i for i, o in enumerate(seen) if len(o) == 2)
+  assert first < 70
+  assert all(len(o) == 2 for o in seen[first:])
+  assert sorted(round(o.forward_m, 1) for o in seen[-1]) == [4.5, 25.0]
+
+
+def test_the_wide_cameras_cars_go_when_we_drive_off():
+  cars = CameraCars()
+  for t in (10, 13):
+    cars.update(two_cameras(t, "wide", (1, "car", 4.5, -3.3)), t * S, 2.0)
+  assert len(cars.update(None, 13 * S, 2.0)) == 1
+  cars.update({**record(14), "camera": "road"}, 14 * S, 9.0)
+  assert cars.update({**record(15), "camera": "road"}, 15 * S, 9.0) == ()

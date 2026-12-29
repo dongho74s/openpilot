@@ -52,7 +52,7 @@ def test_voting_needs_two_sightings_and_expires():
   assert tr.update([det('truck')], 0)[0]['voted_kind'] == 'car'      # first sighting: still car
   assert tr.update([det('truck')], 0.5)[0]['voted_kind'] == 'truck'  # second: switch
   assert tr.update([det('car')], 1.0)[0]['voted_kind'] == 'truck'    # one car does not flip back
-  assert tr.update([det('moto')], 5.0)[0]['voted_kind'] == 'car'     # expired track starts over
+  assert tr.update([det('moto')], 9.0)[0]['voted_kind'] == 'car'     # expired track starts over
 
 
 def test_match_by_bearing_and_width():
@@ -94,3 +94,104 @@ def test_small_rgb_keeps_places_and_colours():
   assert small.shape == (235, 416, 3)
   assert small[60, 100].max() < 5 and small[60, 400].max() < 5
   assert small[200, 400][0] > 240 and small[200, 400][1:].max() < 15
+
+
+def test_part_of_the_picture():
+  import pytest
+  pytest.importorskip('cv2')
+  from openpilot.selfdrive.carrot.vehicle_class_shadow import WIDE_PART, in_picture
+  w, h = 1344, 760
+  y, uv = np.full((h, w), 16, np.uint8), np.full((h // 2, w), 128, np.uint8)
+  y[300:400, 400:500] = 235
+  small = small_rgb(np.concatenate((y, uv)).tobytes(), w, h, w, w * h, WIDE_PART)
+  rows, cols = np.nonzero(small[..., 0] > 128)
+  d = in_picture({'cx': (cols.min() + cols.max() + 1) / 2 / 416, 'cy': 0, 'w': np.ptp(cols) / 416, 'h': 0,
+                  'bottom': (rows.max() + 1) / small.shape[0]}, WIDE_PART)
+  assert d['cx'] == pytest.approx(450 / w, abs=0.004) and d['w'] == pytest.approx(100 / w, abs=0.005)
+  assert d['bottom'] == pytest.approx(400 / h, abs=0.006)
+
+
+def test_wide_camera_while_slow():
+  from openpilot.selfdrive.carrot.vehicle_class_shadow import is_slow
+  assert is_slow(False, 0) and is_slow(True, 25 / 3.6)
+  assert not is_slow(False, 25 / 3.6) and not is_slow(True, 31 / 3.6)
+
+
+def test_worker_takes_the_cameras_in_turn(tmp_path, monkeypatch):
+  """The loop itself with a stand-in camera, detector and messages: wide and road in turn at a red light, road only
+  while driving, and road alone when there is no wide camera."""
+  import json
+  import sys
+  import types
+
+  import pytest
+  pytest.importorskip('cv2')
+  import cv2
+  from openpilot.selfdrive.carrot import vehicle_class_shadow as V
+
+  class Client:
+    has_wide = True
+
+    def __init__(self, _name, stream, _conflate):
+      self.stream, self.frame_id = stream, 0
+
+    def is_connected(self):
+      return False
+
+    def connect(self, _block):
+      return self.stream == 'road' or self.has_wide
+
+    def recv(self, timeout_ms):
+      self.frame_id += 1
+      self.timestamp_eof = V.time.monotonic_ns()
+      return types.SimpleNamespace(data=bytes(1344 * 760 * 3 // 2), width=1344, height=760, stride=1344, uv_offset=1344 * 760)
+
+  class SubMaster:
+    speed = 0.0
+
+    def __init__(self, _services):
+      self.seen = {'carState': True, 'liveCalibration': False}
+
+    def update(self, _timeout):
+      pass
+
+    def __getitem__(self, name):
+      return types.SimpleNamespace(vEgo=self.speed, calStatus='uncalibrated')
+  ipc = types.SimpleNamespace(VisionIpcClient=Client, VisionStreamType=types.SimpleNamespace(
+    VISION_STREAM_ROAD='road', VISION_STREAM_WIDE_ROAD='wide'))
+  log = types.SimpleNamespace(cloudlog=types.SimpleNamespace(event=lambda *a, **k: None))
+  monkeypatch.setitem(sys.modules, 'msgq', types.ModuleType('msgq'))
+  monkeypatch.setitem(sys.modules, 'msgq.visionipc', ipc)
+  monkeypatch.setitem(sys.modules, 'openpilot.common.swaglog', log)
+  cereal = types.ModuleType('openpilot.cereal')
+  cereal.messaging = types.SimpleNamespace(SubMaster=SubMaster)
+  monkeypatch.setitem(sys.modules, 'openpilot.cereal', cereal)
+  from openpilot.selfdrive.modeld import signal_color_shadow
+  monkeypatch.setattr(signal_color_shadow, 'configure_worker_scheduling', lambda: None)
+  monkeypatch.setattr(cv2.dnn, 'readNetFromONNX', lambda _p: types.SimpleNamespace(
+    setPreferableBackend=lambda _b: None, setPreferableTarget=lambda _t: None))
+  monkeypatch.setattr(V, 'validate_artifact', lambda _d: 'model')
+  monkeypatch.setattr(V, 'detect', lambda *_a: [{**det('car', cx=0.3, w=0.2), 'bottom': 0.75}])
+  (tmp_path / 'enabled').write_text('1')
+  taken = []
+  sleep = V.time.sleep
+
+  def rest(_s):
+    if (tmp_path / 'latest.json').exists():
+      taken.append(json.loads((tmp_path / 'latest.json').read_text()))
+    sleep(0.002)
+  monkeypatch.setattr(V.time, 'sleep', rest)
+  V.run(tmp_path, 0.3)
+  cameras = [r['camera'] for r in taken]
+  assert {'road', 'wide'} == set(cameras) and all(a != b for a, b in zip(cameras, cameras[1:], strict=False))
+  wide = next(r for r in taken if r['camera'] == 'wide')
+  assert wide['both_cameras'] and wide['focal_frac'] == pytest.approx(462 / 1344)
+  assert wide['detections'][0]['forward'] > 2.5
+  taken.clear()
+  SubMaster.speed = 20.0
+  V.run(tmp_path, 0.2)
+  assert {r['camera'] for r in taken[1:]} == {'road'} and not taken[-1]['both_cameras']
+  taken.clear()
+  SubMaster.speed, Client.has_wide = 0.0, False
+  V.run(tmp_path, 0.2)
+  assert len({r['frame_id'] for r in taken if r['camera'] == 'road'}) > 2, "no wide camera: the road camera goes on"

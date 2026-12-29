@@ -2578,7 +2578,7 @@ def detected_vehicles_with_camera_kinds(
         best_index: int | None = None
         best_distance: float | None = None
         for index, obj in enumerate(objects):
-            if index in used:
+            if index in used or obj.estimated:
                 continue
             forward_gap = abs(obj.forward_m - vehicle.longitudinal_m)
             lateral_gap = abs(obj.lateral_m - vehicle.lateral_m)

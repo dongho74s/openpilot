@@ -7,7 +7,8 @@ between the pictures and hands them to the monitor as CameraObjects.
 
 The places are estimates (some metres off far away) and a detector can be wrong, so a car is shown from its second
 sighting, and one at the bearing of a vehicle already drawn is that vehicle. The road camera looks ahead only, about
-20 degrees to each side: a car in the next lane leaves it some 10 m ahead of us.
+20 to 30 degrees to each side: a car in the next lane leaves it 6 to 10 m ahead of us. Standing and driving slowly the
+wide camera takes every other picture and sees it until it is beside us.
 """
 from __future__ import annotations
 
@@ -21,11 +22,12 @@ except ModuleNotFoundError:
 
 CAMERA_TO_RADAR_M = 1.52      # places are from the camera; the monitor measures from the front radar
 KINDS = {"car": 1.8, "truck": 2.45, "moto": 0.8, "ped": 0.6}
-MIN_CONF = 0.4
+MIN_CONF = 0.35     # the detector's own; at night real cars in the next lanes came and went at 0.4
 MAX_FORWARD_M = 80.0
 MAX_LATERAL_M = 9.0
 KEEP_NS = 3_500_000_000       # followed this long after it was last seen: a comma takes 1 to 3 s from picture to picture
-MISSED = 2                    # and gone at once when this many pictures in a row are without it
+KEEP_BOTH_NS = 6_000_000_000  # the same with two cameras in turn, standing or driving slowly
+MISSED = 2                    # and gone at once when this many pictures in a row of its camera are without it
 GAIN_PLACE = 0.55
 GAIN_SPEED = 0.25
 FIRST_SPEED = 0.4             # share of the first two sightings' speed that is believed
@@ -35,7 +37,8 @@ ONCOMING_MPS = 4.0            # over the ground, toward us
 ONCOMING_SIGHTINGS = 3
 SAME_BEARING = 0.03
 SAME_RANGE = 1.8              # an estimate up to this factor off is still the car already drawn
-ID_OFFSET = 1000
+ID_OFFSET, WIDE_ID_OFFSET = 1000, 1_000_000
+WIDE_NEAR_M = 12.0            # nearer, a car both cameras see is drawn where the wide one has it whole
 # Standing in a car park the driving model reported a lead 14 m ahead in the middle, where there was none: it meant
 # the car 7 m ahead on the right (2026-12-29). While we hardly move, such a lead is drawn at the car the picture shows.
 SLOW_ON_MPS, SLOW_OFF_MPS = 10 / 3.6, 15 / 3.6
@@ -53,6 +56,7 @@ class Track:
   lateral_v: float = 0.0
   sightings: int = 1
   missed: int = 0
+  cut: bool = False         # the last box ended at the picture's side
 
   def at(self, t_ns: int) -> tuple[float, float]:
     dt = max(0.0, (t_ns - self.t_ns) / 1e9)
@@ -63,20 +67,25 @@ def _limit(value: float, limit: float) -> float:
   return max(-limit, min(limit, value))
 
 
+def _same(forward: float, lateral: float, kind: str, other_forward: float, other_lateral: float) -> bool:
+  a, b = forward + CAMERA_TO_RADAR_M, other_forward + CAMERA_TO_RADAR_M
+  apart = abs(lateral / a - other_lateral / b)
+  return apart < max(SAME_BEARING, 0.6 * KINDS[kind] / min(a, b)) and 1 / SAME_RANGE < a / b < SAME_RANGE
+
+
 def _already_drawn(forward: float, lateral: float, kind: str, vehicles) -> bool:
   for v in vehicles:
     if v.longitudinal_m <= 0.5 or v.source.startswith("modelV2") and v.probability < 0.5:
       continue
-    a, b = forward + CAMERA_TO_RADAR_M, v.longitudinal_m + CAMERA_TO_RADAR_M
-    apart = abs(lateral / a - v.lateral_m / b)
-    if apart < max(SAME_BEARING, 0.6 * KINDS[kind] / min(a, b)) and 1 / SAME_RANGE < a / b < SAME_RANGE:
+    if _same(forward, lateral, kind, v.longitudinal_m, v.lateral_m):
       return True
   return False
 
 
 class CameraCars:
   def __init__(self) -> None:
-    self.tracks: dict[int, Track] = {}
+    self.tracks: dict[tuple[str, int], Track] = {}
+    self.both = False
     self.frame_ns: int | None = None
     self.slow = False
 
@@ -91,12 +100,12 @@ class CameraCars:
   def around(self, record, now_ns: int, ego_mps: float, vehicles=()):
     """(cars to add, the vehicles with a camera-only lead put right while we hardly move)."""
     self._feed(record, now_ns)
-    self.tracks = {k: t for k, t in self.tracks.items() if 0 <= now_ns - t.t_ns <= KEEP_NS}
+    self.tracks = {k: t for k, t in self.tracks.items() if 0 <= now_ns - t.t_ns <= (KEEP_BOTH_NS if self.both else KEEP_NS)}
     self.slow = ego_mps < (SLOW_OFF_MPS if self.slow else SLOW_ON_MPS)
     if self.slow:
       vehicles = self._slow_lead(vehicles, now_ns)
     out = []
-    for key, track in self.tracks.items():
+    for (camera, key), track in sorted(self.tracks.items(), key=lambda item: self._order(item[0][0], item[1], now_ns)):
       if track.sightings < 2:
         continue
       forward, lateral = track.at(now_ns)
@@ -104,9 +113,16 @@ class CameraCars:
         continue
       if _already_drawn(forward, lateral, track.kind, vehicles):
         continue
+      if any(_same(forward, lateral, track.kind, o.forward_m, o.lateral_m) for o in out):
+        continue   # the other camera's
       oncoming = track.sightings >= ONCOMING_SIGHTINGS and ego_mps + track.forward_v < -ONCOMING_MPS
-      out.append(CameraObject(ID_OFFSET + key, forward, lateral, KINDS[track.kind], track.kind, oncoming, True))
+      out.append(CameraObject((WIDE_ID_OFFSET if camera == "wide" else ID_OFFSET) + key, forward, lateral, KINDS[track.kind], track.kind, oncoming, True))
     return tuple(out), vehicles
+
+  @staticmethod
+  def _order(camera: str, track: Track, now_ns: int) -> tuple[bool, bool]:
+    """Of a car both cameras see the first is drawn: whole boxes first, near us the wide camera's."""
+    return track.cut, (camera == "wide") != (track.at(now_ns)[0] < WIDE_NEAR_M)
 
   def _slow_lead(self, vehicles, now_ns: int):
     """The lead moved to the nearer car the picture shows beside its place, when the picture has none at its place.
@@ -141,11 +157,13 @@ class CameraCars:
     if not isinstance(t_ns, int) or t_ns == self.frame_ns or not 0 <= now_ns - t_ns <= KEEP_NS:
       return
     self.frame_ns = t_ns
-    for track in self.tracks.values():
-      track.missed += 1
+    camera, self.both = str(record.get("camera", "road")), bool(record.get("both_cameras"))
+    for (seen_by, _key), track in self.tracks.items():
+      if seen_by == camera or not self.both:
+        track.missed += 1
     for d in record.get("detections") or ():
       try:
-        key, kind, conf = int(d["id"]), d["voted_kind"], float(d["conf"])
+        key, kind, conf = (camera, int(d["id"])), d["voted_kind"], float(d["conf"])
         forward, lateral = float(d["forward"]) - CAMERA_TO_RADAR_M, float(d["lateral"])
       except (KeyError, TypeError, ValueError):
         continue   # no place could be estimated
@@ -153,8 +171,9 @@ class CameraCars:
         continue
       track = self.tracks.get(key)
       dt = (t_ns - track.t_ns) / 1e9 if track is not None else 0.0
+      cut = bool(d.get("cut"))
       if track is None or dt <= 0.0:
-        self.tracks[key] = Track(forward, lateral, t_ns, kind)
+        self.tracks[key] = Track(forward, lateral, t_ns, kind, cut=cut)
         continue
       guess_f, guess_l = track.at(t_ns)
       off_f, off_l = forward - guess_f, lateral - guess_l
@@ -162,5 +181,6 @@ class CameraCars:
       track.forward, track.lateral = guess_f + GAIN_PLACE * off_f, guess_l + GAIN_PLACE * off_l
       track.forward_v = _limit(track.forward_v + gain_v * off_f / dt, MAX_CLOSING_MPS)
       track.lateral_v = _limit(track.lateral_v + gain_v * off_l / dt, MAX_ACROSS_MPS)
+      track.cut = cut
       track.t_ns, track.kind, track.sightings, track.missed = t_ns, kind, track.sightings + 1, 0
     self.tracks = {k: t for k, t in self.tracks.items() if t.missed < MISSED}

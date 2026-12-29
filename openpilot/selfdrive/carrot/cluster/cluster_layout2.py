@@ -604,6 +604,8 @@ def camera_kind_at(objects, forward_m: float, lateral_m: float) -> tuple[int, st
   """(index, kind) of the camera object nearest (forward_m, lateral_m) within the match window, else None."""
   best = None
   for index, obj in enumerate(objects):
+    if obj.estimated:
+      continue   # cluster_camera_cars.py left out the cars already drawn: this one is another
     dx, dy = abs(obj.forward_m - forward_m), abs(obj.lateral_m - lateral_m)
     if dx < CAMERA_MATCH_FORWARD_M and dy < CAMERA_MATCH_LATERAL_M and (best is None or dx + dy * 3.0 < best[0]):
       best = (dx + dy * 3.0, index, obj.kind)

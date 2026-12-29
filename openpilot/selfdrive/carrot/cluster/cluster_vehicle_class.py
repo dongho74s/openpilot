@@ -37,8 +37,8 @@ def _parse_record(record):
   recorded = record.get("recorded_monotonic_ns")
   if not isinstance(recorded, int):
     return (), None
-  frac = record.get("focal_frac")   # boxes of another road camera (os04c10), as this one would have seen them
-  zoom = FOCAL_FRAC / frac if isinstance(frac, float) and 0.5 < frac < 3.0 else 1.0
+  frac = record.get("focal_frac")   # boxes of another road camera (os04c10, the wide one), as this one would have seen them
+  zoom = FOCAL_FRAC / frac if isinstance(frac, float) and 0.2 < frac < 3.0 else 1.0
   dets = []
   for d in record.get("detections") or []:
     if not isinstance(d, dict) or d.get("voted_kind") not in KINDS:
