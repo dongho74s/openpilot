@@ -510,9 +510,11 @@ class OpenpilotLiveSource:
         if state.radar_points or state.camera_objects:
             cars.clear()
             return state
-        objects = cars.update(reader.record, time.monotonic_ns(), max(0.0, float(state.speed_kph or 0.0)) / 3.6,
-                              state.detected_vehicles)
-        return replace(state, camera_objects=objects) if objects else state
+        objects, vehicles = cars.around(reader.record, time.monotonic_ns(), max(0.0, float(state.speed_kph or 0.0)) / 3.6,
+                                        state.detected_vehicles)
+        if not objects and vehicles is state.detected_vehicles:
+            return state
+        return replace(state, camera_objects=objects, detected_vehicles=vehicles)
 
     def _with_obd_turn(self, state: ClusterUiState) -> ClusterUiState:
         """The turn lamps the OBD dongle flashes (obd_control's turn-signal hold) shown as a turn signal on."""

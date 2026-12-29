@@ -12,7 +12,7 @@ sighting, and one at the bearing of a vehicle already drawn is that vehicle. The
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 try:
   from cluster_models import CameraObject
@@ -36,6 +36,11 @@ ONCOMING_SIGHTINGS = 3
 SAME_BEARING = 0.03
 SAME_RANGE = 1.8              # an estimate up to this factor off is still the car already drawn
 ID_OFFSET = 1000
+# Standing in a car park the driving model reported a lead 14 m ahead in the middle, where there was none: it meant
+# the car 7 m ahead on the right (2026-12-29). While we hardly move, such a lead is drawn at the car the picture shows.
+SLOW_ON_MPS, SLOW_OFF_MPS = 10 / 3.6, 15 / 3.6
+SLOW_LEAD_LATERAL_M = 2.2     # less than to a car in the next lane
+SLOW_LEAD_RANGE = 3.0
 
 
 @dataclass
@@ -73,6 +78,7 @@ class CameraCars:
   def __init__(self) -> None:
     self.tracks: dict[int, Track] = {}
     self.frame_ns: int | None = None
+    self.slow = False
 
   def clear(self) -> None:
     self.tracks.clear()
@@ -80,8 +86,15 @@ class CameraCars:
 
   def update(self, record, now_ns: int, ego_mps: float, vehicles=()) -> tuple[CameraObject, ...]:
     """record: vehicle_class_shadow's latest.json (None when there is none), read again at any rate."""
+    return self.around(record, now_ns, ego_mps, vehicles)[0]
+
+  def around(self, record, now_ns: int, ego_mps: float, vehicles=()):
+    """(cars to add, the vehicles with a camera-only lead put right while we hardly move)."""
     self._feed(record, now_ns)
     self.tracks = {k: t for k, t in self.tracks.items() if 0 <= now_ns - t.t_ns <= KEEP_NS}
+    self.slow = ego_mps < (SLOW_OFF_MPS if self.slow else SLOW_ON_MPS)
+    if self.slow:
+      vehicles = self._slow_lead(vehicles, now_ns)
     out = []
     for key, track in self.tracks.items():
       if track.sightings < 2:
@@ -93,7 +106,33 @@ class CameraCars:
         continue
       oncoming = track.sightings >= ONCOMING_SIGHTINGS and ego_mps + track.forward_v < -ONCOMING_MPS
       out.append(CameraObject(ID_OFFSET + key, forward, lateral, KINDS[track.kind], track.kind, oncoming, True))
-    return tuple(out)
+    return tuple(out), vehicles
+
+  def _slow_lead(self, vehicles, now_ns: int):
+    """The lead moved to the nearer car the picture shows beside its place, when the picture has none at its place.
+    A lead the radar sees stays, and one with no such car near it."""
+    lead = next((v for v in vehicles if v.label == "L1" and v.longitudinal_m > 0.5), None)
+    if lead is None or lead.radar_track_id is not None and lead.radar_track_id >= 0:
+      return vehicles
+    best = None
+    for track in self.tracks.values():
+      if track.sightings < 2 or track.kind == "ped":
+        continue
+      forward, lateral = track.at(now_ns)
+      if forward <= 0.5:
+        continue
+      if _already_drawn(forward, lateral, track.kind, (lead,)):
+        return vehicles
+      gap = abs(lateral - lead.lateral_m)
+      if forward < lead.longitudinal_m < SLOW_LEAD_RANGE * forward and gap < SLOW_LEAD_LATERAL_M and (best is None or gap < best[0]):
+        best = (gap, forward, lateral)
+    if best is None:
+      return vehicles
+    moved = replace(lead, longitudinal_m=best[1], lateral_m=best[2])
+    # the model's own entry for the same lead would be drawn as another car at the old place
+    return tuple(moved if v is lead else v for v in vehicles
+                 if v is lead or not (v.source.startswith("modelV2") and abs(v.longitudinal_m - lead.longitudinal_m) < 4.0
+                                      and abs(v.lateral_m - lead.lateral_m) < 1.8))
 
   def _feed(self, record, now_ns: int) -> None:
     if not isinstance(record, dict) or record.get("mode") != "display_only":

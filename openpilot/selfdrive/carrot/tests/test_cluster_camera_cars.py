@@ -151,3 +151,30 @@ def test_gone_after_two_pictures_without_it():
     cars.update(record(t, (1, "car", 25, 3.6)), t * S, 16.7)
   assert len(cars.update(record(12), 12 * S, 16.7)) == 1
   assert cars.update(record(13), 13 * S, 16.7) == ()
+
+
+def car_park(ego_mps=0.0, lead_x=14.1, track_id=None, places=((6.27, -2.71), (6.98, 1.78))):
+  """The two cars and the lead of 2026-12-29."""
+  first = DetectedVehicle("L1", lead_x, 0.35, source="radarState", primary=True, absolute_speed_kph=0.0, radar_track_id=track_id)
+  vehicles = (first, DetectedVehicle("M1", lead_x + 0.2, 0.3, source="modelV2.leadsV3", probability=0.8, absolute_speed_kph=0.0))
+  cars = CameraCars()
+  for t in (10, 11.5):
+    out = cars.around(record(t, *((i, "car", *p) for i, p in enumerate(places))), int(t * S), ego_mps, vehicles)
+  return out
+
+
+def test_the_lead_in_a_car_park_is_drawn_where_the_car_is():
+  objects, vehicles = car_park()
+  drawn = L2.car_candidates(base_state(speed_kph=0.0, detected_vehicles=vehicles, radar_points=(), camera_objects=objects))
+  assert len(drawn) == 2, "two cars, not three"
+  right = next(c for c in drawn if c.lead)
+  assert (right.forward_m, right.lateral_m) == (pytest.approx(6.98), pytest.approx(1.78))
+  assert next(c for c in drawn if not c.lead).lateral_m == pytest.approx(-2.71)
+
+
+@pytest.mark.parametrize("case", [{"ego_mps": 16.7}, {"track_id": 3}, {"places": ((6.27, -2.71), (7, 3.5))},
+                                  {"places": ((14, 0.4), (6.98, 1.78))}])
+def test_any_other_lead_stays_where_it_is(case):
+  """While driving, seen by a radar, with only next-lane cars about, or with a car in the picture at its place."""
+  _objects, vehicles = car_park(**case)
+  assert vehicles[0].longitudinal_m == 14.1 and len(vehicles) == 2
