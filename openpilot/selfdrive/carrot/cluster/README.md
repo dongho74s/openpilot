@@ -792,5 +792,5 @@ only when testing a panel/driver combination known to reply after each frame.
 
 - 켜기: `bash /data/openpilot/tools/get_vehicle_model.sh` 한 번(모델 3.6MB를 받고 켬). 끄기: 끝에 `off`.
 - 표시 모드 0, 4, 8, 10에 나옵니다. 레이더 트랙이나 순정 카메라 물체가 있으면 그것을 쓰고 추정은 하지 않습니다.
-- 초당 최대 2번 찾고, 두 번 잡힌 차부터 그립니다. 거리는 추정값이라 멀수록 부정확합니다.
+- 약 1초에 한 번 찾고, 두 번 잡힌 차부터 그립니다. 거리는 추정값이라 멀수록 부정확합니다.
 - 좁은 도로 카메라만 보므로 옆 차로 차는 약 10m 앞부터 보입니다. 바로 옆과 뒤는 사각지대 신호가 그립니다.

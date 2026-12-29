@@ -14,7 +14,7 @@ from cluster_camera_cars import CameraCars, KEEP_NS
 from cluster_models import DetectedVehicle
 from cluster_scene import detected_vehicles_with_camera_kinds
 from openpilot.selfdrive.carrot.tests.test_cluster_layout2 import base_state
-from openpilot.selfdrive.carrot.vehicle_class_shadow import FOCAL_FRACS, LENGTH_M, WIDTH_M, place
+from openpilot.selfdrive.carrot.vehicle_class_shadow import FOCAL_FRACS, KindTracker, LENGTH_M, WIDTH_M, place
 
 S = 1_000_000_000
 CAMERAS = ((1928, 1208), (1344, 760))
@@ -124,3 +124,30 @@ def test_live_source_leaves_cars_with_their_own_sensors_alone():
   add = cluster_live.OpenpilotLiveSource._with_camera_cars
   radar = state(camera_objects=shown((), (25, 3.6)))
   assert add(source, radar, SimpleNamespace(record=None)) is radar
+
+
+@pytest.mark.parametrize("period,late", [(0.5, 0.2), (1.3, 0.45), (2.4, 0.7)])
+def test_followed_at_the_speed_of_a_comma(period, late):
+  """On 2026-12-29 a comma took a picture only every ~3 s, longer than a car was followed: nothing was ever shown.
+  With the smaller input about 1.3 s is expected; 2.4 s leaves room for a busy one."""
+  tracker, cars, shown, waiting, newest = KindTracker(), CameraCars(), [], None, None
+  steps = round(period * 20)
+  for i in range(600):
+    t = 100 + i / 20
+    if i % steps == 0:
+      d = {"kind": "car", "conf": 0.9, "cx": 0.7, "w": 0.1, "bottom": 0.6, "forward": 21.52, "lateral": 3.5}
+      waiting = (t + late, {"mode": "display_only", "timestamp_eof": int(t * S), "detections": tracker.update([d], t)})
+    if waiting and t >= waiting[0]:
+      newest = waiting[1]
+    shown.append(len(cars.update(newest, int(t * S), 16.7)))
+  first = shown.index(1)
+  assert first <= (period + late) * 20 + 2
+  assert all(shown[first:]), "shown without a gap from the second sighting on"
+
+
+def test_gone_after_two_pictures_without_it():
+  cars = CameraCars()
+  for t in (10, 11):
+    cars.update(record(t, (1, "car", 25, 3.6)), t * S, 16.7)
+  assert len(cars.update(record(12), 12 * S, 16.7)) == 1
+  assert cars.update(record(13), 13 * S, 16.7) == ()

@@ -2,7 +2,7 @@
 
 A Trailblazer has no front radar the comma can read, its stock camera's objects never reach the panda, and the driving
 model reports the car ahead only: the monitor drew that one and an empty road beside it. The road camera does see the
-others. vehicle_class_shadow.py finds them once or twice a second and estimates where each stands; this follows each
+others. vehicle_class_shadow.py finds them about once a second and estimates where each stands; this follows each
 between the pictures and hands them to the monitor as CameraObjects.
 
 The places are estimates (some metres off far away) and a detector can be wrong, so a car is shown from its second
@@ -24,7 +24,8 @@ KINDS = {"car": 1.8, "truck": 2.45, "moto": 0.8, "ped": 0.6}
 MIN_CONF = 0.4
 MAX_FORWARD_M = 80.0
 MAX_LATERAL_M = 9.0
-KEEP_NS = 1_600_000_000       # shown this long after it was last seen
+KEEP_NS = 3_500_000_000       # followed this long after it was last seen: a comma takes 1 to 3 s from picture to picture
+MISSED = 2                    # and gone at once when this many pictures in a row are without it
 GAIN_PLACE = 0.55
 GAIN_SPEED = 0.25
 FIRST_SPEED = 0.4             # share of the first two sightings' speed that is believed
@@ -46,6 +47,7 @@ class Track:
   forward_v: float = 0.0
   lateral_v: float = 0.0
   sightings: int = 1
+  missed: int = 0
 
   def at(self, t_ns: int) -> tuple[float, float]:
     dt = max(0.0, (t_ns - self.t_ns) / 1e9)
@@ -100,6 +102,8 @@ class CameraCars:
     if not isinstance(t_ns, int) or t_ns == self.frame_ns or not 0 <= now_ns - t_ns <= KEEP_NS:
       return
     self.frame_ns = t_ns
+    for track in self.tracks.values():
+      track.missed += 1
     for d in record.get("detections") or ():
       try:
         key, kind, conf = int(d["id"]), d["voted_kind"], float(d["conf"])
@@ -119,4 +123,5 @@ class CameraCars:
       track.forward, track.lateral = guess_f + GAIN_PLACE * off_f, guess_l + GAIN_PLACE * off_l
       track.forward_v = _limit(track.forward_v + gain_v * off_f / dt, MAX_CLOSING_MPS)
       track.lateral_v = _limit(track.lateral_v + gain_v * off_l / dt, MAX_ACROSS_MPS)
-      track.t_ns, track.kind, track.sightings = t_ns, kind, track.sightings + 1
+      track.t_ns, track.kind, track.sightings, track.missed = t_ns, kind, track.sightings + 1, 0
+    self.tracks = {k: t for k, t in self.tracks.items() if t.missed < MISSED}

@@ -1,7 +1,7 @@
 import numpy as np
 
 from openpilot.selfdrive.carrot.vehicle_class_shadow import (
-  FOCAL_FRAC, KindTracker, decode_yolox, match_kind, next_delay, requested)
+  FOCAL_FRAC, KindTracker, decode_yolox, input_height, match_kind, next_delay, requested, small_rgb)
 
 
 def raw_output(boxes):
@@ -68,9 +68,29 @@ def test_match_by_bearing_and_width():
 
 def test_duty_cap_and_opt_in(tmp_path):
   assert next_delay(0.05, 0.05) >= 0.45              # <=2 Hz
-  assert next_delay(0.4, 0.4) >= 1.2                 # <=25% duty
+  assert next_delay(0.4, 0.4) >= 0.8                 # <=33% duty
   assert not requested(tmp_path)
   (tmp_path / 'enabled').write_text('1')
   assert requested(tmp_path)
   (tmp_path / 'enabled').write_text('0')
   assert not requested(tmp_path)
+
+
+def test_input_covers_the_picture():
+  assert input_height(1344, 760) == 256
+  assert input_height(1928, 1208) == 256    # 260.7 rows: the last few show our hood
+  assert input_height(1164, 874) == 320
+  assert input_height(800, 800) == 416
+
+
+def test_small_rgb_keeps_places_and_colours():
+  import pytest
+  pytest.importorskip('cv2')
+  w, h, stride = 1344, 760, 1408
+  y, uv = np.full((h, stride), 16, np.uint8), np.full((h // 2, stride), 128, np.uint8)
+  y[380:, 672:w] = 82                       # red at the lower right; the padding stays out of the picture
+  uv[190:, 672:w:2], uv[190:, 673:w:2] = 90, 240
+  small = small_rgb(np.concatenate((y, uv)).tobytes(), w, h, stride, stride * h)
+  assert small.shape == (235, 416, 3)
+  assert small[60, 100].max() < 5 and small[60, 400].max() < 5
+  assert small[200, 400][0] > 240 and small[200, 400][1:].max() < 15

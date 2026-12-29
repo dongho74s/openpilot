@@ -13,7 +13,7 @@ estimate; nothing here feeds control, planning, or alerts.
 Safety / load rules (same pattern as signal_color_shadow):
 - Opt-in only: /data/vehicle-class-shadow/enabled == '1' AND a hash-pinned
   model artifact installed beside it. Default off, absent model = no process.
-- Little cores only, nice 19, one OpenCV thread, <=2 Hz and <=25% of one CPU
+- Little cores only, nice 19, one OpenCV thread, <=2 Hz and <=33% of one CPU
   average duty (next_delay). A slow frame never queues catch-up work.
 - Output is latest.json (atomic replace) + a rate-limited cloudlog event.
   The web server serves latest.json read-only; stale data draws as 'car'.
@@ -69,14 +69,21 @@ def validate_artifact(directory=DIRECTORY):
 
 
 def next_delay(work_wall, work_cpu):
-  """At most 2 Hz, with <=25% of one CPU average duty."""
-  return max(0.05, 0.5 - work_wall, 3 * work_cpu)
+  """At most 2 Hz, with <=33% of one CPU average duty."""
+  return max(0.05, 0.5 - work_wall, 2 * work_cpu)
 
 
-def decode_yolox(out, img_w, img_h, size=INPUT_SIZE, conf_min=CONF_MIN):
+def input_height(img_w, img_h):
+  """Rows of the 416-wide input the picture needs, in the network's steps of 32: a wide picture leaves the rest of
+  the square empty, and computing it took nearly half the time. Up to 8 rows are cut off the bottom (our hood)."""
+  rows = img_h * INPUT_SIZE / max(img_w, img_h)
+  return min(INPUT_SIZE, max(32, 32 * math.ceil((rows - 8) / 32)))
+
+
+def decode_yolox(out, img_w, img_h, size=INPUT_SIZE, conf_min=CONF_MIN, rows=None):
   """YOLOX raw output -> detections in image fractions. Pure (numpy only).
 
-  out: (N, 5+80) for the 416 input with letterbox top-left anchored, as in
+  out: (N, 5+80) for the 416 input (rows high; square by default) with letterbox top-left anchored, as in
   the offline prototype. Returns [{kind,label,conf,cx,cy,w,h,bottom}] with
   cx/cy/w/h/bottom as fractions of the source image.
   """
@@ -86,10 +93,10 @@ def decode_yolox(out, img_w, img_h, size=INPUT_SIZE, conf_min=CONF_MIN):
     raise ValueError('malformed YOLOX output')
   grids, strides = [], []
   for st in (8, 16, 32):
-    g = size // st
-    yv, xv = np.meshgrid(np.arange(g), np.arange(g), indexing='ij')
+    gx, gy = size // st, (rows or size) // st
+    yv, xv = np.meshgrid(np.arange(gy), np.arange(gx), indexing='ij')
     grids.append(np.stack([xv, yv], 2).reshape(-1, 2))
-    strides.append(np.full((g * g, 1), st))
+    strides.append(np.full((gx * gy, 1), st))
   grid, stride = np.concatenate(grids), np.concatenate(strides)
   if len(p) != len(grid):
     raise ValueError('YOLOX output rows do not match input size')
@@ -197,7 +204,7 @@ class KindTracker:
   sightings; 'car' is the safe default and needs no confirmation to fall
   back to after the track is lost (expiry drops the track entirely).
   """
-  def __init__(self, max_age_s=2.0):
+  def __init__(self, max_age_s=3.5):   # a comma takes 1 to 3 s from picture to picture
     self.tracks = {}   # id -> {cx,bottom,kind,pending,pending_n,last,conf}
     self.next_id = 1
     self.max_age_s = max_age_s
@@ -256,16 +263,37 @@ def match_kind(dets, forward, lateral):
   return best
 
 
-def detect(net, rgb):
+def small_rgb(data, width, height, stride, uv_offset):
+  """The camera's NV12 frame as RGB at the network's scale: shrunk first, so only 1/10 of the pixels are converted.
+  BT.601 limited range, as signal_color_shadow.rgb_from_nv12."""
   import cv2
   import numpy as np
-  h, w = rgb.shape[:2]
-  s = min(INPUT_SIZE / w, INPUT_SIZE / h)
-  resized = cv2.resize(rgb, (int(w * s), int(h * s)))
-  canvas = np.full((INPUT_SIZE, INPUT_SIZE, 3), 114, np.uint8)
-  canvas[:resized.shape[0], :resized.shape[1]] = resized
-  net.setInput(cv2.dnn.blobFromImage(canvas, 1.0, (INPUT_SIZE, INPUT_SIZE), (0, 0, 0), swapRB=False))
-  return decode_yolox(net.forward()[0], w, h)
+  if width <= 0 or height <= 0 or width % 2 or height % 2 or stride < width or stride % 2 or uv_offset < stride * height:
+    raise ValueError('invalid NV12 dimensions')
+  raw = np.frombuffer(data, np.uint8)
+  end = uv_offset + stride * (height // 2)
+  if raw.size < end:
+    raise ValueError('truncated NV12 buffer')
+  s = INPUT_SIZE / max(width, height)
+  size = (int(width * s), int(height * s))
+  y = cv2.resize(raw[:height * stride].reshape(height, stride)[:, :width], size)
+  uv = cv2.resize(raw[uv_offset:end].reshape(height // 2, stride // 2, 2)[:, :width // 2], size)
+  y = (y.astype(np.float32) - 16) * (298 / 256)
+  u, v = uv[..., 0].astype(np.float32) - 128, uv[..., 1].astype(np.float32) - 128
+  rgb = np.stack((y + v * (409 / 256), y - u * (100 / 256) - v * (208 / 256), y + u * (516 / 256)), axis=2)
+  return np.clip(rgb, 0, 255).astype(np.uint8)
+
+
+def detect(net, small, img_w, img_h):
+  """small: small_rgb of the img_w x img_h picture."""
+  import cv2
+  import numpy as np
+  rows = input_height(img_w, img_h)
+  canvas = np.full((rows, INPUT_SIZE, 3), 114, np.uint8)
+  part = small[:rows, :INPUT_SIZE]
+  canvas[:part.shape[0], :part.shape[1]] = part
+  net.setInput(cv2.dnn.blobFromImage(canvas, 1.0, (INPUT_SIZE, rows), (0, 0, 0), swapRB=False))
+  return decode_yolox(net.forward()[0], img_w, img_h, rows=rows)
 
 
 def run(directory=DIRECTORY, duration=None):
@@ -279,7 +307,7 @@ def run(directory=DIRECTORY, duration=None):
       fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
       return
-    from openpilot.selfdrive.modeld.signal_color_shadow import configure_worker_scheduling, rgb_from_nv12
+    from openpilot.selfdrive.modeld.signal_color_shadow import configure_worker_scheduling
     configure_worker_scheduling()
     for name in ('OPENBLAS_NUM_THREADS', 'OMP_NUM_THREADS', 'MKL_NUM_THREADS'):
       os.environ[name] = '1'
@@ -296,7 +324,7 @@ def run(directory=DIRECTORY, duration=None):
     tracker = KindTracker()
     start, previous_id, last_log = time.monotonic(), None, 0.0
     cloudlog.event('vehicleClassShadowLoaded', model_sha256=MODEL_SHA256, max_hz=2,
-                   target_cpu_duty=0.25, stream='road', display_only=True)
+                   target_cpu_duty=0.33, stream='road', display_only=True)
     while requested(directory) and (duration is None or time.monotonic() - start < duration):
       if not client.is_connected() and not client.connect(False):
         time.sleep(1)
@@ -311,8 +339,8 @@ def run(directory=DIRECTORY, duration=None):
         time.sleep(0.5)   # stale input: skip, never chase old frames
         continue
       work_start, cpu_start = time.monotonic(), time.process_time()
-      rgb = rgb_from_nv12(frame.data, frame.width, frame.height, frame.stride, frame.uv_offset)
-      dets = tracker.update(detect(net, rgb), time.monotonic())
+      small = small_rgb(frame.data, frame.width, frame.height, frame.stride, frame.uv_offset)
+      dets = tracker.update(detect(net, small, frame.width, frame.height), time.monotonic())
       sm.update(0)
       rpy, height = calibration(sm)
       for d in dets:
