@@ -8,6 +8,10 @@ repository only.
 An rlog holds the Wi-Fi password, the VIN, every CAN frame (smart key too) and the position. None of that is taken: the
 fields are an explicit list, never a copy of a message, and road, place and destination names are left out. What does
 leave: speed, steering, blinkers, neighbours, lane lines, what the navigation asked for, a few settings, and the time.
+
+The owner can add the low-speed CAN the Carrot-B1 board hears for a while (`carrot drivelog can on`, asked for on
+2026-12-29 to find the button signals). It ends by itself after CAN_DAYS. Frames known to carry the Wi-Fi name and password,
+smart key, immobilizer, VIN or position are dropped (HIDDEN), but a frame nobody has identified yet still goes along.
 Nothing is pushed while GitHub shows the repository to the public.
 """
 from __future__ import annotations
@@ -50,6 +54,13 @@ SETTINGS = (
 )
 DISCRETE = ("enabled", "latActive", "gear", "blinkL", "blinkR", "bsdL", "bsdR", "steerPressed", "brake", "gas", "lcState",
             "lcDir", "desire", "obsL", "obsR", "auto", "atc", "turn", "turnCode", "cat", "log")
+
+
+CAN_DAYS = 14
+# (address & 0x3FFE000) >> 12 of gm_global_a_lowspeed_1818125.dbc: remote function and passive entry, key store, position,
+# immobilizer, keyless start, airbag key id, fob, door key cylinder, fob programming, VIN
+HIDDEN = {0x288, 0x28C, 0x290, 0x2A0, 0x2AA, 0x2AC, 0x2C0, 0x2FE, 0x3A6, 0x718, 0x71C, 0x790, 0x792, 0xA04, 0xEC4, 0xEC8}
+HIDDEN_WIFI = range(0x8E0, 0x921)     # network name, password and station data
 
 
 class Stopped(Exception):
@@ -177,6 +188,40 @@ def extract_segment(path: str, out: Path, watch: Callable[[], None] = lambda: No
   os.replace(tmp, out)
 
 
+def can_line(t: float, snapshot: bool, frame) -> str | None:
+  """'seconds,id,data,snapshot' of a frame that may leave the car, else None. Seconds are those of the extract's rows."""
+  base = (frame.address & 0x3FFE000) >> 12
+  if not frame.extended or frame.remote or base in HIDDEN or base in HIDDEN_WIFI:
+    return None
+  return f"{t:.3f},{frame.address:08X},{bytes(frame.data).hex()},{int(snapshot)}\n"
+
+
+def extract_can(path: str, out: Path, watch: Callable[[], None] = lambda: None) -> None:
+  """The low-speed CAN of a segment. The last line, '#wall,<seconds>', added to a row's time gives the clock time."""
+  from openpilot.selfdrive.carrot import b1_log
+  wall = 0.0
+
+  def events():
+    nonlocal wall
+    try:
+      for count, msg in enumerate(extract.read_events(path)):
+        if count % 1000 == 0:
+          watch()
+        if msg.which() == "clocks":
+          wall = msg.clocks.wallTimeNanos / 1e9 - msg.logMonoTime / 1e9
+        yield msg
+    except extract.LogCut:            # cut off by a power loss: keep what came before
+      return
+  out.parent.mkdir(parents=True, exist_ok=True)
+  tmp = out.with_suffix(".tmp")
+  with gzip.open(tmp, "wt", encoding="utf-8") as f:
+    for t, snapshot, frame in b1_log.rows(events()):
+      if line := can_line(t, snapshot, frame):
+        f.write(line)
+    f.write(f"#wall,{wall:.3f}\n")
+  os.replace(tmp, out)
+
+
 # ---- the repository ----
 
 def repo_visibility(repo: str) -> str:
@@ -236,6 +281,14 @@ class Sync:
 
   def set_enabled(self, enabled: bool) -> None:
     self._save("config.json", {**self.config, "enabled": enabled})
+
+  def set_can(self, on: bool) -> None:
+    self._save("config.json", {**self.config, "can_until": time.time() + CAN_DAYS * 86400 if on else 0})
+
+  def can_left(self) -> float:
+    """Seconds the low-speed CAN still goes along; 0 when off. A clock set far back does not prolong it."""
+    left = float(self.config.get("can_until") or 0) - time.time()
+    return left if 0 < left <= CAN_DAYS * 86400 else 0.0
 
   def git(self, *args: str, cwd: str, index: str | None = None) -> str:
     (self.home / "known_hosts").write_text(KNOWN_HOST)
@@ -314,10 +367,10 @@ class Sync:
       return True
     return time.time() - newest < RECORDING_S
 
-  def pending(self, route: str, numbers: list[int]) -> list[tuple[str, Path]]:
+  def pending(self, route: str, numbers: list[int], suffix: str = "jsonl") -> list[tuple[str, Path]]:
     work = []
     for number in numbers:
-      out = self.out / route / f"{number:03d}.jsonl.gz"
+      out = self.out / route / f"{number:03d}.{suffix}.gz"
       path = extract.segment_file(self.root, route, number, "rlog")
       if path is not None and not out.exists() and not self._recording(f"{route}--{number}"):
         work.append((path, out))
@@ -332,7 +385,11 @@ class Sync:
         self.watch()
         before_segment()
         extract_segment(path, out, self.watch)
-      done = sorted(p.name for p in (self.out / route).glob("*.jsonl.gz"))
+      for path, out in self.pending(route, numbers, "lowcan.csv") if self.can_left() else []:
+        self.watch()
+        before_segment()
+        extract_can(path, out, self.watch)
+      done = sorted(p.name for p in (self.out / route).glob("*.gz"))
       state = self.state
       if done and state.get("pushed", {}).get(route) != len(done):
         for leftover in (self.out / route).glob("*.tmp"):

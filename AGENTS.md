@@ -43,6 +43,14 @@
 - 문·시동 명령과 주행이 늘 업데이트보다 먼저다. 보드에 말을 거는 길을 새로 만들면 `wait_board()`를 거치거나 `updater.step_aside()`를 먼저 부른다.
 - 시험: `tests/test_b1_update.py`, `server/tests/test_lowcan.py`, `web/tests/lowcan_board.test.mjs`.
 
+# 차 주인의 주행 기록은 비공개 저장소에 있다 (차 주인 지시, 2026-12-29)
+
+- 주행 분석이 필요하면 rlog를 달라고 하기 전에 차 주인의 비공개 저장소 `openpilot-drive-logs`부터 본다. 세션에 없으면 읽기로 붙인다.
+- 주행마다 브랜치 하나 `drive/<route>`, 1분마다 파일 하나다. `NNN.jsonl.gz`는 속도·조향·차선·앞차 요약이고
+  `drive_log_sync.read()`로 읽는다. `NNN.lowcan.csv.gz`는 저속 CAN(초, id, 데이터, 전체 읽기인가)이고 마지막 줄 `#wall`을 초에 더하면 실제 시각이다.
+- 저속 CAN은 `carrot drivelog can on`을 한 뒤 14일 동안만 올라온다. 콤마 핫스팟에 보드가 붙어 있던 동안만 들어 있으니 줄 수부터 본다.
+- 고속 CAN, 영상, 원본 rlog는 없다. 저장소의 내용을 이 공개 저장소나 다른 곳에 옮기지 않는다. 올리는 항목을 늘릴 때는 차 주인에게 먼저 묻는다.
+
 # Repository memory
 
 - 2026-11-25: AGNOS updater imports application -> HARDWARE -> TiciLPA ->

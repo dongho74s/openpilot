@@ -13,6 +13,7 @@ carrot web-intro
 carrot chestnut          # eGPU bridge firmware: show versions
 carrot chestnut update   # parked and ignition off: flash the bundled one
 carrot drivelog          # lane-change extracts to the owner's private GitHub repository: status, setup, test, off
+carrot drivelog can on   # for 14 days also the low-speed CAN of the Carrot-B1 board; can off ends it
 ```
 
 The login-shell bootstrap exports the `carrot` function before opening Bash.

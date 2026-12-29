@@ -8,7 +8,9 @@ import pytest
 import zstandard
 
 from openpilot.cereal import log
+from openpilot.selfdrive.carrot import b1_log
 from openpilot.selfdrive.carrot import drive_log_sync as dls
+from openpilot.selfdrive.carrot.b1_can import Frame
 
 ROUTE = "0000000a--0123456789"
 PRIVATE = ("hunter2wifi", "KL8SECRETVIN00001", "SomewhereRoad", "HomeAddress", "37.123", "127.456", "dongle0123456789")
@@ -141,6 +143,46 @@ def test_leaving_park_stops_it_and_the_next_stop_finishes(world):
   assert sync.run_once() == 1
 
 
+HEATED_WHEEL = Frame(0x10618099, b"\x80", True, False, 1, 1000)
+SECRET = [Frame(address, b"hunter2w", True, False, 1, 1000) for address in
+          (0x108F0040, 0x10900040, 0x10912040, 0x10920040,        # Wi-Fi name and password
+           0x102C0040, 0x102A0040, 0x10288040, 0x10792040,        # immobilizer, key store, smart key
+           0x102AA097, 0x10EC4040, 0x10EC8040)]                   # position, VIN
+
+
+def write_can(path, frames, cut=False):
+  clock, can = log.Event.new_message(), log.Event.new_message()
+  clock.logMonoTime = can.logMonoTime = 5 * 10**9
+  clock.init("clocks").wallTimeNanos = 1_700_000_005 * 10**9
+  setattr(can, b1_log.SERVICE, b1_log.pack(frames, False))
+  data = clock.to_bytes() + can.to_bytes()
+  path.parent.mkdir(parents=True, exist_ok=True)
+  path.write_bytes(zstandard.compress(data + (can.to_bytes()[:-9] if cut else b"")))
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_the_can_extract_keeps_buttons_and_drops_what_is_secret(tmp_path, cut):
+  write_can(tmp_path / "rlog.zst", [*SECRET, HEATED_WHEEL, Frame(0x123, b"\1", False, False, 1, 1000)], cut)
+  dls.extract_can(str(tmp_path / "rlog.zst"), tmp_path / "000.lowcan.csv.gz")
+  assert gzip.decompress((tmp_path / "000.lowcan.csv.gz").read_bytes()).decode() == "5.000,10618099,80,0\n#wall,1700000000.000\n"
+
+
+def test_the_can_goes_along_only_while_it_is_switched_on(world, monkeypatch):
+  sync, root, remote = world
+  write_can(root / f"{ROUTE}--0" / "rlog.zst", [HEATED_WHEEL])
+  assert sync.run_once() == 1 and files(remote, f"drive/{ROUTE}") == ["000.jsonl.gz"]
+  sync.set_can(True)
+  assert sync.config["enabled"] and sync.run_once() == 1       # a drive already sent gets it too
+  assert files(remote, f"drive/{ROUTE}") == ["000.jsonl.gz", "000.lowcan.csv.gz"]
+  assert sync.run_once() == 0
+  now = time.time()
+  monkeypatch.setattr(dls.time, "time", lambda: now + dls.CAN_DAYS * 86400 + 1)
+  assert not sync.can_left()                                   # ends by itself
+  write_can(root / f"{ROUTE}--1" / "rlog.zst", [HEATED_WHEEL])
+  assert sync.run_once() == 1
+  assert files(remote, f"drive/{ROUTE}") == ["000.jsonl.gz", "000.lowcan.csv.gz", "001.jsonl.gz"]
+
+
 def test_setup_stays_off_until_the_test_passes(world, monkeypatch):
   sync, _root, remote = world
   run = subprocess.run
@@ -170,7 +212,10 @@ def test_the_command(world, monkeypatch, capsys):
   sync, _root, _remote = world
   monkeypatch.setattr(dls, "Sync", lambda: sync)
   assert drivelog.run([]) == 0 and "me/logs" in capsys.readouterr().out
+  assert drivelog.run(["can", "on"]) == 0 and sync.can_left()
+  assert drivelog.run(["can", "off"]) == 0 and not sync.can_left()
   assert drivelog.run(["off"]) == 0 and not sync.config["enabled"]
+  assert drivelog.run(["can", "on"]) == 1 and not sync.can_left()
   assert drivelog.run(["test"]) == 0 and sync.config["enabled"]
   sync.visibility = lambda repo: "public"
   assert drivelog.run(["test"]) == 1

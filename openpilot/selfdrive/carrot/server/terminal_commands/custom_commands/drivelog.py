@@ -4,7 +4,7 @@ import time
 
 from ..registry import register_command
 
-USAGE = "carrot drivelog [setup 계정/저장소 | test | off]"
+USAGE = "carrot drivelog [setup 계정/저장소 | test | off | can on | can off]"
 
 
 def _sync():
@@ -20,6 +20,8 @@ def _status(sync) -> int:
     return 0
   print(f"저장소: {config['repo']}")
   print(f"자동 올리기: {'켜짐' if config.get('enabled') else '꺼짐'}")
+  left = sync.can_left()
+  print(f"저속 CAN(버튼 신호): {f'켜짐, {left / 86400:.0f}일 뒤 저절로 꺼짐' if left else '꺼짐'}")
   if state.get("at"):
     print(f"마지막으로 올린 때: {time.strftime('%Y-%m-%d %H:%M', time.localtime(state['at']))}")
   if state.get("error"):
@@ -54,6 +56,19 @@ def run(args: list[str]) -> int:
       if sync.config.get("repo"):
         sync.set_enabled(False)
       print("자동 올리기를 껐습니다. 이미 올린 기록은 GitHub에 남아 있습니다.")
+      return 0
+    if args in (["can", "on"], ["can", "off"]):
+      on = args[1] == "on"
+      if on and not sync.config.get("enabled"):
+        print("먼저 자동 올리기를 켜세요: carrot drivelog test")
+        return 1
+      if sync.config.get("repo"):
+        sync.set_can(on)
+      if on:
+        print(f"앞으로 {module.CAN_DAYS}일 동안 저속 CAN(버튼·문·공조 신호)도 함께 올립니다. 그 뒤에는 저절로 꺼집니다.")
+        print("알려진 와이파이 암호·스마트키·차대번호·위치 신호는 뺍니다. 정체를 모르는 신호는 들어가니 저장소를 비공개로 두세요.")
+      else:
+        print("저속 CAN 올리기를 껐습니다. 이미 올린 것은 GitHub에 남아 있습니다.")
       return 0
   except module.SyncError as error:
     print(error)
