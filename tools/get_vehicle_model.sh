@@ -5,6 +5,7 @@ set -euo pipefail
 
 URL="https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx"
 SHA256="c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d"
+SIZE=3659407
 DIR="${VEHICLE_MODEL_DIR:-/data/vehicle-class-shadow}"
 FILE="$DIR/yolox_nano.onnx"
 
@@ -19,9 +20,15 @@ same() { [ -f "$1" ] && echo "$SHA256  $1" | sha256sum -c --status; }
 mkdir -p "$DIR"
 if ! same "$FILE"; then
   echo "주변 차를 찾는 모델을 받아요 (3.6MB)."
-  if ! curl -fL --retry 3 -o "$FILE.part" "$URL"; then
-    rm -f "$FILE.part"
-    echo "받지 못했어요. 인터넷 연결을 보고 다시 실행해 주세요."
+  # a slow connection drops now and then: go on where it stopped, now or when this is run again
+  for _ in $(seq 30); do
+    same "$FILE.part" && break
+    curl -fL --connect-timeout 20 --speed-limit 100 --speed-time 30 -C - -o "$FILE.part" "$URL" && break
+    echo "끊겨서 이어서 받아요."
+    sleep "${RETRY_S:-3}"
+  done
+  if ! same "$FILE.part" && [ "$(stat -c %s "$FILE.part" 2>/dev/null || echo 0)" -lt "$SIZE" ]; then
+    echo "다 받지 못했어요. 인터넷 연결을 보고 다시 실행하면 이어서 받아요."
     exit 1
   fi
   if ! same "$FILE.part"; then
