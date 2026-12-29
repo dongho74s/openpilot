@@ -1,0 +1,269 @@
+"""주행 로그의 CAN에 앞차 위치(거리·상대속도·좌우)나 사각지대가 실려 있는지, 주행 모델이 본 앞차와 맞춰 찾는다 (차 주인 요청, 2026-12-29).
+
+콤마에서 주차 중에: python -m openpilot.selfdrive.carrot.can_position_match [구간 수, 기본 20]
+
+- 읽기만 한다. 차나 보드에 보내는 것이 없고, 주행이 시작되면 멈춘다.
+- 화면에는 주소·비트 자리·맞는 정도만 나온다. rlog에는 와이파이 암호와 차대번호도 있어 CAN 내용은 찍지 않는다.
+- 콤마가 듣는 고속 CAN(b0, b1, b2)과 B1 보드가 남긴 저속 CAN(low)을 모두 본다.
+
+우연을 거르는 법: 앞차 거리는 내 속도를 따라가므로 속도로 설명되는 몫을 빼고, 짝수 분과 홀수 분에서 따로 맞아야 하며,
+2초 동안의 변화도 함께 움직여야 한다. 계수기나 연료처럼 천천히 변하는 값은 마지막 조건에서 떨어진다.
+"""
+import os
+import sys
+from collections import Counter
+
+import numpy as np
+
+SAMPLE_S, CHANGE_S = 0.2, 2.0
+FRESH_S = {'low': 3.0}            # 저속 CAN은 값이 바뀔 때나 1~2초마다 온다. 나머지는 1초
+WIDTHS = range(6, 13)
+MIN_ROWS = 300
+LEVEL, CHANGE = 0.8, 0.4          # 이만큼은 맞아야 '유력'
+TARGETS = ('distance', 'speed', 'side')
+NAMES = {'distance': '앞차 거리(m)', 'speed': '앞차 상대속도(m/s)', 'side': '앞차 좌우(m)',
+         'bsdL': '왼쪽 사각지대', 'bsdR': '오른쪽 사각지대', 'lead': '앞차 있음'}
+CAMERA = set(range(0x420, 0x42D)) | set(range(0x440, 0x44D))
+RADAR = set(range(0x460, 0x480))
+
+
+class Samples:
+  """SAMPLE_S마다 앞차와 그때까지 받은 CAN 값."""
+  def __init__(self):
+    self.t, self.block, self.ref = [], [], []
+    self.rows, self.data = {}, {}     # 주소별: 몇 번째 표본인가, 8바이트씩
+    self.latest = {}
+    self.at, self.now = None, {'v': 0.0, 'bsdL': False, 'bsdR': False}
+
+  def new_block(self):
+    self.latest, self.at = {}, None
+
+  def frame(self, t, key, data):
+    if 0 < len(data) <= 8:
+      self.latest[key] = (t, bytes(data).ljust(8, b'\0'))
+
+  def sample(self, t, block, lead):
+    """lead: (거리, 상대속도, 좌우) 또는 None."""
+    if self.at is not None and t - self.at < SAMPLE_S - 0.01:
+      return
+    self.at = t
+    n = len(self.t)
+    self.t.append(t)
+    self.block.append(block)
+    self.ref.append((self.now['v'], *(lead or (np.nan,) * 3), lead is not None, self.now['bsdL'], self.now['bsdR']))
+    for key, (seen, data) in self.latest.items():
+      if t - seen < FRESH_S.get(key[0], 1.0):
+        self.rows.setdefault(key, []).append(n)
+        self.data.setdefault(key, bytearray()).extend(data)
+
+
+def residual(basis, y):
+  return y - basis @ np.linalg.lstsq(basis, y, rcond=None)[0]
+
+
+def corr(a, b):
+  a, b = a - a.mean(), b - b.mean()
+  size = np.sqrt((a @ a) * (b @ b))
+  return float(a @ b / size) if size > 1e-9 else 0.0
+
+
+def speed_basis(v):
+  return np.stack([np.ones_like(v), v, v * v, v < 0.5], 1).astype(float)
+
+
+def agreement(x, y, v, t, block):
+  """(값이 맞는 정도, 2초 변화가 맞는 정도): 짝수 분과 홀수 분 가운데 나쁜 쪽. 방향이 다르면 0."""
+  levels, changes = [], []
+  step = round(CHANGE_S / SAMPLE_S)
+  for half in (0, 1):
+    m = block % 2 == half
+    if m.sum() < MIN_ROWS // 2:
+      return 0.0, 0.0
+    basis = speed_basis(v[m])
+    levels.append(corr(residual(basis, x[m]), residual(basis, y[m])))
+    xm, ym, tm = x[m], y[m], t[m]
+    near = np.abs(tm[step:] - tm[:-step] - CHANGE_S) < 0.5
+    changes.append(corr((xm[step:] - xm[:-step])[near], (ym[step:] - ym[:-step])[near]) if near.sum() > 50 else 0.0)
+  if levels[0] * levels[1] <= 0:
+    return 0.0, 0.0
+  sign = np.sign(levels[0])
+  return min(map(abs, levels)), max(0.0, min(sign * c for c in changes))
+
+
+def fields(words, signed):
+  """(첫 비트, 너비, 부호, 값). GM은 큰 자리가 앞(모토로라)."""
+  moving = int(np.bitwise_or.reduce(words ^ words[0]))
+  for width in WIDTHS:
+    for start in range(65 - width):
+      shift = 64 - start - width
+      if not moving >> (shift + width - 1) & 1 and not signed:
+        continue       # 맨 앞 비트가 안 변하면 더 좁은 자리와 같다
+      if bin(moving >> shift & (1 << width) - 1).count('1') < 4:
+        continue
+      raw = (words >> np.uint64(shift) & np.uint64((1 << width) - 1)).astype(np.int64)
+      yield start, width, False, raw
+      if signed:
+        yield start, width, True, raw - ((raw >> (width - 1)) << width)
+
+
+def analyse(samples):
+  """{이름: [결과]} 맞는 순서대로. 결과: dict(key, start, width, signed, level, change, scale, offset, error)."""
+  t, block = np.array(samples.t), np.array(samples.block)
+  ref = np.array(samples.ref, float).reshape(-1, 7)
+  out = {name: [] for name in NAMES}
+  for key, rows in samples.rows.items():
+    rows = np.array(rows)
+    words = np.frombuffer(bytes(samples.data[key]), '>u8').astype(np.uint64)
+    if len(rows) < MIN_ROWS or (words == words[0]).all():
+      continue
+    v, lead = ref[rows, 0], ref[rows, 4] > 0
+    for column, name in ((4, 'lead'), (5, 'bsdL'), (6, 'bsdR')):
+      y = ref[rows, column]
+      if 20 <= y.sum() <= len(y) - 20:
+        best = max((abs(corr((words >> np.uint64(63 - b) & np.uint64(1)).astype(float), y)), b) for b in range(64))
+        out[name].append({'key': key, 'start': best[1], 'width': 1, 'signed': False, 'level': best[0], 'change': best[0]})
+    if lead.sum() < MIN_ROWS:
+      continue
+    words, rows, v = words[lead], rows[lead], v[lead]
+    best = {}
+    for start, width, signed, x in fields(words, True):
+      top = (1 << width) - 1
+      keep = np.ones(len(x), bool)
+      for empty in ((0, top) if not signed else (-(top + 1) // 2, top // 2)):   # '없음'으로 흔히 쓰는 값
+        m = x == empty
+        if m.mean() > 0.02:
+          keep &= ~m
+      if keep.sum() < MIN_ROWS or np.ptp(x[keep]) < 8:
+        continue
+      xs, picked = x[keep].astype(float), rows[keep]
+      # 표본의 1/5로 먼저 거른다
+      few = slice(None, None, 5) if len(xs) > 5 * MIN_ROWS else slice(None)
+      basis = speed_basis(v[keep][few])
+      rx = residual(basis, xs[few])
+      for i, name in enumerate(TARGETS):
+        y = ref[picked, i + 1]
+        if abs(corr(rx, y[few])) < 0.2:   # rx에는 속도 몫이 없어 y에서 뺄 필요가 없다
+          continue
+        level, change = agreement(xs, y, v[keep], t[picked], block[picked])
+        score = min(level / LEVEL, change / CHANGE, 1.0) + 0.1 * (level + change) + 0.002 * width
+        if score > best.get(name, (0,))[0]:
+          scale, offset = np.polyfit(xs, y, 1)
+          best[name] = (score, {'key': key, 'start': start, 'width': width, 'signed': signed, 'level': level, 'change': change,
+                                'scale': scale, 'offset': offset, 'error': float(np.median(np.abs(xs * scale + offset - y)))})
+    for name, (_, found) in best.items():
+      out[name].append(found)
+  for found in out.values():
+    found.sort(key=lambda r: -min(r['level'] / LEVEL, r['change'] / CHANGE))
+  return out
+
+
+def likely(r):
+  return r['level'] >= LEVEL and r['change'] >= (LEVEL if r['width'] == 1 else CHANGE)
+
+
+def label(key):
+  bus, address = key
+  return f'{bus} 0x{address:X}'
+
+
+def report(samples, found):
+  ref = np.array(samples.ref, float).reshape(-1, 7)
+  moving = int(((ref[:, 4] > 0) & (ref[:, 0] > 1.4)).sum())
+  lines = [f"표본 {len(ref)}개, 앞차 있음 {int(ref[:, 4].sum())}, 그중 주행 중 {moving}, 사각지대 왼 {int(ref[:, 5].sum())} 오 {int(ref[:, 6].sum())}"]
+  for bus, count in sorted(Counter(bus for bus, _ in samples.rows).items()):
+    ids = {a for b, a in samples.rows if b == bus}
+    stock = '' if bus == 'low' else f', 순정 카메라 물체 {len(ids & CAMERA)}개, 순정 레이더 물체 {len(ids & RADAR)}개'
+    lines.append(f'{bus}: 주소 {count}개{stock}')
+  for name, title in NAMES.items():
+    rows = found[name]
+    count = sum(map(likely, rows))
+    lines.append(f'[{title}] ' + (f'유력 {count}개' if count else '맞는 신호 없음'))
+    for r in rows[:4]:
+      place = f"{label(r['key'])} 비트 {r['start']}~{r['start'] + r['width'] - 1}{' 부호' if r['signed'] else ''}"
+      fit = f", 1칸 {r['scale']:.4g} + {r['offset']:.4g}, 오차 {r['error']:.2f}" if 'scale' in r else ''
+      lines.append(f"  {'*' if likely(r) else ' '} {place}: 값 {r['level']:.2f} 변화 {r['change']:.2f}{fit}")
+  return '\n'.join(lines)
+
+
+# ---- 콤마의 로그 ----
+
+def feed(samples, events, block):
+  """rlog 한 구간. 저속 CAN은 묶여 늦게 오므로 다음 표본에 들어간다(최대 약 0.1초)."""
+  from openpilot.selfdrive.carrot import b1_log
+  samples.new_block()
+  for e in events:
+    which, t = e.which(), e.logMonoTime * 1e-9
+    if which == 'can':
+      for c in e.can:
+        if c.src < 3:
+          samples.frame(t, (f'b{c.src}', c.address), c.dat)
+    elif which == b1_log.SERVICE:
+      got = b1_log.unpack(bytes(getattr(e, which)))
+      if got and not got[0]:
+        for f in got[1]:
+          samples.frame(t, ('low', f.address), f.data)
+    elif which == 'carState':
+      cs = e.carState
+      samples.now.update(v=cs.vEgo, bsdL=cs.leftBlindspot, bsdR=cs.rightBlindspot)
+    elif which == 'radarState':
+      lead = e.radarState.leadOne
+      samples.sample(t, block, (lead.dRel, lead.vRel, lead.yRel) if lead.status else None)
+
+
+def busy_seconds(path, read_events):
+  """이 구간에서 달리면서 앞차가 보인 정도(qlog로 가볍게)."""
+  v = n = 0
+  try:
+    for e in read_events(path):
+      if e.which() == 'carState':
+        v = e.carState.vEgo
+      elif e.which() == 'radarState':
+        n += v > 1.4 and e.radarState.leadOne.status
+  except Exception:
+    pass
+  return n
+
+
+def main(argv):
+  from openpilot.common.params import Params
+  from openpilot.selfdrive.carrot.tuning_advice.extract import REALDATA, read_events
+  count = int(argv[0]) if argv else 20
+  params = Params()
+
+  def parked():
+    if params.get_bool('IsOnroad'):
+      raise SystemExit('차가 켜져 있어 멈췄습니다. 주차하고 시동을 끈 뒤 다시 해 주세요.')
+  parked()
+  os.nice(19)
+  segments = []
+  for name in os.listdir(REALDATA):
+    folder = os.path.join(REALDATA, name)
+    if not os.path.isdir(folder) or any(f.endswith('.lock') for f in os.listdir(folder)):
+      continue
+    logs = [next((p for x in ('.zst', '') if os.path.exists(p := os.path.join(folder, kind + x))), None) for kind in ('qlog', 'rlog')]
+    if all(logs):
+      segments.append((os.path.getmtime(logs[1]), *logs))
+  segments = sorted(segments)[-150:]
+  print(f'구간 {len(segments)}개 가운데 앞차를 따라 달린 {count}개를 고르는 중…', file=sys.stderr, flush=True)
+  ranked = []
+  for _, qlog, rlog in segments:
+    parked()
+    ranked.append((busy_seconds(qlog, read_events), rlog))
+  ranked = [r for r in sorted(ranked, reverse=True)[:count] if r[0] > 0]
+  samples = Samples()
+  for i, (_, rlog) in enumerate(ranked):
+    parked()
+    print(f'읽는 중 {i + 1}/{len(ranked)}', file=sys.stderr, flush=True)
+    try:
+      feed(samples, read_events(rlog), i)
+    except Exception as error:      # 전원이 끊겨 잘린 로그: 앞부분은 쓴다
+      print(f'  끝이 잘린 구간({type(error).__name__})', file=sys.stderr)
+  if len(samples.t) < MIN_ROWS:
+    raise SystemExit('앞차를 따라 달린 로그가 모자랍니다.')
+  print('맞춰 보는 중… 몇 분 걸릴 수 있습니다', file=sys.stderr, flush=True)
+  parked()
+  print(report(samples, analyse(samples)))
+
+
+if __name__ == '__main__':
+  main(sys.argv[1:])
