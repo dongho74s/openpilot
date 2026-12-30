@@ -218,7 +218,7 @@ def test_manager_keeps_manual_requests_separate_and_checks_auto_before_cleanup()
                  for n in ast.walk(hardware))
 
 
-@pytest.mark.parametrize("mode", ["automatic", "ignition_during_final_check", "manual_shutdown", "manual_reboot"])
+@pytest.mark.parametrize("mode", ["automatic", "ignition_during_final_check", "manual_shutdown", "manual_reboot", "reboot_waits_for_jetson"])
 def test_actual_manager_loop_uses_cancellable_auto_path(mode):
   root = Path(__file__).resolve().parents[3]
   tree = ast.parse((root / "system/manager/manager.py").read_text())
@@ -232,8 +232,9 @@ def test_actual_manager_loop_uses_cancellable_auto_path(mode):
   values = {REQUEST_KEY: request(), "DongleId": "isolated-test"}
   if mode == "manual_shutdown":
     values["DoShutdown"] = True
-  if mode == "manual_reboot":
+  if mode in ("manual_reboot", "reboot_waits_for_jetson"):
     values["DoReboot"] = True
+  waits = Mock(side_effect=lambda off: mode == "reboot_waits_for_jetson" and polls.count(1000) < 2)
   params = NS(get=lambda k: values.get(k), get_bool=lambda k: bool(values.get(k, False)),
               get_float=lambda k: {LOW_VOLTAGE_KEY: 11.5}[k],
               put=lambda k, v: values.update({k: v}), put_bool=lambda k, v: values.update({k: v}))
@@ -265,6 +266,7 @@ def test_actual_manager_loop_uses_cancellable_auto_path(mode):
     "try_automatic_shutdown": lambda s, p, fn, **kw: try_automatic_shutdown(s, p, fn, clock=lambda: 100., **kw),
     "restart_record": NS(note_exit=lambda reason, volts: noted.append((reason, volts, shutdown.called)), add_power_chip=Mock()),
     "car_voltage": lambda s: s["peripheralState"].voltage,
+    "jetson_nap": NS(BeforeRestart=lambda: NS(waits=waits)),
   }
   exec(compile(ast.Module(body=[thread], type_ignores=[]), "manager.py", "exec"), globals_)
   globals_["manager_thread"](NS(update=lambda *_: False))
@@ -282,6 +284,11 @@ def test_actual_manager_loop_uses_cancellable_auto_path(mode):
     assert values["LastManagerExitReason"].startswith("DoReboot ")
     assert noted == [("DoReboot", 11400, False)]
     assert globals_["ensure_running"].call_count == 3
+    waits.assert_called_once_with(False)  # The ignition is on.
+  elif mode == "reboot_waits_for_jetson":
+    assert polls == [1000, 1000] and globals_["ensure_running"].call_count == 3, "the manager goes on with its work meanwhile"
+    shutdown.assert_not_called()  # Though a poweroff was asked for as well.
+    assert waits.call_args_list == [((True,),)] * 2 and noted == [("DoReboot", 11400, False)]
   else:
     globals_["notify_automatic_shutdown"].assert_not_called()
     shutdown.assert_not_called()  # Manual poweroff/reboot stays in main(), after cleanup.
