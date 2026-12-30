@@ -2718,6 +2718,41 @@ def test_reverse_frames_are_allowed():
   assert oc.REVERSE_ON == "AE2AFFFFFFFFFF" and oc.REVERSE_ON in oc.REQUESTS
 
 
+def test_reverse_patterns_are_allowed_and_stay_in_cpid_2a():
+  assert len(oc.REVERSE_PATTERNS) == len(set(oc.REVERSE_PATTERNS)) == 19 and oc.REVERSE_PATTERNS[0] == oc.REVERSE_ON
+  assert all(f[:4] == "AE2A" and len(f) == 14 and f in oc.REQUESTS for f in oc.REVERSE_PATTERNS)
+  assert oc.REVERSE_PATTERNS[3] == "AE2A0101000000" and oc.REVERSE_PATTERNS[18] == "AE2A0000808000"
+  assert [oc.reverse_frame(FakeParams(ObdReversePattern=v)) for v in (-1, 0, 19)] == [oc.REVERSE_ON] * 3
+
+
+def test_the_reverse_pattern_is_the_only_frame_sent(tmp_path):
+  r = rev_rig(tmp_path, params=dict(ObdReversePattern=5))
+  r.step(1.0, model(), car(**P))
+  run_for(r, 6.1, model(), car(**P))
+  assert set(ae(r)) == {oc.REVERSE_PATTERNS[5]}
+
+
+def test_another_reverse_pattern_hands_the_old_one_back_first(tmp_path):
+  r = rev_rig(tmp_path)
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  r.params.v["ObdReversePattern"] = 2
+  n = len(r.sent)
+  run_for(r, 5.0, model(), car(**P))
+  out = ae(r, n)
+  first = out.index(oc.END_CONTROL)
+  assert set(out[:first]) <= {oc.REVERSE_ON} and set(out[first + 1:]) == {oc.REVERSE_PATTERNS[2]}
+
+
+def test_the_reverse_blink_uses_the_pattern(tmp_path):
+  r = revb_rig(tmp_path, params=dict(ObdReversePattern=2))
+  r.step(1.0, model(), car(**P))
+  run_for(r, 1.0, model(), car(**P))
+  rev_press(r)
+  run_for(r, 4.0, model(), car(**P))
+  assert ae(r).count(oc.REVERSE_PATTERNS[2]) == oc.REV_FLASHES and oc.REVERSE_ON not in ae(r)
+
+
 def test_reverse_lamps_stay_lit_while_parked(tmp_path):
   r = rev_rig(tmp_path)
   seen = []

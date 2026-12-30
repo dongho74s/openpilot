@@ -963,6 +963,7 @@
               "params": [
                 "ObdHighBeamButton",
                 "ObdReverseLamp",
+                "ObdReversePattern",
                 "ObdReverseButton"
               ]
             },
@@ -1229,6 +1230,114 @@
       "default": 0,
       "unit": 1,
       "control": "toggle",
+      "inactive_when": [
+        {
+          "when": {
+            "param": "ObdControl",
+            "eq": 0
+          },
+          "ko": "OBD 제어(ObdControl)가 꺼져 있습니다.",
+          "en": "OBD control (ObdControl) is off.",
+          "zh": "OBD 控制（ObdControl）已关闭。"
+        }
+      ]
+    },
+    {
+      "group": "OBD제어",
+      "name": "ObdReversePattern",
+      "title": "리버스 하이빔 패턴",
+      "descr": "리버스 하이빔과 ×5 버튼이 켜는 등을 고릅니다. 0(전체)에서 브레이크등이 같이 켜지는 차에서 후진등만 켜지는 번호를 찾아 쓰는 설정입니다. P단에 세우고 '리버스 하이빔'을 켠 채 1, 2를 먼저 보고, 그래도 같이 켜지면 3~18을 하나씩 골라 보세요. 바꾸면 켜 둔 등을 먼저 차에 돌려준 뒤 새 번호로 켭니다(약 1~2초). 아무 등도 안 켜지는 번호가 있을 수 있습니다. 번호를 찾는 동안에는 주행하지 마세요. 고른 번호는 시동을 꺼도 남습니다.",
+      "egroup": "OBD",
+      "etitle": "Reverse high beam pattern",
+      "edescr": "Picks which lamps the reverse high beam and its ×5 button light. For cars where 0 (all) also lights the brake lamps: find the number that lights the reverse lamps alone. Park in P, switch 'Reverse high beam' on, try 1 and 2 first, then 3-18 one by one. A change hands the lit lamps back to the car first, then lights the new number (about 1-2 s). Some numbers may light nothing. Do not drive while searching. The number is kept when the car is turned off.",
+      "cgroup": "OBD控制",
+      "ctitle": "倒车远光模式",
+      "cdescr": "选择倒车远光及 ×5 按钮点亮的灯。用于选 0（全部）时刹车灯也会亮的车，找出只点亮倒车灯的编号。请停在 P 挡并开启“倒车远光”，先试 1、2，再逐个试 3~18。更改时先把已点亮的灯交还给车辆，再按新编号点亮（约 1~2 秒）。有些编号可能不亮任何灯。查找期间请勿行驶。熄火后编号仍会保留。",
+      "hidden_brands": [
+        "body",
+        "chrysler",
+        "ford",
+        "honda",
+        "hyundai",
+        "mazda",
+        "nissan",
+        "psa",
+        "rivian",
+        "subaru",
+        "tesla",
+        "toyota",
+        "volkswagen"
+      ],
+      "min": 0,
+      "max": 18,
+      "default": 0,
+      "unit": 1,
+      "control": "select",
+      "options": {
+        "ko": [
+          "0 전체 (기존)",
+          "1 첫째 짝",
+          "2 둘째 짝",
+          "3 첫째 짝 비트 0x01",
+          "4 첫째 짝 비트 0x02",
+          "5 첫째 짝 비트 0x04",
+          "6 첫째 짝 비트 0x08",
+          "7 첫째 짝 비트 0x10",
+          "8 첫째 짝 비트 0x20",
+          "9 첫째 짝 비트 0x40",
+          "10 첫째 짝 비트 0x80",
+          "11 둘째 짝 비트 0x01",
+          "12 둘째 짝 비트 0x02",
+          "13 둘째 짝 비트 0x04",
+          "14 둘째 짝 비트 0x08",
+          "15 둘째 짝 비트 0x10",
+          "16 둘째 짝 비트 0x20",
+          "17 둘째 짝 비트 0x40",
+          "18 둘째 짝 비트 0x80"
+        ],
+        "en": [
+          "0 All (as before)",
+          "1 First pair",
+          "2 Second pair",
+          "3 First pair bit 0x01",
+          "4 First pair bit 0x02",
+          "5 First pair bit 0x04",
+          "6 First pair bit 0x08",
+          "7 First pair bit 0x10",
+          "8 First pair bit 0x20",
+          "9 First pair bit 0x40",
+          "10 First pair bit 0x80",
+          "11 Second pair bit 0x01",
+          "12 Second pair bit 0x02",
+          "13 Second pair bit 0x04",
+          "14 Second pair bit 0x08",
+          "15 Second pair bit 0x10",
+          "16 Second pair bit 0x20",
+          "17 Second pair bit 0x40",
+          "18 Second pair bit 0x80"
+        ],
+        "zh": [
+          "0 全部（原样）",
+          "1 第一对",
+          "2 第二对",
+          "3 第一对 位 0x01",
+          "4 第一对 位 0x02",
+          "5 第一对 位 0x04",
+          "6 第一对 位 0x08",
+          "7 第一对 位 0x10",
+          "8 第一对 位 0x20",
+          "9 第一对 位 0x40",
+          "10 第一对 位 0x80",
+          "11 第二对 位 0x01",
+          "12 第二对 位 0x02",
+          "13 第二对 位 0x04",
+          "14 第二对 位 0x08",
+          "15 第二对 位 0x10",
+          "16 第二对 位 0x20",
+          "17 第二对 位 0x40",
+          "18 第二对 位 0x80"
+        ]
+      },
       "inactive_when": [
         {
           "when": {

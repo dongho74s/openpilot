@@ -165,6 +165,13 @@ def _show_timeline():
 SHOW_TIMELINE = _show_timeline()
 REVERSE_ON = SHOW_REVERSE   # ObdReverseLamp: the reverse lamps held lit, any gear
 REVERSE_OFF = _off(REVERSE_ON)   # the reverse blink's OFF (mask 0): dark between flashes; the hand-back is still AE 00
+# ObdReversePattern value -> CPID 2A frame. All five bytes at FF lit the brake lamps along with the reverse lamps on the
+# Trailblazer (12/30), so the bits of the reverse lamps alone are picked in the car: 0 everything (as before), 1 / 2 the
+# first / second byte pair, 3-10 one bit of the first pair, 11-18 one bit of the second. A pair is read as in CPID 02 and
+# 0F (which outputs are held, then lit), so both of its bytes carry the same bits.
+_BITS = tuple(1 << i for i in range(8))
+REVERSE_PATTERNS = (REVERSE_ON, "AE2AFFFF000000", "AE2A0000FFFF00", *(f"AE2A{b:02X}{b:02X}000000" for b in _BITS),
+                    *(f"AE2A0000{b:02X}{b:02X}00" for b in _BITS))
 SHOW_LEN_S = round(SHOW_TIMELINE[-1][0] + 0.4, 2)   # the show's end (AE 00 hands everything back), just after its last frame
 SHOW_LOOP_S = 0.01            # the loop's pause while a show (or a fast blink) plays: a frame every beat, not one every
                               # beat + FAST_LOOP_S
@@ -175,7 +182,7 @@ SHOW_FRAMES = tuple(dict.fromkeys(f for _, f in SHOW_TIMELINE))
 ROOF_READ = "2290E01"         # sunroof position (6290E0xx, 00 closed): a read, nothing moves
 BODY_FRAMES = tuple(dict.fromkeys(g for f, _, _ in MOVES.values() for g in (f, _off(f))))
 REQUESTS = tuple(dict.fromkeys((POCKET_ON, POCKET_OFF, END_CONTROL, TESTER_PRESENT, *PROBE_REQUESTS, *TURN_FRAMES, *TEST_FRAMES,
-                                *BEAM_FRAMES, *HOLD_FRAMES, TURN_RELEASE, REVERSE_ON, REVERSE_OFF, *SHOW_FRAMES,
+                                *BEAM_FRAMES, *HOLD_FRAMES, TURN_RELEASE, *REVERSE_PATTERNS, REVERSE_OFF, *SHOW_FRAMES,
                                 ROOF_READ, *BODY_FRAMES)))
 # Adapter settings only; none of them puts a frame on the bus. ATRV reads the supply voltage (keeps the link busy).
 INIT = ("ATE0", "ATL0", "ATS0", "ATH0", "ATSP6", "ATCAF1", "ATST19", "ATAT1", f"ATSH{BCM_TX:03X}", f"ATCRA{BCM_RX:03X}")
@@ -619,6 +626,15 @@ def lamp_test_bits(params):
   return LAMP_TEST_BITS[v] if 0 < v < len(LAMP_TEST_BITS) else 0
 
 
+def reverse_frame(params):
+  """The CPID 2A frame the ObdReversePattern setting picks (everything lit when unset or out of range)."""
+  try:
+    v = int(params.get_int("ObdReversePattern"))
+  except Exception:   # no such key in a params library built before it
+    return REVERSE_ON
+  return REVERSE_PATTERNS[v] if 0 <= v < len(REVERSE_PATTERNS) else REVERSE_ON
+
+
 def signal_check(path=CHECK_PATH, now=time.monotonic):
   """The turn-signal test asked for on the settings page and still young enough to start, or None."""
   try:
@@ -772,6 +788,7 @@ class ObdControl:
     self.rev_blink_fails = 0
     self.rev_waited = False     # the last step had a reverse edge or hand-back due but a turn-lamp request took it
     self.rev_on = self.rev_wanted = False   # ObdReverseLamp on, onroad, GM
+    self.rev_frame = self.rev_sent = REVERSE_ON   # the frame ObdReversePattern picks; the one last sent
     self.rev_lit = False        # a reverse-lamp ON went out and no AE 00 was confirmed since
     self.rev_addr = None        # the dongle it went out through (only its AE 00 counts)
     self.rev_next = 0.0         # next reverse-lamp ON (the refresh, or a refused ON's retry)
@@ -932,6 +949,7 @@ class ObdControl:
     test = lamp_test_bits(self.params)
     beam = self.params.get_bool("ObdHighBeamButton")
     rev = self.params.get_bool("ObdReverseLamp")
+    self.rev_frame = reverse_frame(self.params)
     hbl = self.params.get_bool("ObdHighBeamLamp")
     revb = self.params.get_bool("ObdReverseButton")
     show = self.params.get_bool("ObdLightShow")
@@ -1377,7 +1395,7 @@ class ObdControl:
     here = self.link.address == self.rev_addr
     if self.rev_blink_lit and here or self.rev_blink_left:
       return t >= self.rev_blink_next
-    return self.rev_lit and here and not self.rev_on and t >= self.rev_off_next
+    return self.rev_lit and here and (not self.rev_on or self.rev_sent != self.rev_frame) and t >= self.rev_off_next
 
   # --- turn lamps: turn-signal hold, night mode, lamp test, high-beam button ---------------------------------------------
   # --- light show ------------------------------------------------------------------------------------------------------
@@ -1941,7 +1959,8 @@ class ObdControl:
     fast, one edge per step with nothing else sent (`free`): ON, then the mask-0 OFF, which only darkens them between
     flashes; after the last OFF they are held again, or handed back. The hand-back is AE 00, never the mask alone:
     whether the mask gives an output back to the BCM (lit again in R) is not checked in the car. AE 00 lets the pocket
-    lamps and CPID 02 go too; they light again."""
+    lamps and CPID 02 go too; they light again. Another ObdReversePattern while lit: AE 00 first, then the new frame, so
+    no lamp of the old one stays lit."""
     ok = self._may_light() and not recovering and (not self.rev_lit or self.link.address == self.rev_addr)
     if self.rev_press is not None:
       if t - self.rev_press >= BEAM_PRESS_MAX_AGE_S:
@@ -1996,11 +2015,12 @@ class ObdControl:
         return
       self.rev_lit = self.rev_blink_lit = True   # sent: it may have taken even without a confirmation
       self.rev_blink_left -= 1
-      st = self._request(REVERSE_ON, TURN_WAIT_S)
+      self.rev_sent = self.rev_frame
+      st = self._request(self.rev_sent, TURN_WAIT_S)
       self.error = "" if st == "ok" else f"BCM answer to reverse blink: {st}"
       self.rev_blink_next = t + REV_ON_S
       return
-    want = self.rev_on and ok
+    want = self.rev_on and ok and not (self.rev_lit and self.rev_sent != self.rev_frame)
     if want:
       if t < self.rev_next + (HAZARD_KEEP_S if self.turn_side is not None and self.rev_lit and not self.rev_fails else 0.0) \
           or not idle:
@@ -2017,8 +2037,11 @@ class ObdControl:
         if fresh:
           self._unmark_show()   # nothing went out: no AE 00 owed for it
         return   # switched off meanwhile: the hand-back (if one is owed) goes next step
+      if self.rev_lit and self.rev_sent != self.rev_frame:
+        return   # another pattern picked meanwhile: the old one goes back first, next step
+      self.rev_sent = self.rev_frame
       self.rev_lit = True   # sent: it may have taken even without a confirmation, so AE 00 follows either way
-      st = self._request(REVERSE_ON, TURN_WAIT_S)
+      st = self._request(self.rev_sent, TURN_WAIT_S)
       if st == "ok":
         if self.rev_fails:
           self.error = ""
