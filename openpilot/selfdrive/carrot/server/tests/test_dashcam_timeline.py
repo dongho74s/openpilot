@@ -254,3 +254,31 @@ def test_the_command_and_the_server_agree_on_the_file(disk, monkeypatch):
   payload = timeline.build_route_timeline(ROUTE, names)
   assert payload["pending"] == 0 and payload["segments"][0]["error"] is True
   assert json.dumps(payload)
+
+
+def car_state(t, speed):
+  car = SimpleNamespace(vEgo=speed, aEgo=0.0, steeringAngleDeg=0.0, steeringTorque=0.0, vCruiseCluster=0.0,
+                        cruiseState=SimpleNamespace(speed=0.0), brakePressed=False, gasPressed=False, gearShifter="drive")
+  return SimpleNamespace(which=lambda: "carState", logMonoTime=round(t * 1e9), carState=car)
+
+
+def video_frame(t):
+  return SimpleNamespace(which=lambda: "qRoadEncodeIdx", logMonoTime=round(t * 1e9),
+                         qRoadEncodeIdx=SimpleNamespace(timestampEof=round(t * 1e9)))
+
+
+@pytest.mark.parametrize("video_start", (99.7, 100.0, 100.37))
+def test_graph_rows_are_where_the_app_draws_them(video_start):
+  # speed = the time itself. carState comes at 10 Hz, a little early or late, with a break of five seconds.
+  jitter = (0.0, -0.004, 0.003, -0.002, 0.004)
+  times = [100.0 + i * 0.1 + jitter[i % 5] for i in range(600) if not 300 <= i < 350]
+  messages = [car_state(t, t) for t in times] + [video_frame(video_start + i * 0.05) for i in range(1200)]
+  collected = drive_timeline.Timeline()
+  for message in sorted(messages, key=lambda m: m.logMonoTime):
+    collected.add(message)
+  result = collected.result()
+  series = result["series"]
+  drawn = [(series["t0"] + i * series["dt"], v / 3.6 - video_start) for i, v in enumerate(series["v"]) if v is not None]
+  assert max(abs(at - true) for at, true in drawn) < 0.12
+  assert drawn[0][0] < 0.5 and 59.0 < drawn[-1][0] <= result["duration"]
+  assert 20 <= series["v"].count(None) <= 26

@@ -12,17 +12,19 @@ from __future__ import annotations
 import bz2
 from collections.abc import Callable
 import json
+import math
 import os
 import sys
 import time
 
-VERSION = 2            # results of another version are made again (2: graph series for the app)
+VERSION = 3            # results of another version are made again (2: graph series for the app, 3: on a true time grid)
 QLOG_NAMES = ("qlog.zst", "qlog.bz2", "qlog")
 FRAME_S = 0.05
 MERGE_GAP_S = 2.0      # the same alert again within this is one alert
 HARD_DECEL = -3.0      # m/s^2, the threshold of the drive report (server/features/dashcam/report.py)
 HARD_DECEL_MIN_S = 0.2
-SERIES_DT_S = 0.2      # graph samples for the app record tab
+SERIES_DT_S = 0.2      # graph samples for the app record tab: row i is SERIES_DT_S * i after the first one
+SERIES_MAX_ROWS = 1500 # five minutes: more is a broken clock
 SAMPLE_GAP_S = 0.25    # carState comes 10 times a second in a qlog: a longer gap is a break
 CHECK_S = 0.5          # how often a running read makes sure that the car is still parked
 CAUSE_BEFORE_S, CAUSE_AFTER_S = 1.0, 0.5   # what the driver did around the end of control is why it ended. After it
@@ -85,8 +87,8 @@ class Timeline:
     self.braking: dict | None = None
     self.driver: dict[str, float] = {}     # what the driver did -> when last seen
     self.ended: dict | None = None         # the end of control whose cause is still open
-    self.series: list[dict] = []           # graph rows, one every SERIES_DT_S
-    self._series_at = 0.0
+    self.series: list[dict] = []           # graph rows, row i belongs to the time _series_start + i * SERIES_DT_S
+    self._series_start = 0.0
     self._vm = None
     self._vm_source = None
 
@@ -150,14 +152,25 @@ class Timeline:
         self._car_params = msg.carParams
     except Exception:
       return
-    if which != "carState" or t < self._series_at:
+    if which != "carState":
       return
-    self._series_at = t + SERIES_DT_S
+    # The app draws row i at i * SERIES_DT_S. "The next one at least SERIES_DT_S later" took every third message instead
+    # of every second whenever the 10 Hz carState came a little early, and a minute was drawn as 45 seconds.
+    if not self.series:
+      self._series_start = t
+    row = math.floor((t - self._series_start) / SERIES_DT_S + 0.25)
+    missed = row - len(self.series)
+    if missed < 0 or row >= SERIES_MAX_ROWS:
+      return
+    if missed == 1:
+      self.series.append(self.series[-1])
+    else:
+      self.series.extend({} for _ in range(missed))     # a real break: no line there
     car = getattr(self, "_car_s", {})
     ctl = getattr(self, "_ctl_s", {})
     v = car.get("v", 0.0)
     self.series.append({
-      "t": t, "angle": car.get("angle", 0.0),
+      "angle": car.get("angle", 0.0),
       "anglePlan": self._angle(ctl.get("curvPlan"), v),
       "angleModel": self._angle(getattr(self, "_model_curv", None), v),
       "v": v * 3.6, "vSet": car.get("vSet", 0.0) * 3.6,
@@ -176,7 +189,6 @@ class Timeline:
         self._vm = VehicleModel(self._car_params)
       if self._vm is None:
         return None
-      import math
       params = getattr(self, "_params_s", {})
       if params.get("steerRatio", 0.0) > 1.0:
         self._vm.update_params(max(0.1, params.get("stiffnessFactor", 1.0)), params["steerRatio"])
@@ -275,10 +287,13 @@ class Timeline:
       events.append(out)
     events.sort(key=lambda e: e["t"])
     series = None
-    if self.series:
+    start = self._series_start - zero
+    skip = max(0, math.ceil(-start / SERIES_DT_S - 1e-6))     # before the first video frame
+    rows = self.series[skip:max(skip, math.floor((duration - start) / SERIES_DT_S + 1e-6) + 1)]
+    if rows:
       def col(key, digits):
-        return [None if r.get(key) is None else round(float(r[key]), digits) for r in self.series]
-      series = {"dt": SERIES_DT_S, "t0": at(self.series[0]["t"]),
+        return [None if r.get(key) is None else round(float(r[key]), digits) for r in rows]
+      series = {"dt": SERIES_DT_S, "t0": round(max(0.0, start + skip * SERIES_DT_S), 3), "grid": True,
                 "angle": col("angle", 2), "anglePlan": col("anglePlan", 2), "angleModel": col("angleModel", 2),
                 "v": col("v", 1), "vSet": col("vSet", 1), "a": col("a", 3), "accelCmd": col("accelCmd", 3),
                 "latAct": col("latAct", 3), "latDes": col("latDes", 3), "torque": col("torque", 3)}
