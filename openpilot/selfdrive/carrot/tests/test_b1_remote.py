@@ -1190,3 +1190,118 @@ def test_bench_over_the_socket(tmp_path, name, status):
     asyncio.run(go())
   finally:
     shutil.rmtree(short)
+
+
+# ── 주차 시험으로 하나씩 여는 것 (2026-12-30) ──
+def trail(tmp_path, answer='', firmware='rx21-20261228', dongles=()):
+  r = make(tmp_path, dongles=dongles)
+  r.car_name, r.board.firmware, sent = lambda: 'CHEVROLET_TRAILBLAZER', firmware, []
+  async def send(op, body=b''):
+    sent.append((op, bytes(body)))
+    r.reply(op, 0, '[tx] ARMED 15s' if op == b1.CAR else answer)
+  r.board.send = send
+  return r, sent
+
+
+def test_bench_moves_are_short_and_open_only_after_the_owner_saw_them(tmp_path, monkeypatch):
+  monkeypatch.setattr(b1, 'lamps_state', lambda: None)
+  d, p = dongle(AE3B0F01010101='EE3B')
+  r, sent = trail(tmp_path, dongles=[d])
+  start = d.clock()
+  assert asyncio.run(r.bench('window_open'))[0] == 'done' and sent == []
+  assert p.sent.count('AE3B0F01010101') == 1 and p.sent[-3:] == ['20', '2290E01', 'close'] and d.clock() - start < 5
+  assert not r.allowed('WINDOW_OPEN')                                                     # 보기 전에는 닫혀 있다
+  assert r.confirm('window_close')[0] == 'failed' and not r.allowed('WINDOW_CLOSE')
+  assert r.confirm('window_open')[0] == 'failed'                                          # 어긋난 확인은 시험도 지운다
+  r.benched = 'window_open', 'CHEVROLET_TRAILBLAZER', r.clock()
+  assert r.confirm('window_open')[0] == 'done' and r.allowed('WINDOW_OPEN') and not r.allowed('WINDOW_CLOSE')
+  again, _ = trail(tmp_path)
+  assert again.allowed('WINDOW_OPEN')                                                     # 다시 켜도 남는다
+  again.commands = lambda: False
+  assert not again.allowed('WINDOW_OPEN')
+  again.commands, again.car_name = lambda: True, lambda: 'CHEVROLET_EQUINOX'
+  assert not again.allowed('WINDOW_OPEN')                                                 # 다른 차에는 열리지 않는다
+  assert r.close_all()[0] == 'done' and not r.allowed('WINDOW_OPEN') and r.allowed('DOOR_LOCK')
+
+
+def test_bench_move_waits_for_the_lamps_and_the_ignition(tmp_path, monkeypatch):
+  d, p = dongle()
+  r, _ = trail(tmp_path, dongles=[d])
+  monkeypatch.setattr(b1, 'lamps_state', lambda: 'linked')
+  assert asyncio.run(r.bench('horn'))[0] == 'failed'
+  monkeypatch.setattr(b1, 'lamps_state', lambda: None)
+  r.onroad = True
+  assert asyncio.run(r.bench('horn'))[0] == 'failed' and r.confirm('horn')[0] == 'failed' and not p.sent[len(Dongle.SETUP):]
+
+
+def test_an_old_or_refused_test_opens_nothing(tmp_path):
+  r, _ = trail(tmp_path, '[tx] RSOFF REFUSED moving id=0x1024E097 len=3 sent=0')
+  assert asyncio.run(r.bench('stop'))[0] == 'failed' and r.confirm('stop')[0] == 'failed'
+  r.benched = 'stop', 'CHEVROLET_TRAILBLAZER', r.clock() - b1.CONFIRM_S - 1
+  assert r.confirm('stop')[0] == 'failed' and not r.allowed('VEHICLE_STOP')
+
+
+def test_remote_start_opens_after_stop_too(tmp_path):
+  r, sent = trail(tmp_path, '[tx] RSON OK bcm=yes id=0x1024E097 len=3 sent=2')
+  assert asyncio.run(r.bench('start'))[0] == 'done' and 'stop' in r.confirm('start')[1]
+  assert not r.allowed('VEHICLE_START')
+  r.benched = 'stop', 'CHEVROLET_TRAILBLAZER', r.clock()
+  assert r.confirm('stop')[0] == 'done' and r.allowed('VEHICLE_START') and r.allowed('VEHICLE_STOP')
+  assert not r.can_wake()                                                                 # 깨우기에는 쓰지 않는다
+  del sent[:]
+  assert asyncio.run(r.outcome('VEHICLE_START'))[0] == 'done'
+  assert sent == [(b1.CAR, b'\x80'), (b1.OP_COMFORT, bytes([0x7E, 3]))]
+  r.onroad = True
+  assert asyncio.run(r.outcome('VEHICLE_START'))[0] == 'failed' and len(sent) == 2
+
+
+@pytest.mark.parametrize('name', ['trunk_open', 'trunk_close'])
+def test_trunk_is_not_sent_to_a_board_that_does_not_know_it(tmp_path, name):
+  r, sent = trail(tmp_path)
+  status, message = asyncio.run(r.bench(name))
+  assert status == 'failed' and 'rx22' in message and sent == []
+
+
+def test_bench_comfort_goes_the_way_of_the_app(tmp_path):
+  r, sent = trail(tmp_path, '[tx] SEAT_LEVEL OK id=0x10722040 len=4 sent=1')
+  r.onroad = True
+  assert asyncio.run(r.bench('driver_heat'))[0] == 'done' and sent[-1] == (b1.OP_COMFORT, bytes([2, 0, 1]))
+  assert r.confirm('driver_heat')[0] == 'failed'
+
+
+@pytest.mark.parametrize('text', ['', '[]', '{"CHEVROLET_TRAILBLAZER": 3}', '{"CHEVROLET_TRAILBLAZER": ["TRUNK", "DOOR_LOCK", "REFRESH"]}'])
+def test_a_strange_record_opens_nothing(tmp_path, text):
+  (tmp_path / 'verified.json').write_text(text)
+  assert b1.Verified(tmp_path / 'verified.json').commands('CHEVROLET_TRAILBLAZER') == set()
+
+
+def test_bench_command_line_asks_before_and_after(monkeypatch):
+  from openpilot.selfdrive.carrot import b1_bench
+  sent = []
+  monkeypatch.setattr(b1_bench, 'send', lambda payload, path=None: sent.append(payload) or {'status': 'done', 'message': 'ok'})
+  says = iter(['window_open', 'y'])
+  assert b1_bench.main(['x', 'window_open'], read=lambda _: next(says)) == 0
+  assert sent == [{'ask': 'bench', 'name': 'window_open'}, {'ask': 'bench_confirm', 'name': 'window_open'}]
+  del sent[:]
+  assert b1_bench.main(['x', 'window_open'], read=lambda _: 'n') == 1 and sent == []
+  assert b1_bench.main(['x', 'horn'], read=lambda _: 'n') == 0 and sent == [{'ask': 'bench', 'name': 'horn'}]
+
+
+def test_the_whole_bench_over_the_socket(tmp_path):
+  import shutil
+  import tempfile
+  from openpilot.selfdrive.carrot import b1_bench
+  short = tempfile.mkdtemp(dir='/tmp')
+
+  async def go():
+    r, _ = trail(tmp_path, '[tx] RSOFF OK bcm=yes id=0x1024E097 len=3 sent=2')
+    server = await r.serve(short + '/s')
+    assert await asyncio.to_thread(b1_bench.main, ['x', 'stop'], lambda _: 'y', short + '/s') == 0
+    assert r.allowed('VEHICLE_STOP')
+    assert await asyncio.to_thread(b1_bench.main, ['x', 'close'], lambda _: 'y', short + '/s') == 0
+    assert not r.allowed('VEHICLE_STOP')
+    server.close()
+  try:
+    asyncio.run(go())
+  finally:
+    shutil.rmtree(short)

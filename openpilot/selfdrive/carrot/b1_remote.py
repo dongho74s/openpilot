@@ -57,7 +57,7 @@ COMFORT.update({'FRONT_DEFROST_ON': (8, 1, 0, 'FRONT_DEFROST', '앞유리 송풍
                 'REAR_DEFROST_ON': (9, 1, 0, 'REAR_DEFROST', '뒤 열선을 켰습니다'),
                 'REAR_DEFROST_OFF': (9, 0, 0, 'REAR_DEFROST', '뒤 열선을 껐습니다')})
 # 차종별 허용 명령. 주차 시험으로 확인한 차·명령만 넣는다. 없는 차종은 빈 목록(명령 0건)이고 읽기는 된다.
-# 트레일블레이저는 캡처 확정된 열선·통풍·앞뒤 열선과, 실차 확인된 문 잠금·해제를 연다(2026-12-25·2026-12-27). 시동·트렁크는 계속 닫혀 있다.
+# 트레일블레이저는 캡처 확정된 열선·통풍·앞뒤 열선과, 실차 확인된 문 잠금·해제를 연다(2026-12-25·2026-12-27). 나머지는 b1_bench로 시험하고 사람이 본 것만 그 콤마에서 열린다(Verified).
 ALLOWED_BY_CAR = {'CHEVROLET_TRAVERSE': frozenset((*CAR_COMMANDS, *MOVES, 'LOCK_FOLDING_ON', 'LOCK_FOLDING_OFF')),
                   'CHEVROLET_TRAILBLAZER': frozenset((*COMFORT, 'DOOR_LOCK', 'DOOR_UNLOCK')),
                   'CHEVROLET_TRAILBLAZER_CC': frozenset((*COMFORT, 'DOOR_LOCK', 'DOOR_UNLOCK'))}
@@ -66,7 +66,22 @@ ALLOWED_BY_CAR = {'CHEVROLET_TRAVERSE': frozenset((*CAR_COMMANDS, *MOVES, 'LOCK_
 # 보드(rx18부터)가 보내기 직전에 전원 꺼짐·정차를, 시동이면 P·후드·문까지 보고 하나라도 모르면 거절한다.
 BENCH_CARS = ('CHEVROLET_TRAILBLAZER', 'CHEVROLET_TRAILBLAZER_CC')
 BENCH_OP, BENCH_RX = 0x7E, 18
-BENCH = {'lock': 'DOOR_LOCK', 'unlock': 'DOOR_UNLOCK', 'start': 'VEHICLE_START', 'stop': 'VEHICLE_STOP'}
+BENCH = {'lock': 'DOOR_LOCK', 'unlock': 'DOOR_UNLOCK', 'start': 'VEHICLE_START', 'stop': 'VEHICLE_STOP',
+         'trunk_open': 'TRUNK_OPEN', 'trunk_close': 'TRUNK_CLOSE'}
+# 트렁크 요청은 rx21까지의 보드에 없다(0x7E가 1~4만 받는다). 새 보드가 0x7E 6·7로 받게 되면 이 번호를 맞춘다.
+BENCH_TRUNK_RX = 22
+# 동글로 하는 시험: (명령, 붙잡는 시간). 값은 트래버스에서 확인한 것이라 이 차에서는 다른 것이 움직일 수 있어 짧게만 붙잡는다.
+BENCH_MOVES = {'horn': ('PANIC', .6), 'window_open': ('WINDOW_OPEN', 1.5), 'window_close': ('WINDOW_CLOSE', 1.5),
+               'roof_open': ('SUNROOF_OPEN', 1.5), 'roof_close': ('SUNROOF_CLOSE', 1.5), 'roof_tilt': ('SUNROOF_TILT', 1.5)}
+# 이미 앱에 열려 있는 열선·통풍·앞뒤 열선. 같은 길로 보내 보기만 한다.
+BENCH_COMFORT = {'driver_heat': 'DRIVER_HEAT_1', 'driver_vent': 'DRIVER_VENT_1', 'driver_off': 'DRIVER_SEAT_OFF',
+                 'passenger_heat': 'PASSENGER_HEAT_1', 'passenger_vent': 'PASSENGER_VENT_1', 'passenger_off': 'PASSENGER_SEAT_OFF',
+                 'front_defrost': 'FRONT_DEFROST_ON', 'front_defrost_off': 'FRONT_DEFROST_OFF',
+                 'rear_defrost': 'REAR_DEFROST_ON', 'rear_defrost_off': 'REAR_DEFROST_OFF'}
+# 사람이 차에서 본 뒤 앱에 여는 것(b1_bench의 y). 잠금·해제는 이미 열려 있다.
+CONFIRMABLE = {name: command for name, command in BENCH.items() if command not in ('DOOR_LOCK', 'DOOR_UNLOCK')} | \
+              {name: m[0] for name, m in BENCH_MOVES.items()}
+CONFIRM_S = 180   # 시험한 뒤 이 안에 본 것만 받는다
 
 
 def allowed_commands(car_name):
@@ -134,6 +149,33 @@ def tank_liters(path=None):
     raw = (path or CAR_PARAMS).read_bytes()
     return next((liters for name, liters in TANKS.items() if name in raw), None)
   return None
+
+
+class Verified:
+  """이 차에서 시험하고 사람이 본 명령. 차종마다 따로 적는다. 파일이 이상하면 아무것도 열지 않는다."""
+
+  def __init__(self, path):
+    self.path, self.cars = path, {}
+    with suppress(OSError, ValueError, TypeError, AttributeError):
+      self.cars = {str(car): set(commands) & set(CONFIRMABLE.values()) for car, commands in json.loads(Path(path).read_text()).items()}
+
+  def save(self):
+    tmp = Path(f'{self.path}.tmp')
+    tmp.write_text(json.dumps({car: sorted(commands) for car, commands in self.cars.items()}))
+    os.replace(tmp, self.path)
+
+  def add(self, car, command):
+    self.cars.setdefault(car, set()).add(command)
+    self.save()
+
+  def clear(self, car):
+    self.cars.pop(car, None)
+    self.save()
+
+  def commands(self, car):
+    """원격시동은 끄기까지 확인한 뒤에만 연다."""
+    seen = self.cars.get(car, set()) if car in BENCH_CARS else set()
+    return seen if 'VEHICLE_STOP' in seen else seen - {'VEHICLE_START'}
 
 
 class NotSent(Exception):
@@ -592,9 +634,10 @@ class Dongle:
             out[x['displayCode']] = x
     return sorted(out.values(), key=lambda x: (-x['fail'], x['displayCode'])) if answered else None
 
-  def move(self, command):
-    """창문·썬루프·경적 하나. 차체 모듈이 받아들인 뒤 정한 시간만 붙잡고 놓는다. 썬루프 상태를 돌려준다."""
+  def move(self, command, seconds=None):
+    """창문·썬루프·경적 하나. 차체 모듈이 받아들인 뒤 정한 시간만 붙잡고 놓는다. 썬루프 상태를 돌려준다. seconds는 주차 시험의 짧은 시간."""
     frame, hold, _ = MOVES[command]
+    hold = hold if seconds is None else min(hold, seconds)
     if self.roof() is None:
       raise NotSent('차체 모듈이 답하지 않아 보내지 않았습니다')
     self.ask(self.RELEASE)
@@ -650,6 +693,7 @@ class Remote:
     self.log, self.cloud, self.open_dongle, self.clock, self.sleep, self.high = log, cloud or Cloud(), dongle, clock, sleep, high
     self.car = CarState(home / 'car.json')
     self.phone = phone   # 웹설정 '휴대폰 앱' 스위치: 상태 읽기·올리기만
+    self.verified, self.benched = Verified(home / 'verified.json'), None   # benched: 마지막 주차 시험 (이름, 차종, 때)
     self.commands, self.car_name = commands, car_name   # 명령 실행 스위치와 차종(CarName). 허용 목록에 없으면 보내지 않는다
     self.trial = None    # 깜빡이 연동 시험에서 지켜보는 것
     self.updater = None  # 보드 펌웨어 업데이트(b1_update). b1_alerts가 넣는다. 명령이 늘 먼저다
@@ -714,7 +758,15 @@ class Remote:
   def allowed(self, command):
     """REFRESH는 읽기라 명령 스위치·허용 목록과 상관없다. 락폴딩 끄기도 안전 쪽이라 항상 된다.
     나머지는 명령 스위치와 차종별 허용 목록을 둘 다 통과해야 차로 간다."""
-    return command in ('REFRESH', 'LOCK_FOLDING_OFF') or bool(self.commands()) and command in allowed_commands(self.car_name())
+    return command in ('REFRESH', 'LOCK_FOLDING_OFF') or bool(self.commands()) and \
+      (command in allowed_commands(self.car_name()) or command in self.verified.commands(self.car_key()))
+
+  def car_key(self):
+    return str(self.car_name() or '').strip().upper()
+
+  def can_wake(self):
+    """원격시동 끄기로 자는 차를 깨우는 길은 주차 시험으로 연 차종에는 쓰지 않는다. rx 보드는 그 요청을 거절한다."""
+    return bool(self.commands()) and 'VEHICLE_STOP' in allowed_commands(self.car_name())
 
   def folding_allowed(self):
     """락폴딩 자동 접기·펴기도 명령이다. 허용 목록에 없는 차종(트레일블레이저)은 저절로도 보내지 않는다."""
@@ -795,7 +847,7 @@ class Remote:
 
   async def wake(self):
     """차 신호가 하나도 없을 때만 부른다. 원격시동 끄기 요청은 꺼질 시동이 없으면 차를 깨우기만 한다."""
-    if self.board_lock.locked() or not self.allowed('VEHICLE_STOP'):   # 깨우기도 명령 송신이다. 허용 목록 밖 차종에서는 하지 않는다
+    if self.board_lock.locked() or not self.can_wake():   # 깨우기도 명령 송신이다. 허용 목록 밖 차종에서는 하지 않는다
       return
     self.waking = True
     try:
@@ -833,8 +885,10 @@ class Remote:
     if command in COMFORT:
       return await self.drive_comfort(command)
     if command in CAR_COMMANDS:
-      if command in ('DOOR_LOCK', 'DOOR_UNLOCK') and str(self.car_name() or '').strip().upper() in BENCH_CARS:
-        message = await self.drive_frame(command)   # 트레일블레이저: 실차 확인된 텔레매틱스 프레임으로. 시동은 여기로 오지 않는다
+      if self.car_key() in BENCH_CARS:   # 트레일블레이저: 이 차에서 확인한 요청만 여기까지 온다. 시동은 보드가 P·후드·문까지 다시 본다
+        if command not in ('DOOR_LOCK', 'DOOR_UNLOCK') and self.onroad is not False:
+          raise NotSent('시동이 켜져 있어 보내지 않았습니다')
+        message = await self.drive_frame(command)
       else:
         if command == 'VEHICLE_START':
           await self.start_check()
@@ -946,8 +1000,9 @@ class Remote:
     보드(rx18부터)가 보내기 직전에 전원 꺼짐·정차를 다시 본다. board_lock을 쥐고 wait_board를 마친 뒤 부른다."""
     code, tag, done = CAR_COMMANDS[command]
     m = re.match(r'rx(\d+)', getattr(self.board, 'firmware', None) or '')
-    if not m or int(m[1]) < BENCH_RX:
-      raise NotSent(f'보드 펌웨어가 rx{BENCH_RX}보다 낮아 보내지 않았습니다')
+    need = BENCH_TRUNK_RX if command.startswith('TRUNK') else BENCH_RX
+    if not m or int(m[1]) < need:
+      raise NotSent(f'보드 펌웨어가 rx{need}보다 낮아 보내지 않았습니다')
     while not self.replies.empty():
       self.replies.get_nowait()
     try:
@@ -967,8 +1022,7 @@ class Remote:
     return text, tag, done
 
   async def drive_frame(self, command):
-    """앱·근접에서 온 트레일블레이저 문 잠금·해제. 실차 확인된 프레임으로 보낸다(2026-12-27).
-    시동·끄기는 여기로 오지 않는다. 자는 차는 깨우지 않으므로, 차가 깨어 있을 때만 보드가 받는다."""
+    """앱·근접에서 온 트레일블레이저 명령. 실차 확인된 프레임으로 보낸다(잠금·해제 2026-12-27, 나머지는 b1_bench에서 확인한 것만). 자는 차는 깨우지 않으므로, 차가 깨어 있을 때만 보드가 받는다."""
     if self.board_lock.locked() and not self.waking and not self.turning:
       raise NotSent('다른 명령을 하는 중이라 보내지 않았습니다')
     async with self.board_lock:
@@ -982,21 +1036,70 @@ class Remote:
 
   async def bench(self, name):
     """주차 시험 하나. (done | failed | unknown, 사람에게 보일 글). 한 번만 보내고 다시 보내지 않는다."""
+    self.benched = None
     try:
-      return await self.drive_bench(name)
+      status, message = await self.drive_bench(name)
     except NotSent as e:
       return 'failed', str(e)
     except Unknown as e:
-      return 'unknown', str(e)
+      status, message = 'unknown', str(e)
+    except Exception as e:
+      self.log(f'b1_remote: 주차 시험 {name} {type(e).__name__}: {e}')
+      return 'unknown', '콤마에서 오류가 나 결과를 모릅니다. 차 상태를 확인하세요'
+    if status != 'failed' and name in CONFIRMABLE:
+      self.benched = name, self.car_key(), self.clock()
+    return status, message
+
+  def confirm(self, name):
+    """방금 시험한 것을 사람이 차에서 봤다. 그 명령만 이 차종의 앱에 연다."""
+    last, self.benched = self.benched, None
+    if last is None or last[:2] != (name, self.car_key()) or not 0 <= self.clock() - last[2] <= CONFIRM_S:
+      return 'failed', '방금 시험한 것이 아니라 열지 않았습니다. 다시 시험해 주세요'
+    self.verified.add(last[1], CONFIRMABLE[name])
+    self.log(f'b1_remote: 주차 시험 {name} 확인 · 앱에 엶')
+    if name == 'start' and not self.allowed('VEHICLE_START'):
+      return 'done', '원격시동을 확인했습니다. stop까지 확인하면 앱에 열립니다'
+    return 'done', '확인했습니다. 이제 앱에서 쓸 수 있습니다'
+
+  def close_all(self):
+    self.verified.clear(self.car_key())
+    return 'done', '주차 시험으로 연 기능을 모두 닫았습니다. 문 잠금·해제와 열선은 그대로입니다'
+
+  async def bench_move(self, name):
+    """창문·썬루프·경적을 짧게. 조명 제어가 동글을 쥐고 있으면 시간을 줄일 수 없으므로 하지 않는다."""
+    command, seconds = BENCH_MOVES[name]
+    if self.dongle_lock.locked():
+      raise NotSent('OBD 동글을 쓰는 중이라 보내지 않았습니다')
+    async with self.dongle_lock:
+      if (dongle := await self.reach_dongle()) is None:
+        raise NotSent('조명 제어가 OBD 동글을 쓰는 중이라 보내지 않았습니다. 시동을 끄고 잠시 뒤 다시 하세요')
+      if self.onroad is not False:   # 동글에 붙는 동안 시동을 켰다
+        await asyncio.to_thread(dongle.close)
+        raise NotSent('시동이 켜져 있어 보내지 않았습니다')
+      begun = self.clock()
+      try:
+        await self.move(dongle, command, seconds)
+      except NotSent:
+        begun = 0
+        raise
+      finally:
+        if begun and command.startswith('WINDOW'):
+          self.car.dongle['windows_at'] = begun
+    self.log(f'b1_remote: 주차 시험 {name} · 차체 모듈이 받아들임')
+    return 'done', '차체 모듈이 받아들였습니다. 무엇이 움직였는지 차를 보세요'
 
   async def drive_bench(self, name):
-    command = BENCH[name]
-    if str(self.car_name() or '').strip().upper() not in BENCH_CARS:
+    if self.car_key() not in BENCH_CARS:
       raise NotSent('트레일블레이저가 아니라 보내지 않았습니다')
     if not self.commands():
       raise NotSent(self.blocked_why())
+    if name in BENCH_COMFORT:   # 앱 버튼과 같은 길. 시동이 켜져 있어야 반응할 수 있다
+      return 'done', await self.drive_comfort(BENCH_COMFORT[name]) + '. 차의 표시등을 보세요'
     if self.onroad is not False:
       raise NotSent('시동이 켜져 있어 보내지 않았습니다')
+    if name in BENCH_MOVES:
+      return await self.bench_move(name)
+    command = BENCH[name]
     if self.board_lock.locked():
       raise NotSent('다른 명령을 하는 중이라 보내지 않았습니다')
     async with self.board_lock:
@@ -1089,9 +1192,9 @@ class Remote:
       self.mirrors.save(folded=False)
     return text
 
-  async def move(self, dongle, command):
+  async def move(self, dongle, command, seconds=None):
     try:
-      return await asyncio.to_thread(dongle.move, command)
+      return await asyncio.to_thread(dongle.move, command, *(() if seconds is None else (seconds,)))
     except Unknown:
       # 붙잡은 채 끊겼을 수 있다. 차체 모듈은 저절로 놓지 않으니(경적이면 계속 울린다) 다시 붙어 놓게 한다.
       for _ in range(3):
@@ -1137,7 +1240,7 @@ class Remote:
     except (OSError, ValueError):
       pass
     self.kick.set()
-    if self.onroad is False and self.asleep() and self.allowed('VEHICLE_STOP'):
+    if self.onroad is False and self.asleep() and self.can_wake():
       # 깨우는 데는 원격시동 끄기 요청을 쓴다. 차 신호가 하나도 없으면 꺼질 시동도 없어서, 차가 깨기만 한다.
       with suppress(NotSent, Unknown):
         await self.drive_board('VEHICLE_STOP')
@@ -1385,7 +1488,13 @@ class Remote:
           await writer.drain()
           return
         elif m['ask'] == 'bench':   # 콤마 터미널의 b1_bench만 부른다. 당근웹에는 이 길을 내지 않는다(로그인이 없다)
-          status, message = await self.begin(self.bench(m['name'])) if m.get('name') in BENCH else ('failed', '모르는 시험입니다')
+          status, message = await self.begin(self.bench(m['name'])) if m.get('name') in (*BENCH, *BENCH_MOVES, *BENCH_COMFORT) else \
+            ('failed', '모르는 시험입니다')
+          writer.write((json.dumps({'status': status, 'message': message}, ensure_ascii=False) + '\n').encode())
+          await writer.drain()
+          return
+        elif m['ask'] in ('bench_confirm', 'bench_close'):   # 이것도 b1_bench만 부른다
+          status, message = self.confirm(m.get('name')) if m['ask'] == 'bench_confirm' else self.close_all()
           writer.write((json.dumps({'status': status, 'message': message}, ensure_ascii=False) + '\n').encode())
           await writer.drain()
           return
