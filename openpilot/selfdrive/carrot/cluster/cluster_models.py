@@ -227,12 +227,18 @@ class HudTrafficSignal:
     seconds: int
     received_at: float
     lamps_on: tuple[str, ...] = ()
+    # What the HLV cluster asks for besides:
+    distance_m: float | None = None    # of this very light, None: not known
+    said_at: float = 0.0               # the same as received_at by the comma's own clock, 0: not known
+    counted_at: float | None = None    # since when the seconds go by, if the same ones were told before: None, since received_at
+
+    def fresh(self, now: float) -> bool:
+        return 0.0 <= now - self.received_at < 2.5 and self.received_at > 0.0
 
     def remaining(self, now: float) -> int:
-        age = now - self.received_at
-        if not 0.0 <= age < 2.5 or self.received_at <= 0.0 or not 1 <= self.seconds <= 999:
+        if not self.fresh(now) or not 1 <= self.seconds <= 999:
             return 0
-        return max(0, self.seconds - int(age))
+        return max(0, self.seconds - int(now - (self.received_at if self.counted_at is None else self.counted_at)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -445,6 +451,7 @@ class HudVehicleInfo:
     engine_rpm: float | None = None
     intake_temp_c: float | None = None
     generator_load_percent: float | None = None
+    diesel: bool = False   # the engine revs lower: its own shift light thresholds (HLV)
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,6 +460,35 @@ class HudAutoHold:
     parking brake took it over (epb_transferred, elapsed_s frozen at the hand-off)."""
     elapsed_s: float
     epb_transferred: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class HudLaunchCar:
+    """What of carParams it takes to read a car's pedals and gear (cluster_sport.launch_input)."""
+    brand: str = ""
+    model: str = ""
+    pedal_board: bool = False    # a comma pedal: carState.gas is that board's reading
+    single_speed: bool = False   # an electric car has no gear to tell
+    flags: int = 0               # the brand's own (HyundaiFlags)
+
+
+@dataclass(frozen=True, slots=True)
+class HudLaunchInput:
+    """One carState as layout 3's sport screen times it (cluster_sport.launch_input)."""
+    t_s: float             # when the comma stamped it, on the comma's own clock
+    speed_mps: float       # the car's, from the slower axle: a spinning one reads fast
+    standing: bool
+    gas_on: bool
+    brake_on: bool
+    gas: float | None = None   # how far the driver's foot is down, 0..1; None on a car whose unit is not known
+    lateral_g: float | None = None   # + turning right
+    gear: int = 0            # 1 to 9, 0 when the car does not tell
+    gear_told: int = 0       # and the one its transmission was told to go to
+    engaged: bool = False    # selfdriveState.enabled: cruise_display_state is "off" while no speed is set
+    cluster_mps: float | None = None   # as the car's cluster reads, what the times go by; None: speed_mps
+    spin_mps: float = 0.0    # how far a wheel runs ahead of the others, more than a turn makes it (cluster_sport.wheel_spin)
+    car: str = ""            # carParams.carFingerprint: its best times are its own
+    speed_sure: bool = True  # not while so many wheels spin that the speed is a guess: then no time is a best one
 
 
 @dataclass(frozen=True, slots=True)
@@ -687,6 +723,16 @@ class ClusterUiState:
     # Current planner cap (km/h) and C4 badge text, only for a confirmed navigation/curve reduction.
     cruise_deceleration: tuple[float, str] | None = None
     nav_signal: HudTrafficSignal | None = None
+    # What only the HLV cluster draws (display modes 11 and 12, hlv/live.py); the other layouts leave these alone.
+    # Its steering wheel: "on" while openpilot steers, engaged or by Always Lateral, "ready" while it could, else "off"
+    steer_assist: str = "off"
+    launch: HudLaunchInput | None = None      # the sport screen (cluster_sport); None without the car's data
+    ffsd: object | None = None                # what moves on the road, each with its time (cluster_ffsd_world.Told)
+    navi_lanes: object | None = None          # the lanes at the navigation's next lane guidance point (cluster_lanes.NaviLanes)
+    guiding: bool = False      # navigation has a way to go: route_guidance is None for up to 1.3 s in the middle of a turn
+    # Told by a Jetson alone, so always empty here
+    road_marks: object | None = None          # what is painted on the road (cluster_roadmarks.RoadMarksInput)
+    speed_known: bool = True
 
 
 @dataclass(frozen=True, slots=True)

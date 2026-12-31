@@ -32,9 +32,12 @@ from cluster_config import (
     CLUSTER_RADAR_SOURCE_COLOR_PARAM,
     CLUSTER_SCREEN_MODE_DEFAULT,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
+    CLUSTER_SCREEN_MODE_HLV,
+    CLUSTER_SCREEN_MODE_HLV_AR,
     CLUSTER_SCREEN_MODE_LAYOUT3,
     CLUSTER_SCREEN_MODE_NAVI,
     CLUSTER_SCREEN_MODE_PARAM,
+    CLUSTER_SCREEN_MODES_WITH_SCREENS,
     CLUSTER_THEME_PARAM,
     CLUSTER_VEHICLE_SLOT_PARAMS,
     DESIGN_HEIGHT,
@@ -415,7 +418,7 @@ class ClusterScreenModeParamReader:
             self._params = Params()
             # One-time: fold the old screen/display modes into the unified display mode.
             if apply_display_mode_unification(self._params):
-                print("ClusterHudDisplayMode unified (-1..10)", flush=True)
+                print("ClusterHudDisplayMode unified", flush=True)
         except Exception:
             pass
 
@@ -609,10 +612,10 @@ class ClusterHudOutputGateParamReader:
         if gate is None:
             gate = self.__dict__["_screen_gate"] = ScreenGate()
         try:
-            # Display mode is the only layout selector here: mode 10 is layout 3.
+            # Display mode is the only layout selector here: mode 10 is layout 3, 11 and 12 are HLV with the same screens.
             # ScreenGate still speaks Hyuk's old display-mode numbering (LAYOUT3), so translate.
             screen_mode = normalize_cluster_screen_mode(self._params.get_int(CLUSTER_SCREEN_MODE_PARAM))
-            layout = SCREEN_LAYOUT3 if screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3 else 0
+            layout = SCREEN_LAYOUT3 if screen_mode in CLUSTER_SCREEN_MODES_WITH_SCREENS else 0
             return gate.allowed(self._params, layout, onroad)
         except Exception as exc:
             print(f"cluster screens gate failed: {exc}", flush=True)
@@ -627,7 +630,7 @@ class ClusterHudOutputGateParamReader:
                 self.read_mode() == 0
                 and not bool(self._params.get_bool("IsOnroad"))
                 and normalize_cluster_screen_mode(self._params.get_int(CLUSTER_SCREEN_MODE_PARAM))
-                == CLUSTER_SCREEN_MODE_LAYOUT3
+                in CLUSTER_SCREEN_MODES_WITH_SCREENS
             )
         except Exception:
             return False
@@ -1627,7 +1630,9 @@ def run_demo(
             if live_source is not None:
                 profile_stage = time.perf_counter()
                 live_source.ar_mode = (renderer.screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3
-                                       and cluster_camera_view_is_road_camera(active_camera_view_mode))
+                                       and cluster_camera_view_is_road_camera(active_camera_view_mode)
+                                       or renderer.screen_mode == CLUSTER_SCREEN_MODE_HLV_AR)
+                live_source.hlv_mode = renderer.screen_mode in (CLUSTER_SCREEN_MODE_HLV, CLUSTER_SCREEN_MODE_HLV_AR)
                 state = live_source.update()
                 scheduler.update(
                     live_source.onroad_state() is True,
@@ -1660,7 +1665,7 @@ def run_demo(
                     print("onroad began after an offroad screen; exiting for the eGPU startup wait", flush=True)
                     break
                 center_clock_text = time.strftime("%H:%M:%S") if active_clock_visible else None
-                if renderer.screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3:
+                if renderer.screen_mode in CLUSTER_SCREEN_MODES_WITH_SCREENS:
                     profile_stage = time.perf_counter()
                     renderer.cluster_screen = screen_inputs.update(live_source, state)
                     profile.add_elapsed("source.cluster_screens", profile_stage)
@@ -1916,7 +1921,7 @@ def run_demo(
                     camera=usb_camera_brightness,
                 )
                 lit = panel_lit(
-                    renderer.cluster_screen if renderer.screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3 else None,
+                    renderer.cluster_screen if renderer.screen_mode in CLUSTER_SCREEN_MODES_WITH_SCREENS else None,
                     live_source is not None and live_source.onroad_state() is True,
                     panel_wake,
                 )

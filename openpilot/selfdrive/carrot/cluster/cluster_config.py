@@ -78,7 +78,7 @@ CLUSTER_WIDE_CAMERA_ZOOM_MAX = 1.55
 CLUSTER_PANEL_LAYOUT_DRIVING_LEFT = 0
 CLUSTER_PANEL_LAYOUT_DRIVING_RIGHT = 1
 CLUSTER_PANEL_LAYOUT_PARAM = "ClusterHudPanelLayout"
-# Selectable display modes (2026-12-17): only 0, 4, 8, 10 remain. The retired
+# Selectable display modes (2026-12-17): only 0, 4, 8, 10 remain, and since 2026-12-31 11 and 12. The retired
 # values (-1, 1, 2, 3, 5, 6, 7, 9) are kept below solely as internal renderer
 # states -- mode 0 still auto-shows the trip report / navigation panel -- and
 # normalize_cluster_screen_mode maps any stored retired value back to 0, so
@@ -87,12 +87,18 @@ CLUSTER_SCREEN_MODE_DEFAULT = 0
 CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT = 4
 CLUSTER_SCREEN_MODE_LAYOUT2_MAP = 8  # 3-panel + nav map
 CLUSTER_SCREEN_MODE_LAYOUT3 = 10  # Hyuk's Navdy-style layout 3 (cluster_layout3.py): speed left, road scene centre, road map and music right
+CLUSTER_SCREEN_MODE_HLV = 11     # Hyuk's HLV cluster (hlv/): the road around drawn in 3D
+CLUSTER_SCREEN_MODE_HLV_AR = 12  # the same with the comma's road picture in the place of the drawn road
 CLUSTER_SCREEN_MODES = (
     CLUSTER_SCREEN_MODE_DEFAULT,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
     CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
     CLUSTER_SCREEN_MODE_LAYOUT3,
+    CLUSTER_SCREEN_MODE_HLV,
+    CLUSTER_SCREEN_MODE_HLV_AR,
 )
+# The ones with the welcome, the drive summary and the rest of cluster_screens.
+CLUSTER_SCREEN_MODES_WITH_SCREENS = (CLUSTER_SCREEN_MODE_LAYOUT3, CLUSTER_SCREEN_MODE_HLV, CLUSTER_SCREEN_MODE_HLV_AR)
 # Retired selectable modes, internal renderer states only (not selectable).
 CLUSTER_SCREEN_MODE_FULLSCREEN_3D = -1
 CLUSTER_SCREEN_MODE_DEBUG = 1
@@ -111,6 +117,7 @@ CLUSTER_LAYOUT_CURRENT = 1
 CLUSTER_LAYOUT_3PANEL = 2
 CLUSTER_LAYOUT_3PANEL_MAP = 3  # 3-panel with the Carrot Navi map in its card while navigating
 CLUSTER_LAYOUT_LAYOUT3 = 4  # layout 3 (screen mode 10)
+CLUSTER_LAYOUT_HLV = 5  # the HLV cluster (screen modes 11 and 12)
 # Pre-unification ClusterHudDisplayMode values (0 off, 1 current, 2 3-panel, 3 3-panel+map,
 # 4-6 empty shells = current), read once at startup to migrate old devices into the
 # unified display mode (apply_display_mode_unification).
@@ -168,12 +175,14 @@ def normalize_legacy_display_mode(value: object) -> int:
 
 
 def cluster_screen_layout(screen_mode: object) -> int:
-    """The layout a screen mode draws: 8 the 3-panel with map, 10 layout 3, else current."""
+    """The layout a screen mode draws: 8 the 3-panel with map, 10 layout 3, 11 and 12 HLV, else current."""
     mode = normalize_cluster_screen_mode(screen_mode)
     if mode == CLUSTER_SCREEN_MODE_LAYOUT2_MAP:
         return CLUSTER_LAYOUT_3PANEL_MAP
     if mode == CLUSTER_SCREEN_MODE_LAYOUT3:
         return CLUSTER_LAYOUT_LAYOUT3
+    if mode in (CLUSTER_SCREEN_MODE_HLV, CLUSTER_SCREEN_MODE_HLV_AR):
+        return CLUSTER_LAYOUT_HLV
     return CLUSTER_LAYOUT_CURRENT
 
 
@@ -204,7 +213,7 @@ def migrate_legacy_display_mode(screen_mode: object, display_mode: object) -> tu
 
 
 def apply_display_mode_unification(params) -> bool:
-    """One-time migration into the unified ClusterHudDisplayMode (0, 4, 8, 10).
+    """One-time migration into the unified ClusterHudDisplayMode.
 
     The current screen mode is the truth on devices that already ran the
     screen-mode selector; a pre-unification display value (0 off, 2/3 3-panel,
@@ -511,7 +520,7 @@ def normalize_cluster_brightness_percent(value: object) -> int:
 
 
 def normalize_cluster_screen_mode(value: object) -> int:
-    """A selectable display mode (0, 4, 8, 10); anything else falls back to 0.
+    """A selectable display mode (0, 4, 8, 10, 11, 12); anything else falls back to 0.
 
     Retired stored values (-1, 1, 2, 3, 5, 6, 7, 9) therefore land on the
     default screen instead of resurrecting a deleted layout.
@@ -532,6 +541,9 @@ def normalize_cluster_screen_mode(value: object) -> int:
             "layout-3": CLUSTER_SCREEN_MODE_LAYOUT3,
             "layout_3": CLUSTER_SCREEN_MODE_LAYOUT3,
             "navdy": CLUSTER_SCREEN_MODE_LAYOUT3,
+            "hlv": CLUSTER_SCREEN_MODE_HLV,
+            "hlv-ar": CLUSTER_SCREEN_MODE_HLV_AR,
+            "hlv_ar": CLUSTER_SCREEN_MODE_HLV_AR,
         }
         if normalized in aliases:
             return aliases[normalized]

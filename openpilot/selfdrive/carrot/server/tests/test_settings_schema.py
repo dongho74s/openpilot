@@ -563,8 +563,8 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
     "Info left / driving right",
   ]
   screen_mode = by_name["ClusterHudDisplayMode"]
-  assert (screen_mode["min"], screen_mode["max"], screen_mode["default"]) == (0, 10, 0)
-  assert screen_mode["values"] == [0, 4, 8, 10]
+  assert (screen_mode["min"], screen_mode["max"], screen_mode["default"]) == (0, 12, 0)
+  assert screen_mode["values"] == [0, 4, 8, 10, 11, 12]
   assert screen_mode["descr"].startswith("0: 기본(내비/주행 리포트)\n4: 디버그(그래프2)")
   assert screen_mode["edescr"].startswith("0: Default (navigation/driving report)\n4: Debug (graph2)")
   assert screen_mode["cdescr"].startswith("0: 默认(导航/驾驶报告)\n4: 调试(图表2)")
@@ -602,8 +602,8 @@ def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, 
   assert '{"ClusterHudDisplayMode", {PERSISTENT, INT, "0"}}' in params_keys
   assert "ClusterHudScreenMode" not in by_name  # unified into the display mode
   display_mode = by_name["ClusterHudDisplayMode"]
-  assert (display_mode["min"], display_mode["max"], display_mode["default"], display_mode["control"]) == (0, 10, 0, "select")
-  assert display_mode["values"] == [0, 4, 8, 10]
+  assert (display_mode["min"], display_mode["max"], display_mode["default"], display_mode["control"]) == (0, 12, 0, "select")
+  assert display_mode["values"] == [0, 4, 8, 10, 11, 12]
   preview = by_name["ClusterScreenPreview"]
   assert (preview["min"], preview["max"], preview["default"], preview["control"]) == (0, 3, 0, "select")
   assert preview["options"]["ko"] == ["끄기", "환영", "주행 요약", "주차"]

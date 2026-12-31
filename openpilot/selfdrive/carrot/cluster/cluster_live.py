@@ -457,8 +457,8 @@ class OpenpilotLiveSource:
             state = frame_to_state(frame)
             self._profile_add("source.live.frame_to_state", profile_stage)
 
-            self.last_state = self._with_ar(self._with_reversing(self._with_obd_turn(self._with_vehicle_class(
-                self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))))))
+            self.last_state = self._with_hlv(self._with_ar(self._with_reversing(self._with_obd_turn(self._with_vehicle_class(
+                self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state))))))))
             self.frames += 1
             return self.last_state
 
@@ -471,7 +471,20 @@ class OpenpilotLiveSource:
         self.last_state = self._with_phone_media(self._with_live_hud_state(self._with_debug_state(state)))
         return self.last_state
 
-    ar_mode = False   # display mode 10 with the real camera chosen, set by main
+    ar_mode = False   # display mode 10 with the real camera chosen, or 12, set by main
+
+    hlv_mode = False   # display modes 11 and 12, set by main
+
+    def _with_hlv(self, state: ClusterUiState) -> ClusterUiState:
+        """What only the HLV cluster draws (hlv/live.py); not read in any other display mode."""
+        if not self.hlv_mode:
+            self.__dict__.pop("_hlv_inputs", None)
+            return state
+        inputs = self.__dict__.get("_hlv_inputs")
+        if inputs is None:
+            from hlv.live import HlvInputs
+            inputs = self.__dict__["_hlv_inputs"] = HlvInputs()
+        return inputs.add(self, state)
 
     def _with_ar(self, state: ClusterUiState) -> ClusterUiState:
         """What is drawn on the road in the camera's picture. The model's own time goes with it, to match the picture's."""

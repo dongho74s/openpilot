@@ -1,6 +1,6 @@
 """Display mode is the only external-HUD layout selector (unified 2026-12-16).
 
-ClusterHudDisplayMode carries only 0, 4, 8, 10 (10 = layout 3) since
+ClusterHudDisplayMode carries only 0, 4, 8, 10 (10 = layout 3), 11 and 12 (HLV) since
 2026-12-17; retired values fall back to 0. Pre-unification values (display 0 off, 1 current, 2 3-panel,
 3 3-panel+map, 4-6 empty shells, plus the retired ClusterHudScreenMode) are
 migrated once at HUD startup, guarded by the ClusterHudDisplayUnified marker.
@@ -68,11 +68,11 @@ def test_legacy_display_mode_is_0_to_6_and_defaults_to_current(value, mode):
   assert normalize_legacy_display_mode(value) == mode
 
 
-def test_only_0_4_8_10_are_selectable_and_retired_values_fall_back_to_default():
-  assert CLUSTER_SCREEN_MODES == (0, 4, 8, 10)
+def test_only_0_4_8_10_11_12_are_selectable_and_retired_values_fall_back_to_default():
+  assert CLUSTER_SCREEN_MODES == (0, 4, 8, 10, 11, 12)
   for mode in CLUSTER_SCREEN_MODES:
     assert normalize_cluster_screen_mode(mode) == mode
-  for retired in (-1, 1, 2, 3, 5, 6, 7, 9, 11, "layout2", "navi", "debug", None, True):
+  for retired in (-1, 1, 2, 3, 5, 6, 7, 9, 13, "layout2", "navi", "debug", None, True):
     assert normalize_cluster_screen_mode(retired) == CLUSTER_SCREEN_MODE_DEFAULT
   assert normalize_cluster_screen_mode("layout2-map") == CLUSTER_SCREEN_MODE_LAYOUT2_MAP
   assert normalize_cluster_screen_mode("layout3") == CLUSTER_SCREEN_MODE_LAYOUT3
@@ -206,14 +206,14 @@ def test_display_mode_selector_exposes_only_0_4_8_10():
   walk(catalog)
   assert len(entries) == 1
   entry = entries[0]
-  assert (entry["min"], entry["max"], entry["default"], entry["control"]) == (0, 10, 0, "select")
-  assert entry["values"] == [0, 4, 8, 10]
+  assert (entry["min"], entry["max"], entry["default"], entry["control"]) == (0, 12, 0, "select")
+  assert entry["values"] == [0, 4, 8, 10, 11, 12]
   for locale in ("ko", "en", "zh"):
     assert len(entry["options"][locale]) == len(entry["values"])
   for field, lines in (
-    ("descr", ("0: 기본", "4: 디버그(그래프2)", "8: 3단+네비지도", "10: 레이아웃3")),
-    ("edescr", ("0: Default", "4: Debug (graph2)", "8: 3-panel + nav map", "10: Layout 3")),
-    ("cdescr", ("0: 默认", "4: 调试(图表2)", "8: 三段+导航地图", "10: 布局3")),
+    ("descr", ("0: 기본", "4: 디버그(그래프2)", "8: 3단+네비지도", "10: 레이아웃3", "11: HLV 클러스터", "12: HLV + AR")),
+    ("edescr", ("0: Default", "4: Debug (graph2)", "8: 3-panel + nav map", "10: Layout 3", "11: HLV cluster", "12: HLV + AR")),
+    ("cdescr", ("0: 默认", "4: 调试(图表2)", "8: 三段+导航地图", "10: 布局3", "11: HLV 仪表", "12: HLV + AR")),
   ):
     for line in lines:
       assert line in entry[field], field

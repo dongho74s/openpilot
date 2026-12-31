@@ -121,7 +121,7 @@ def _migrate_legacy_display_mode(params: Params) -> None:
         from cluster_config import apply_display_mode_unification
 
         if apply_display_mode_unification(params):
-            print("[cluster_autorun] ClusterHudDisplayMode unified (-1..10)", flush=True)
+            print("[cluster_autorun] ClusterHudDisplayMode unified", flush=True)
     except Exception as exc:
         print(f"[cluster_autorun] display mode migration skipped: {exc}", flush=True)
 

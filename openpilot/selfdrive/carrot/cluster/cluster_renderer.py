@@ -41,6 +41,7 @@ from cluster_config import (
     BLUE_SOFT,
     CLUSTER_LAYOUT_3PANEL,
     CLUSTER_LAYOUT_3PANEL_MAP,
+    CLUSTER_LAYOUT_HLV,
     CLUSTER_LAYOUT_LAYOUT3,
     CLUSTER_PANEL_LAYOUT_DRIVING_LEFT,
     CLUSTER_PANEL_LAYOUT_DRIVING_RIGHT,
@@ -54,6 +55,7 @@ from cluster_config import (
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH,
     CLUSTER_SCREEN_MODE_DEBUG_GRAPH_RIGHT,
     CLUSTER_SCREEN_MODE_FULLSCREEN_3D,
+    CLUSTER_SCREEN_MODE_HLV_AR,
     CLUSTER_SCREEN_MODE_LAYOUT2_MAP,
     CLUSTER_SCREEN_MODE_NAVI,
     CLUSTER_SCREEN_MODE_NAV_MODEL,
@@ -84,7 +86,7 @@ from cluster_config import (
     normalize_cluster_theme_mode,
 )
 from cluster_layout2_draw import Layout2DrawMixin, release_cluster_glyphs
-from cluster_ar_draw import ArDrawMixin
+from cluster_ar_draw import ArDrawMixin, desktop_core_glsl  # noqa: F401 (hlv/ takes it from here)
 from cluster_layout3_draw import Layout3DrawMixin
 from cluster_reverse_draw import ReverseDrawMixin
 from cluster_screens_draw import ScreensDrawMixin
@@ -1198,6 +1200,7 @@ EV6_PARK_COLORS_DARK = {"bg_top": (30, 33, 38), "bg_bot": (10, 11, 13), "text": 
 
 # EV6 HUD patch v15: reverse screen (gear R). Kia EV6: wheelbase 2.90 m, steer ratio 16 (opendbc CarSpecs),
 # rear axle 1.44 m and rear bumper 2.34 m behind the body centre.
+RAYLIB_DESKTOP_CORE_GL_VERSIONS = (3, 4)  # rl.rl_get_version(): OpenGL 3.3 and 4.3 (hlv/ takes it from here)
 EV6_REVERSE_SCREEN_OFF_FLAG = "/data/ev6_reverse_screen_off"
 EV6_REVERSE_CAR_IMAGE = "/data/ev6_reverse_car.png"  # optional replacement for the generated car image (same angle)
 EV6_REVERSE_SPRITE_SUPERSAMPLE = 2
@@ -1592,6 +1595,24 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, ArDrawMixin, Layout3
     def _layout3_active(self) -> bool:
         return self._screen_layout() == CLUSTER_LAYOUT_LAYOUT3
 
+    def _hlv_active(self) -> bool:
+        return self._screen_layout() == CLUSTER_LAYOUT_HLV
+
+    def _draw_hlv(self, state: ClusterUiState) -> None:
+        view = self.__dict__.get("_hlv_view")
+        if view is None:
+            try:
+                from hlv.view import HlvView
+            except ModuleNotFoundError:
+                from openpilot.selfdrive.carrot.cluster.hlv.view import HlvView
+            view = self.__dict__["_hlv_view"] = HlvView(self)
+        view.draw(state, camera=self.screen_mode == CLUSTER_SCREEN_MODE_HLV_AR)
+
+    def _close_hlv(self) -> None:
+        view = self.__dict__.pop("_hlv_view", None)
+        if view is not None:
+            view.close()
+
     @staticmethod
     def _is_image_valid(image) -> bool:
         if image is None:
@@ -1907,6 +1928,7 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, ArDrawMixin, Layout3
                     self._window_open = False
 
     def _close_resources(self) -> None:
+        self._close_hlv()
         self._close_layout3_resources()
         self._close_layout2_resources()
         self._system_stats.close()
@@ -2186,6 +2208,8 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, ArDrawMixin, Layout3
         """Draw one frame into the currently active raylib render target."""
         if "_ar" in self.__dict__ and not (self._layout3_active() and state.onroad):
             self._ar_close()   # another layout, or the car is off: the camera is not needed
+        if "_hlv_view" in self.__dict__ and not self._hlv_active():
+            self._close_hlv()
         if self._ev6_park_screen_active(state):  # EV6 HUD patch v13: parked screen replaces the road view in P
             self._ev6_draw_park_screen(state)
         elif self._ev6_reverse_screen_active(state):
@@ -2200,6 +2224,11 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, ArDrawMixin, Layout3
                 profile_stage = self._profile_start()
                 self._draw_layout3(state)
                 self._profile_add("render.layout3", profile_stage)
+                return
+            if self._hlv_active():
+                profile_stage = self._profile_start()
+                self._draw_hlv(state)
+                self._profile_add("render.hlv", profile_stage)
                 return
             if self._layout2_active():
                 # Layout 2 draws its own alert banner (cluster_layout2_draw._l2_alert); the common alert overlay

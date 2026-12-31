@@ -74,12 +74,15 @@ class GmCameraObjects:
   def __init__(self) -> None:
     self.slots: dict[int, tuple[float, CameraObject | None]] = {}
     self.bcm: tuple[float, bytes] = (-1.0, b"")
+    self.trail: list[tuple[int, float, CameraObject | None]] | None = None      # all that came, for whoever takes it (cluster_live, mode 5)
 
   def feed(self, address: int, data: bytes, t: float) -> None:
     if address == 0x140 and t >= self.bcm[0]:
       self.bcm = (t, data)
     elif address in GM_CAMERA_OBJECT_ADDRS:
       self.slots[address] = (t, decode_gm_camera_object(address, data))
+      if self.trail is not None:
+        self.trail.append((address, *self.slots[address]))
 
   def at(self, t: float) -> tuple[CameraObject, ...]:
     return tuple(obj for seen, obj in self.slots.values() if obj is not None and -0.05 <= t - seen <= OBJECT_STALE_S)

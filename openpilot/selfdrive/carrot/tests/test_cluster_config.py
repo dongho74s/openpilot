@@ -38,10 +38,10 @@ def test_cluster_h264_auto_bitrate_preserves_per_frame_budget_through_60_fps():
 
 
 def test_retired_screen_modes_fall_back_to_default():
-  # -1, 1, 2, 3, 5, 6, 7, 9 were retired 2026-12-17; only 0, 4, 8, 10 remain.
+  # -1, 1, 2, 3, 5, 6, 7, 9 were retired 2026-12-17; only 0, 4, 8, 10 remain (11 and 12, HLV, came later).
   for retired in (-1, 1, 2, 3, 5, 6, 7, 9, "trip-report", "system", "3d-fullscreen", "navi", "layout2"):
     assert normalize_cluster_screen_mode(retired) == 0
-  for kept in (0, 4, 8, 10):
+  for kept in (0, 4, 8, 10, 11, 12):
     assert normalize_cluster_screen_mode(kept) == kept
 
 

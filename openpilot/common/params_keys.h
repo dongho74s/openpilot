@@ -215,7 +215,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ClusterNaviMapTheme", {PERSISTENT, INT, "1"}},
     {"ClusterNaviMapType", {PERSISTENT, INT, "0"}},
     {"ClusterNaviMapFps", {PERSISTENT, INT, "1"}},
-    {"ClusterHudDisplayMode", {PERSISTENT, INT, "0"}},  // Unified display mode -1..10 (former screen-mode values, 10 = layout 3).
+    {"ClusterHudDisplayMode", {PERSISTENT, INT, "0"}},  // Unified display mode: 0, 4, 8, 10 (layout 3), 11 (HLV), 12 (HLV + AR).
     {"ClusterHudDisplayUnified", {PERSISTENT, INT, "0"}},  // One-time unification migration marker.
     {"ClusterScreenPreview", {CLEAR_ON_MANAGER_START, INT, "0"}},
     {"ClusterHudVehicleSlot1", {PERSISTENT, INT, "0"}},
