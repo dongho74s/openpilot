@@ -110,14 +110,6 @@ class DbcSignalSpec:
 
 
 MODEL_LEAD_MIN_PROB = 0.50
-# Vision blind-spot display zone (FrogPilot-style red lane marking): a model
-# lead in the adjacent lane within this forward window lights the lane red.
-# Lateral is right-positive; the band is one lane beyond the ego lane lines
-# when the model reports them, else a fixed band. The hold bridges brief
-# model dropouts so the marking does not flicker.
-BSD_MODEL_ZONE_MAX_M = 50.0
-BSD_MODEL_ZONE_HOLD_S = 0.5
-BSD_MODEL_ZONE_FALLBACK_EDGE_M = 1.8
 RADAR_POINT_STALE_S = 0.25
 CORNER_DETECTION_STALE_S = 0.8
 RADAR_MIN_LONGITUDINAL_M = 0.0
@@ -1647,14 +1639,6 @@ class RouteLogParser:
         self.live_track_radar_t = -999.0
         self.radar_detections: tuple[DetectedVehicle, ...] = ()
         self.radar_detection_t = -999.0
-        # Vision-based blind-spot display (FrogPilot-style red lane).
-        # The car's own BSM signal (0x142) never arrives on this car's tapped
-        # bus, so the red lane marking would never light from carState alone.
-        # The Trailblazer has no front radar either: radarState side leads
-        # never appear in its logs, so the display reads the driving model's
-        # adjacent-lane leads (self.model_detections) instead. Per-side hold
-        # timestamps bridge brief model dropouts.
-        self._bsd_model_until: dict[str, float] = {"left": -999.0, "right": -999.0}
         self.current_speed_kph = 0.0
         self.v_ego_cluster_seen = False
 
@@ -1766,14 +1750,10 @@ class RouteLogParser:
         left_signal = bool(safe_get(car_state, "leftBlinker", False))
         right_signal = bool(safe_get(car_state, "rightBlinker", False))
         hazard_signal = bool(safe_get(car_state, "hazardLights", False))
-        left_bsm = bool(safe_get(car_state, "leftBlindspot", False))
-        right_bsm = bool(safe_get(car_state, "rightBlindspot", False))
-        # Red lane marking: the car's own BSM signal OR the vision side
-        # detection from the driving model. The model only sees ahead, so a
-        # car directly beside or behind the B-pillar stays invisible, same
-        # as FrogPilot's vision BSD.
-        left_blindspot = left_bsm or event_t < self._bsd_model_until["left"]
-        right_blindspot = right_bsm or event_t < self._bsd_model_until["right"]
+        # Only the car's own signal (carState: 0x142 or the B1 board's low-speed bus). The driving model sees ahead
+        # only: its next-lane leads once lit this too, up to 50 m ahead, and drew a car beside us with nobody there.
+        left_blindspot = bool(safe_get(car_state, "leftBlindspot", False))
+        right_blindspot = bool(safe_get(car_state, "rightBlindspot", False))
         observed_ego_lane_offset = 0.0
         if lane_values["center"] is not None:
             observed_ego_lane_offset = clamp(-lane_values["center"] / lane_values["width"], -1.25, 1.25)
@@ -2050,23 +2030,6 @@ class RouteLogParser:
             self._update_lane_change_meta(meta, "modelV2")
             self._update_model_lane_change_values(meta)
             self._update_model_meta_values(meta, model)
-        self._update_model_bsd_zone(event_t)
-
-    def _update_model_bsd_zone(self, event_t: float) -> None:
-        lane_width = self.lane_width_m or DEFAULT_LANE_WIDTH_M
-        left_edge = self.left_lane_y_m if self.left_lane_y_m is not None else -BSD_MODEL_ZONE_FALLBACK_EDGE_M
-        right_edge = self.right_lane_y_m if self.right_lane_y_m is not None else BSD_MODEL_ZONE_FALLBACK_EDGE_M
-        for vehicle in self.model_detections:
-            if vehicle.source != "modelV2.leadsV3":
-                continue
-            lon = vehicle.longitudinal_m
-            if not 0.2 < lon < BSD_MODEL_ZONE_MAX_M:
-                continue
-            lat = vehicle.lateral_m
-            if left_edge - lane_width <= lat <= left_edge:
-                self._bsd_model_until["left"] = event_t + BSD_MODEL_ZONE_HOLD_S
-            elif right_edge <= lat <= right_edge + lane_width:
-                self._bsd_model_until["right"] = event_t + BSD_MODEL_ZONE_HOLD_S
 
     def _update_lateral_plan(self, lateral_plan: Any) -> None:
         lane_width = safe_optional_float(lateral_plan, "laneWidth")
