@@ -1193,6 +1193,7 @@ def test_web_car_start_after_the_owner_confirmed_it(tmp_path):
       sent.append(body[-1])
       r.reply(op, 0, '[tx] ARMED 15s' if op == b1.CAR else {1: LOCKS, 3: STARTS, 4: '[tx] RSOFF OK bcm=yes'}[body[1]])
     r.board.send = send
+    beat(r)
     out, sent = _socket_car(tmp_path, r, sent, {'ask': 'car', 'command': command})
     assert out['status'] == 'done' and [c for c in sent if c != 0x80] == codes
 
@@ -1297,6 +1298,73 @@ def test_remote_start_opens_after_stop_too(tmp_path):
   assert asyncio.run(r.outcome('VEHICLE_START'))[0] == 'failed' and sent == []
 
 
+def beat(r, n=8, age=0.):
+  r.beats = [r.clock() - age - i for i in range(n)][::-1]
+
+
+def open_start(tmp_path, answer=None):
+  r, _ = trail(tmp_path)
+  for command in ('VEHICLE_START', 'VEHICLE_STOP'):
+    r.verified.add('CHEVROLET_TRAILBLAZER', command)
+  sent = []
+
+  async def send(op, body=b''):
+    if op != b1.CAR:
+      sent.append(body[1])
+    r.reply(op, 0, '[tx] ARMED 15s' if op == b1.CAR else {1: LOCKS, 3: STARTS, 4: '[tx] RSOFF OK bcm=yes id=0x1024E097'}[body[1]])
+    if op != b1.CAR and answer:
+      answer(r, body[1])
+  r.board.send = send
+  return r, sent
+
+
+@pytest.mark.parametrize('n, age', [(0, 0), (7, 0), (8, 4), (8, -60)])
+def test_start_is_not_sent_over_a_shaky_board_link(tmp_path, n, age):
+  r, sent = open_start(tmp_path)
+  beat(r, n, age)
+  told = asyncio.run(r.outcome('VEHICLE_START'))
+  assert told[0] == 'failed' and '불안' in told[1] and sent == [] and not r.watching()
+
+
+def test_link_that_dies_while_locking_stops_the_start(tmp_path):
+  r, sent = open_start(tmp_path, lambda r, code: r.beats.clear())
+  beat(r)
+  told = asyncio.run(r.outcome('VEHICLE_START'))
+  assert told[0] == 'failed' and '불안' in told[1] and sent == [1] and not r.watching()
+
+
+def test_status_beats_make_the_link_steady_and_a_drop_clears_them(tmp_path):
+  r, _ = trail(tmp_path)
+  now = [1000.]
+  r.clock, r.beats = lambda: now[0], []
+  for _ in range(8):
+    assert not r.steady()
+    now[0] += 1
+    r.status(NS(uptime=now[0], rate=0))
+  assert r.steady()
+  r.lost()
+  assert not r.steady()
+
+
+def test_stop_waits_for_the_command_before_it_and_cancels_a_start_not_sent_yet(tmp_path):
+  async def go(at):
+    r, sent = open_start(tmp_path)
+    beat(r)
+    stop, real = [], r.board.send
+
+    async def send(op, body=b''):
+      if op != b1.CAR and body[1] == at:
+        stop.append(asyncio.ensure_future(r.outcome('VEHICLE_STOP')))
+        await asyncio.sleep(0)
+      await real(op, body)
+    r.board.send = send
+    return await r.outcome('VEHICLE_START'), await stop[0], sent, r.watching()
+  start, stop, sent, _ = asyncio.run(go(1))
+  assert start[0] == 'failed' and '끄기' in start[1] and stop[0] == 'done' and sent == [1, 4]
+  start, stop, sent, watching = asyncio.run(go(3))
+  assert start[0] == 'done' and stop[0] == 'done' and sent == [1, 3, 4] and watching
+
+
 LOCKS, STARTS = '[tx] LOCK OK bcm=yes id=0x1024E097', '[tx] RSON OK bcm=yes id=0x1024E097'
 SILENT = '[tx] LOCK NO_REACTION id=0x1024E097'
 
@@ -1323,6 +1391,7 @@ def test_app_start_locks_the_doors_first(tmp_path, lock, start, locked, status, 
   async def sleep(seconds):
     slept.append((seconds, list(sent)))
   r.board.send, r.sleep, r.locked = send, sleep, lambda: locked
+  beat(r)
   told = asyncio.run(r.outcome('VEHICLE_START'))
   assert told[0] == status and words in told[1]
   assert [c for c in sent if c != 0x80] == codes
@@ -1333,7 +1402,7 @@ def test_app_start_locks_the_doors_first(tmp_path, lock, start, locked, status, 
 def test_trunk_is_not_sent_to_a_board_that_does_not_know_it(tmp_path, name):
   r, sent = trail(tmp_path)
   status, message = asyncio.run(r.bench(name))
-  assert status == 'failed' and 'rx27' in message and sent == []
+  assert status == 'failed' and 'rx28' in message and sent == []
 
 
 def test_bench_comfort_goes_the_way_of_the_app(tmp_path):

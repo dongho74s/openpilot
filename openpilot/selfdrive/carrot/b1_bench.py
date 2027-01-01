@@ -11,7 +11,7 @@
   horn                                  경적 짧게 (OBD 동글)
   window_open · window_close            창문 1.5초 (OBD 동글)
   roof_open · roof_close · roof_tilt    썬루프 1.5초 (OBD 동글)
-  trunk_open · trunk_close              트렁크 (보드 펌웨어 rx27부터. rx26까지는 보내지 않는다)
+  trunk_open · trunk_close              트렁크 (보드 펌웨어 rx28부터. rx27까지는 보내지 않는다)
 시동을 켜고 P에서:
   driver_heat · driver_vent · driver_off · passenger_heat · passenger_vent · passenger_off
   front_defrost · front_defrost_off · rear_defrost · rear_defrost_off

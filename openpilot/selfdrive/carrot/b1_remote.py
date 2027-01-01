@@ -72,7 +72,7 @@ BENCH = {'lock': 'DOOR_LOCK', 'unlock': 'DOOR_UNLOCK', 'start': 'VEHICLE_START',
 # 앱에는 아직 열지 않는다. 앱의 시동은 짧은 요청이라, 이것이 되면 그쪽부터 고친다.
 BENCH_LONG, BENCH_LONG_CODE, BENCH_LONG_RX = 'start_long', 5, 22
 # 트렁크 요청은 rx26까지의 보드에 없다(0x7E가 1~5만 받는다). 새 보드가 0x7E 6·7로 받게 되면 이 번호를 맞춘다.
-BENCH_TRUNK_RX = 27
+BENCH_TRUNK_RX = 28
 LISTEN_RX, LISTEN_MAX_S = 26, 170   # 저속 CAN 전부를 블루투스로 잠깐 받는 것(b1_capture). 보드는 3분이면 스스로 그만둔다
 # 동글로 하는 시험: (명령, 붙잡는 시간). 값은 트래버스에서 확인한 것이라 이 차에서는 다른 것이 움직일 수 있어 짧게만 붙잡는다.
 BENCH_MOVES = {'horn': ('PANIC', .6), 'window_open': ('WINDOW_OPEN', 1.5), 'window_close': ('WINDOW_CLOSE', 1.5),
@@ -114,6 +114,8 @@ REAR_AGAIN_S = 0.3   # 후진하는 동안 값이 그대로여도 이만큼마�
 DRIVE_READ_S = 10    # 시동이 켜진 동안 보드의 값을 한 번에 읽는 사이. 실시간으로 오는 것은 로그에만 남긴다
 LOG = 'log'          # 실시간으로 받되 주행 로그에만 남기는 중(streaming의 값)
 FORCED_S = 3         # 잠긴 채 문이 열리고 이만큼 지나도 잠겨 있으면 알린다. 안에서 열면 그 사이에 잠금이 풀린다
+STEADY_S, STEADY_BEATS, STEADY_GAP_S = 10, 8, 2.5   # 보드는 1초마다 소식을 보낸다. 시동은 최근 10초에 8번 넘게, 방금도 들렸을 때만 건다
+WATCH_S = 900        # 시동을 시킨 뒤 이만큼은 끌 수 있게 보드 찾기를 쉬지 않는다
 LOCK_TO_START_S = 3.5   # 보드는 차량 명령 뒤 3초 동안 다음 것을 받지 않는다
 WAKE_LIMIT_S = 55   # 자던 동글에 붙기까지. 서버는 90초 안에 결과가 없으면 '모름'으로 알린다
 # 이름: (ID, 자리, 배율, 더하기, 무효 표시). ID는 우선순위와 보낸 모듈을 뺀 29비트 가운데 부분이다. 맥 앱 CarStatus와 같은 자리.
@@ -709,6 +711,7 @@ class Remote:
     self.sent, self.sent_at, self.streaming, self.poll_at = None, 0., None, 0.
     self.sent_quick, self.roof_at, self.linked_at, self.missed = None, 0., 0., False   # missed: 마지막 올리기가 안 됐다
     self.reversing, self.rear, self.handle = False, RearPark(), Handle()
+    self.beats, self.started_at, self.stops = [], None, 0   # 보드 소식이 온 때들, 시동을 시킨 때, 시동 끄기를 시킨 횟수
     self.listening = None   # b1_capture가 듣는 동안의 asyncio.Queue. 차로 보내는 것은 없다
     self.tape = None   # 주행 로그에 저속 CAN을 남기는 것(b1_log.Tape). b1_alerts가 넣는다
     self.mirrors, self.turning = Mirrors(home / 'mirrors.json'), False   # turning: 저절로 접거나 펴는 중. 사람이 시킨 명령은 이것을 기다렸다 한다
@@ -718,7 +721,7 @@ class Remote:
 
   # ── 보드 쪽에서 불린다 ──
   def attach(self, board):
-    self.board, self.streaming, self.uptime = board, None, None
+    self.board, self.streaming, self.uptime, self.beats = board, None, None, []
 
   def frames(self, frames, snapshot):
     if self.listening and not snapshot and frames:
@@ -745,6 +748,7 @@ class Remote:
 
   def status(self, status):
     self.uptime, self.uptime_at, self.rate = status.uptime, self.clock(), status.rate
+    self.beats = [*self.beats, self.uptime_at][-STEADY_BEATS:]
 
   def reply(self, op, code, text):
     if text.startswith('[all]'):   # 전부 받기가 끝났다
@@ -759,13 +763,21 @@ class Remote:
       self.replies.put_nowait((code, text))
 
   def lost(self):
-    self.streaming = None
+    self.streaming, self.beats = None, []
     if self.listening:
       self.listening.put_nowait({'end': 'lost'})
     self.rear.clear()   # 다시 붙으면 보드가 지금 값을 준다. 옛 거리를 다시 보이지 않는다
     self.trial_over('offline')
     if self.board_lock.locked():
       self.replies.put_nowait((None, ''))
+
+  def steady(self):
+    now = self.clock()
+    return self.connected() and len(self.beats) >= STEADY_BEATS and 0 <= now - self.beats[0] <= STEADY_S and now - self.beats[-1] <= STEADY_GAP_S
+
+  def watching(self):
+    """시동을 시킨 지 얼마 안 됐나. 그동안 b1_alerts는 보드를 찾다 쉬지 않는다."""
+    return self.started_at is not None and 0 <= self.clock() - self.started_at < WATCH_S
 
   @property
   def busy(self):
@@ -1043,12 +1055,30 @@ class Remote:
 
   async def drive_frame(self, command):
     """앱·근접에서 온 트레일블레이저 명령. 실차 확인된 프레임으로 보낸다(잠금·해제 2026-12-27, 나머지는 b1_bench에서 확인한 것만). 자는 차는 보드가 깨운다(잠금·해제만, rx23부터 12초까지)."""
+    if command == 'VEHICLE_STOP':   # 끄기는 앞의 명령을 기다린다. 아직 보내지 않은 시동은 그만두게 한다
+      self.stops += 1
+      for _ in range(200):
+        if not self.board_lock.locked():
+          break
+        await self.sleep(.2)
     if self.board_lock.locked() and not self.waking and not self.turning:
       raise NotSent('다른 명령을 하는 중이라 보내지 않았습니다')
+    stops = self.stops
     async with self.board_lock:
-      await self.wait_board()
+      await self.wait_board(*([25] if command == 'VEHICLE_START' else []))   # 시동은 앱이 기다리는 85초 안에 끝나야 한다
       if command == 'VEHICLE_START':
+        for _ in range(75):   # 막 붙었으면 15초까지 지켜본다
+          if self.steady():
+            break
+          await self.sleep(.2)
+        else:
+          raise NotSent('보드 연결이 불안해 시동을 걸지 않았습니다. 걸어도 앱으로 못 끌 수 있습니다')
         await self.lock_first()
+        if self.stops != stops:
+          raise NotSent('시동 끄기를 눌러 시동을 걸지 않았습니다 (문은 잠갔습니다)')
+        if not self.steady():
+          raise NotSent('보드 연결이 불안해 시동을 걸지 않았습니다 (문은 잠갔습니다)')
+        self.started_at = self.clock()
       text, tag, done = await self.frame_command(command)
     also = ' (문은 잠갔습니다)' if command == 'VEHICLE_START' else ''
     if f'] {tag} OK ' in text:

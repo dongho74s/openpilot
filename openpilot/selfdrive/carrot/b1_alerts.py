@@ -44,6 +44,7 @@ REARM_S = 2.0        # 이탈·옆 차가 이만큼 사라졌다 다시 나타�
 SAME_ALERT_S = 3.0   # 같은 알림이 깜빡이듯 다시 뜨면 한 번으로 친다
 SAME_CAUSE_S = 1.5   # 방향 진동 뒤 이 안에 같은 까닭의 화면 알림이 뜨면 또 울리지 않는다
 CONNECT_S, PAUSE_S, WANT_S = 75, 60, 20   # 보드가 안 보이면 이만큼 찾고 쉰다(계속 훑으면 다른 블루투스에 방해된다)
+WATCH_PAUSE_S = 3    # 원격시동을 건 뒤. 끌 수 있어야 하므로 거의 쉬지 않는다
 PARKED_CONNECT_S, PARKED_PAUSE_S = 25, 300   # 세워 둔 동안. 폰 거리 재기를 방해하지 않게 짧게 찾고, 명령이 오면 바로 다시 찾는다
 # 방향이 있는 화면 알림. 왼쪽·오른쪽 어느 쪽인지 알 수 있으면 그쪽만 울린다.
 LANE_ALERTS = {'ldw', 'lowSpeedLaneDeparture'}
@@ -475,7 +476,7 @@ async def hold(key, inputs, lock, log, remote, make, seat_on=lambda: True, updat
     await asyncio.sleep(3)
     return
   with suppress(asyncio.TimeoutError, TimeoutError):
-    await asyncio.wait_for(remote.kick.wait(), PARKED_PAUSE_S if remote.onroad is False else PAUSE_S)
+    await asyncio.wait_for(remote.kick.wait(), WATCH_PAUSE_S if remote.watching() else PARKED_PAUSE_S if remote.onroad is False else PAUSE_S)
 
 
 def main():
