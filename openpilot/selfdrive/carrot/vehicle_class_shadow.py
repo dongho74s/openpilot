@@ -42,6 +42,13 @@ COCO_LABEL = {0: 'person', 1: 'bicycle', 2: 'car', 3: 'motorcycle', 5: 'bus', 7:
 # drawn as a person. A two-wheeler even this weakly seen under a person makes the two one motorcycle.
 TWO_WHEELS = (1, 3)
 RIDDEN_MIN = 0.15
+# From the side, with a delivery box, the network sees no two-wheeler at all (a photo of 2027-01-01: motorcycle 0.02) but
+# - a person and a car in one and the same box (of 330 cars and 643 people in COCO pictures 4 and 4 are so),
+# - a person whose box goes around the machine too: wider than who stands or walks. Of 393 people in pictures of streets
+#   without two-wheelers 30 were so wide, and none of them stood or walked: they sat, jumped, or were seen in part,
+# - or the machine below as a low "car" no wider than that person's box.
+MIXED_MIN = 0.15
+WIDE_PERSON, WIDE_MIN_H = 0.72, 0.12
 # Road camera (ar_ox): focal 2648 px on 1928 width. Bearing of a lead at
 # (forward x, right-positive lateral y) projects to u = .5 + FOCAL_FRAC*y/x.
 # Calibration pitch/roll are ignored; matching tolerance absorbs them.
@@ -98,6 +105,26 @@ def input_height(img_w, img_h):
   return min(INPUT_SIZE, max(32, 32 * math.ceil((rows - 8) / 32)))
 
 
+def overlap(d, o):
+  """Intersection over union of two boxes."""
+  x0, y0 = max(d['cx'] - d['w'] / 2, o['cx'] - o['w'] / 2), max(d['cy'] - d['h'] / 2, o['cy'] - o['h'] / 2)
+  x1, y1 = min(d['cx'] + d['w'] / 2, o['cx'] + o['w'] / 2), min(d['cy'] + d['h'] / 2, o['cy'] + o['h'] / 2)
+  inter = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+  return inter / max(1e-9, d['w'] * d['h'] + o['w'] * o['h'] - inter)
+
+
+def wide_person(d, img_w, img_h):
+  """One box around a rider and the machine from the side; not who is cut off by the picture."""
+  whole = d['cx'] - d['w'] / 2 > EDGE and d['cx'] + d['w'] / 2 < 1 - EDGE and d['bottom'] < 1 - EDGE
+  return whole and d['h'] > WIDE_MIN_H and d['w'] * img_w > WIDE_PERSON * d['h'] * img_h
+
+
+def machine(car, rider):
+  """Whether that "car" is the lower part of this rider's box: the machine once more."""
+  return (car['w'] < 1.25 * rider['w'] and car['h'] < 0.7 * rider['h'] and car['cy'] > rider['cy'] and car['bottom'] < rider['bottom'] + 0.15 * rider['h'] and
+          abs(car['cx'] - rider['cx']) < 0.45 * rider['w'])
+
+
 def decode_yolox(out, img_w, img_h, size=INPUT_SIZE, conf_min=CONF_MIN, rows=None):
   """YOLOX raw output -> detections in image fractions. Pure (numpy only).
 
@@ -125,15 +152,18 @@ def decode_yolox(out, img_w, img_h, size=INPUT_SIZE, conf_min=CONF_MIN, rows=Non
   conf = np.max(scores, 1)
   scale = min(size / img_w, size / img_h)
   two = np.max(scores[:, TWO_WHEELS], 1)
-  cand, ridden = [], []
+  cand, ridden, either = [], [], {'car': [], 'ped': []}
   for i in range(len(conf)):
     found = conf[i] > conf_min and int(cls[i]) in COCO_KIND
-    if not found and two[i] <= RIDDEN_MIN:
+    like = [kind for kind, score in (('ped', scores[i, 0]), ('car', scores[i, 2])) if score > MIXED_MIN]
+    if not found and two[i] <= RIDDEN_MIN and not like:
       continue
     cx, cy, bw, bh = (p[i, 0] / scale / img_w, p[i, 1] / scale / img_h,
                       p[i, 2] / scale / img_w, p[i, 3] / scale / img_h)
     if not (0 <= cx <= 1 and 0 <= cy <= 1 and 0 < bw <= 1 and 0 < bh <= 1):
       continue
+    for kind in like:
+      either[kind].append({'cx': float(cx), 'cy': float(cy), 'w': float(bw), 'h': float(bh)})
     if two[i] > RIDDEN_MIN:
       ridden.append({'conf': float(two[i]), 'cx': float(cx), 'cy': float(cy), 'w': float(bw), 'h': float(bh), 'bottom': float(cy + bh / 2)})
     if not found:
@@ -142,16 +172,16 @@ def decode_yolox(out, img_w, img_h, size=INPUT_SIZE, conf_min=CONF_MIN, rows=Non
                  'conf': float(conf[i]), 'cx': float(cx), 'cy': float(cy),
                  'w': float(bw), 'h': float(bh), 'bottom': float(cy + bh / 2)})
   cand = with_riders(cand, ridden)
+  for d in cand:
+    other = {'ped': 'car', 'car': 'ped'}.get(d['kind'])
+    if other and any(overlap(d, o) > 0.5 for o in either[other]) or d['kind'] == 'ped' and wide_person(d, img_w, img_h):
+      d.update(kind='moto', label='motorcycle')
+  cand = [d for d in cand if not (d['kind'] == 'car' and any(machine(d, m) for m in cand if m['kind'] == 'moto'))]
   # Greedy NMS (IoU > 0.45), strongest first; few candidates, no cv2 needed.
   cand.sort(key=lambda d: -d['conf'])
   kept = []
   for d in cand:
-    def iou(o):
-      x0, y0 = max(d['cx'] - d['w'] / 2, o['cx'] - o['w'] / 2), max(d['cy'] - d['h'] / 2, o['cy'] - o['h'] / 2)
-      x1, y1 = min(d['cx'] + d['w'] / 2, o['cx'] + o['w'] / 2), min(d['cy'] + d['h'] / 2, o['cy'] + o['h'] / 2)
-      inter = max(0.0, x1 - x0) * max(0.0, y1 - y0)
-      return inter / max(1e-9, d['w'] * d['h'] + o['w'] * o['h'] - inter)
-    if all(iou(o) <= 0.45 for o in kept):
+    if all(overlap(d, o) <= 0.45 for o in kept):
       kept.append(d)
   return kept[:12]
 
@@ -272,16 +302,36 @@ class KindTracker:
   A track keeps its voted kind until another kind wins 2 consecutive
   sightings; 'car' is the safe default and needs no confirmation to fall
   back to after the track is lost (expiry drops the track entirely).
+  What looks like a person in one picture and like a car or a motorcycle in
+  another, in a box of the same size at the same place, rides a motorcycle.
   """
   def __init__(self, max_age_s=6.0):   # a comma takes 1 to 3 s from picture to picture, twice that with two cameras
     self.tracks = {}   # id -> {cx,bottom,kind,pending,pending_n,last,conf}
     self.next_id = 1
     self.max_age_s = max_age_s
 
+  @staticmethod
+  def rides(seen):
+    d = seen[-1]
+    alike = {o['kind'] for o in seen if abs(o['cx'] - d['cx']) < 0.05 and
+             all(max(o[side], d[side]) < 1.5 * min(o[side], d[side]) for side in ('w', 'h'))}
+    return 'ped' in alike and len(alike & {'car', 'moto'}) > 0
+
+  @staticmethod
+  def _whole(d, riders, dets):
+    """Where a rider was a moment ago and only the machine is seen now, as a low "car": still the two of them."""
+    if d['kind'] == 'car':
+      for one in riders:
+        if machine(d, one) and not any(o is not d and overlap(o, one) > 0.3 for o in dets):
+          return {**one, 'conf': d['conf']}
+    return d
+
   def update(self, dets, now):
     self.tracks = {k: v for k, v in self.tracks.items() if now - v['last'] <= self.max_age_s}
     used = set()
     out = []
+    riders = [tr['seen'][-1] for tr in self.tracks.values() if tr['kind'] == 'moto' and tr['seen'][-1]['kind'] == 'moto']
+    dets = [self._whole(d, riders, dets) for d in dets]
     for d in sorted(dets, key=lambda x: -x['conf']):
       best, best_dist = None, 0.08
       for tid, tr in self.tracks.items():
@@ -293,10 +343,13 @@ class KindTracker:
       if best is None:
         best = self.next_id
         self.next_id += 1
-        self.tracks[best] = {'kind': 'car', 'pending': None, 'pending_n': 0}
+        self.tracks[best] = {'kind': 'car', 'pending': None, 'pending_n': 0, 'seen': []}
       used.add(best)
       tr = self.tracks[best]
-      if d['kind'] == tr['kind']:
+      tr['seen'] = [*tr['seen'][-3:], d]
+      if self.rides(tr['seen']):
+        tr['kind'], tr['pending'], tr['pending_n'] = 'moto', None, 0
+      elif d['kind'] == tr['kind']:
         tr['pending'], tr['pending_n'] = None, 0
       elif d['kind'] == tr['pending']:
         tr['pending_n'] += 1

@@ -136,7 +136,7 @@ def test_followed_at_the_speed_of_a_comma(period, late):
   for i in range(600):
     t = 100 + i / 20
     if i % steps == 0:
-      d = {"kind": "car", "conf": 0.9, "cx": 0.7, "w": 0.1, "bottom": 0.6, "forward": 21.52, "lateral": 3.5}
+      d = {"kind": "car", "conf": 0.9, "cx": 0.7, "w": 0.1, "h": 0.1, "bottom": 0.6, "forward": 21.52, "lateral": 3.5}
       waiting = (t + late, {"mode": "display_only", "timestamp_eof": int(t * S), "detections": tracker.update([d], t)})
     if waiting and t >= waiting[0]:
       newest = waiting[1]

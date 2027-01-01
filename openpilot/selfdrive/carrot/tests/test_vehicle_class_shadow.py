@@ -215,3 +215,50 @@ def test_people_stay_people():
                 (3, 0.7, 203, 190, 26, 30),        # a parked one farther off, behind them
                 (2, 0.7, 205, 215, 70, 50)):       # a car
     assert 'ped' in {d['kind'] for d in decode_yolox(raw_output([person, other]), 1928, 1208)}, other
+
+
+def test_a_person_and_a_car_in_one_box_is_a_rider_from_the_side():
+  box = (200, 200, 90, 100)
+  for person, car in ((0.57, 0.22), (0.20, 0.45)):
+    out = raw_output([(0, person, *box)])
+    out[out[:, 5] > 0, 5 + 2] = car
+    assert [d['kind'] for d in decode_yolox(out, 1928, 1208)] == ['moto']
+  out = raw_output([(2, 0.8, *box)])
+  out[out[:, 5 + 2] > 0, 5] = 0.05
+  assert [d['kind'] for d in decode_yolox(out, 1928, 1208)] == ['car']
+  before = raw_output([(2, 0.8, 200, 200, 120, 100), (0, 0.7, 200, 215, 24, 70)])    # somebody walks past a car
+  assert 'moto' not in {d['kind'] for d in decode_yolox(before, 1928, 1208)}
+
+
+def test_now_a_person_now_a_car_rides():
+  t = KindTracker()
+  kinds = [t.update([det(kind)], i)[0]['voted_kind'] for i, kind in enumerate(('ped', 'car', 'ped', 'car', 'car'))]
+  assert kinds == ['car', 'moto', 'moto', 'moto', 'moto']
+  t = KindTracker()
+  t.update([det('car', w=0.1)], 0)
+  assert t.update([det('ped', w=0.03)], 1)[0]['voted_kind'] == 'car', 'another size: somebody in front of the car'
+  t = KindTracker()
+  assert [t.update([det(kind)], i)[0]['voted_kind'] for i, kind in enumerate(('ped', 'ped', 'ped'))] == ['car', 'ped', 'ped']
+
+
+def test_a_person_as_wide_as_a_machine_rides():
+  rider, low_car = (0, 0.6, 200, 150, 82, 100), (2, 0.4, 232, 185, 80, 27)      # as in the photo of 2027-01-01
+  assert [d['kind'] for d in decode_yolox(raw_output([rider, low_car]), 1928, 1208)] == ['moto']
+  for walks in ((0, 0.6, 200, 150, 45, 100), (0, 0.6, 30, 150, 82, 100), (0, 0.6, 200, 150, 20, 22)):     # narrow, cut off, far
+    assert [d['kind'] for d in decode_yolox(raw_output([walks]), 1928, 1208)] == ['ped'], walks
+  beside = decode_yolox(raw_output([rider, (2, 0.8, 300, 170, 110, 70)]), 1928, 1208)
+  assert {d['kind'] for d in beside} == {'moto', 'car'}, "the car beside it stays"
+
+
+def test_only_the_machine_of_a_rider_seen_before_is_still_the_rider():
+  rider = {'kind': 'moto', 'label': 'motorcycle', 'conf': 0.6, 'cx': 0.5, 'cy': 0.4, 'w': 0.2, 'h': 0.4, 'bottom': 0.6}
+  low = {'kind': 'car', 'label': 'car', 'conf': 0.4, 'cx': 0.54, 'cy': 0.55, 'w': 0.19, 'h': 0.1, 'bottom': 0.6}
+  t = KindTracker()
+  for i in range(2):
+    first, = t.update([rider], i)
+  seen, = t.update([low], 2)
+  assert (seen['id'], seen['voted_kind'], seen['bottom'], seen['w']) == (first['id'], 'moto', 0.6, 0.2)
+  both = t.update([rider, {**low, 'cx': 0.8}], 3)
+  assert sorted(d['voted_kind'] for d in both) == ['car', 'moto'], "a car elsewhere is a car"
+  alone, = KindTracker().update([low], 0)
+  assert alone['voted_kind'] == 'car'
