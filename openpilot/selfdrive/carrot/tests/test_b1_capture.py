@@ -25,3 +25,9 @@ def test_reads_only_the_new_part(tmp_path):
   size = log.stat().st_size
   log.write_text(line + 'broken\n' + line)
   assert cap.read(100, size, str(log)) == [(5.5, 1, '01ff')]
+
+
+def test_waits_until_the_car_is_heard():
+  ages, slept = [None, 200, 1], []
+  assert cap.wait_for_signal(lambda: ages.pop(0), slept.append, lambda *a, **k: None) and len(slept) == 2
+  assert not cap.wait_for_signal(lambda: 200, lambda s: None, lambda *a, **k: None)

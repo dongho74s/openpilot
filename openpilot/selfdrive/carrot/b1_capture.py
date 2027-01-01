@@ -15,6 +15,7 @@ LIVE = 'http://127.0.0.1:7000/api/b1/frames'
 NAMES = {0x718000: '리모컨', 0x24E000: '온스타요청', 0x390000: '원격시동상태', 0x242000: '전원', 0x414000: '문잠금', 0x7A4000: '시트요청'}
 SECRET = {0x792000, 0x28C000, 0x2C0000, 0x394000, 0xEC8000, 0xEC4000} | set(range(0x8E8000, 0x922000, 0x2000))
 QUIET_S, PRESS_S, LATE_S = 15, 45, 15   # 누르기 전, 누르는 동안, 늦게 오는 신호를 기다리는 시간
+WAIT_S = 120       # 차 신호가 오기를 기다리는 시간
 
 
 def kind(ident):
@@ -73,17 +74,32 @@ def live():
     return None
 
 
+def wait_for_signal(ask=live, sleep=time.sleep, say=print):
+  """차 신호가 지금 오고 있으면 참. 안 오면 WAIT_S까지 기다린다."""
+  for i in range(WAIT_S // 2):
+    age = ask()
+    if age is not None and age < 3:
+      return True
+    if i == 0:
+      say('차 신호를 기다리는 중. 차문을 열었다 닫고 짧게 잠그세요', flush=True)
+    sleep(2)
+  return False
+
+
 def main():
+  if not wait_for_signal():
+    print('차 신호가 안 와요. 시동을 걸지 마세요.')
+    return 1
   had = os.path.exists(MARKER)
   with open(MARKER, 'a'):
     pass
-  size, begin = os.path.getsize(LOG) if os.path.exists(LOG) else 0, time.time()
+  size, begin = os.path.getsize(LOG) if os.path.exists(LOG) else 0, time.time()  # noqa: TID251  (로그가 벽시계로 적힌다)
   try:
     print(f'듣는 중. {QUIET_S}초 기다리세요', flush=True)
     time.sleep(QUIET_S)
     age = live()
-    if age is None or age > QUIET_S:
-      print('차 신호가 안 와요. 시동을 걸지 마세요. 문을 한 번 열었다 닫고 다시 해보세요.', '' if age is None else f'(마지막 {age:.0f}초 전)')
+    if age is None or age > 8:
+      print('차 신호가 끊겼어요. 시동을 걸지 말고 다시 실행하세요.', '' if age is None else f'(마지막 {age:.0f}초 전)')
       return 1
     print(f'>>> 지금 리모컨 잠금을 길게 눌러 원격시동을 거세요 ({PRESS_S - 10}초 안에)', flush=True)
     time.sleep(PRESS_S)

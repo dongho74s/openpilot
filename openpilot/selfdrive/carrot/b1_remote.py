@@ -71,8 +71,8 @@ BENCH = {'lock': 'DOOR_LOCK', 'unlock': 'DOOR_UNLOCK', 'start': 'VEHICLE_START',
 # 시동 요청을 4초 동안 이어 보내는 시험(rx22부터). 0.2초만 보낸 start에는 차가 반응하지 않았다(2027-01-01 실차).
 # 앱에는 아직 열지 않는다. 앱의 시동은 짧은 요청이라, 이것이 되면 그쪽부터 고친다.
 BENCH_LONG, BENCH_LONG_CODE, BENCH_LONG_RX = 'start_long', 5, 22
-# 트렁크 요청은 rx24까지의 보드에 없다(0x7E가 1~5만 받는다). 새 보드가 0x7E 6·7로 받게 되면 이 번호를 맞춘다.
-BENCH_TRUNK_RX = 25
+# 트렁크 요청은 rx25까지의 보드에 없다(0x7E가 1~5만 받는다). 새 보드가 0x7E 6·7로 받게 되면 이 번호를 맞춘다.
+BENCH_TRUNK_RX = 26
 # 동글로 하는 시험: (명령, 붙잡는 시간). 값은 트래버스에서 확인한 것이라 이 차에서는 다른 것이 움직일 수 있어 짧게만 붙잡는다.
 BENCH_MOVES = {'horn': ('PANIC', .6), 'window_open': ('WINDOW_OPEN', 1.5), 'window_close': ('WINDOW_CLOSE', 1.5),
                'roof_open': ('SUNROOF_OPEN', 1.5), 'roof_close': ('SUNROOF_CLOSE', 1.5), 'roof_tilt': ('SUNROOF_TILT', 1.5)}

@@ -285,7 +285,8 @@ async def frames_post(request):
   if type(batch) is str and batch == _b1_last_batch:
     return web.json_response({'ok': True, 'stored': 0, 'recorded': 0, 'repeated': True})
   _b1_last_batch = batch if type(batch) is str else None
-  _b1_board.update({'at': now, 'dropped': dropped, 'vbat': body.get('vbat')})
+  _b1_board.update({'at': now, 'dropped': dropped, 'vbat': body.get('vbat'),
+                    'heap': body.get('heap'), 'wifi_restarts': body.get('wifi_restarts')})
   for f in frames:
     late = board_now - f['t'] if type(board_now) in (int, float) and f.get('t') is not None else 0
     f['age'] = late if 0 <= late <= LATE_MAX_S else 0
