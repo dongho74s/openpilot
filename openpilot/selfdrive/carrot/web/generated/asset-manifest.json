@@ -30,6 +30,13 @@
       "hash": "1f003a67925fb02b35175cb8ede7a416a61358d2a85a1e8a5119356f3912546d"
     },
     {
+      "id": "drive.traverse-hlv",
+      "kind": "bundle",
+      "source": "src/entries/traverse_hlv.js",
+      "path": "js/generated/traverse-hlv.js",
+      "hash": "b6872e8be1711100a45671df5465c7ab25ebd33073fc1e0218e4ad8a33a8b6b4"
+    },
+    {
       "id": "replay.runtime",
       "kind": "bundle",
       "source": "src/entries/replay.js",

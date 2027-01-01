@@ -95,6 +95,15 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         // Traverse hazard switch (display only, card from BCM 0x140): @112 bool bit 1360 (pycapnp on car.capnp @ e63a6860)
         hazardLights: { kind: "bool", offset: 1360 },
         brakeLightsValid: { kind: "bool", offset: 1361 },
+        // our own lamps as card reads them (HLV mode)
+        exteriorLamps: {
+          kind: "struct",
+          offset: 18,
+          schema: { fields: {
+            valid: { kind: "bool", offset: 0 }, parkingLights: { kind: "bool", offset: 1 },
+            lowBeam: { kind: "bool", offset: 2 }, highBeam: { kind: "bool", offset: 3 },
+          } },
+        },
         // blind-spot zone approach speed (display only): Traverse from GM 0x142, Trailblazer from the B1
         // low-speed sniffer (card.py fills the same field; the 0x142 frame itself never reaches the
         // Trailblazer's high-speed bus, so pretty mode must read it here, not from vizCan).
@@ -226,6 +235,12 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         externalNavigationSource: { kind: "text", offset: 10 },
         externalNavigationActive: { kind: "bool", offset: 644 },
         nTBTTurnType: { kind: "int32", offset: 27, xorDefault: -1 },
+        // the route's traffic, each section to endM metres from its start (HLV mode)
+        routeTrafficTotalMeters: { kind: "uint32", offset: 26 },
+        routeTrafficSegments: { kind: "list<struct>", offset: 11, schema: { fields: {
+          endM: { kind: "uint32", offset: 0 },
+          status: { kind: "text", offset: 0 },
+        } } },
         // @49..51 display sign (speed bump = 22) and @43 current-lane estimate (offsets from pycapnp)
         sdiType: { kind: "int32", offset: 30, xorDefault: -1 },
         sdiDist: { kind: "int32", offset: 31 },
@@ -285,6 +300,8 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
         // camera signal stop preparation colour (log.capnp signalPrepareKind @73, byte offset 170,
         // verified against pycapnp with the xState/tFollow/bool anchors): 0 none/inactive, 1 yellow, 2 red
         signalPrepareKind: { kind: "uint8", offset: 170 },
+        // the light the camera sees now: 0 unknown, 1 red, 2 green, 3 mixed
+        signalObservationColor: { kind: "uint8", offset: 168 },
       },
     },
   };
@@ -393,8 +410,10 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
       fields: {
         frameId: { kind: "uint32", offset: 0 },
         frameIdExtra: { kind: "uint32", offset: 7 },
+        timestampEof: { kind: "uint64", offset: 2 },
         position: { kind: "struct", offset: 0, schema: XYZT_SCHEMA },
         velocity: { kind: "struct", offset: 2, schema: XYZT_SCHEMA },
+        orientationRate: { kind: "struct", offset: 3, schema: XYZT_SCHEMA },
         laneLines: { kind: "list<struct>", offset: 4, schema: XYZT_SCHEMA },
         laneLineProbs: { kind: "list<float32>", offset: 5 },
         roadEdges: { kind: "list<struct>", offset: 6, schema: XYZT_SCHEMA },
@@ -881,11 +900,13 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
   }
 
   function readStructSlot(message, structRef, slotIndex) {
+    if (slotIndex >= structRef.pointerCount) return null;
     const pointerWordOffset = structRef.dataWordOffset + structRef.dataWords + slotIndex;
     return readStructPointer(message, structRef.segmentIndex, pointerWordOffset);
   }
 
   function readListSlot(message, structRef, slotIndex) {
+    if (slotIndex >= structRef.pointerCount) return null;   // older, shorter structs
     const pointerWordOffset = structRef.dataWordOffset + structRef.dataWords + slotIndex;
     const resolved = resolvePointerWord(message, structRef.segmentIndex, pointerWordOffset);
     if (!resolved) return null;
