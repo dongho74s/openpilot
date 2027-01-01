@@ -108,6 +108,7 @@ export class TraverseLiveLink {
     if (same) svc = 'carrotNavi';
     if (svc === 'vizCan') { this.onCan(payload, t); return; }
     if (svc === 'trafficLight') { try { this.h.raw?.(svc, JSON.parse(td.decode(payload)), t); } catch (e) {} return; }
+    if (svc === 'rearPark') { try { this.h.raw?.(svc, JSON.parse(td.decode(payload)), t); } catch (e) {} return; }
     if (svc === 'aroundCars') { try { this.h.raw?.(svc, JSON.parse(td.decode(payload)), t); } catch (e) {} return; }
     const C = this.decoder();
     if (!C) return;

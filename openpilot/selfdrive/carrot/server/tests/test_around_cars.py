@@ -135,3 +135,16 @@ def test_another_lamp_without_seconds_takes_the_old_one_away():
   CarrotMan._put_traffic_light(man, 'green', 0)
   CarrotMan._put_traffic_light(man, 'green', 0)
   man.params_memory.remove.assert_called_once_with('TrafficLight')
+
+
+def test_the_rear_sensors_for_the_page(tmp_path):
+  import json
+  from openpilot.selfdrive.carrot.cluster.cluster_rear_park import RearParkReader
+  now, path = [50.0], tmp_path / 'rear.json'
+  reader = RearParkReader(str(path), lambda: now[0])
+  assert viz_can.rear_park_payload(reader) is None
+  path.write_text(json.dumps({'mono': 50.0, 'data': '10232000'}))
+  now[0] = 50.1
+  assert json.loads(viz_can.rear_park_payload(reader)) == {'cm': 35, 'zones': [0, 2, 0, 0]}
+  now[0] = 51.5
+  assert viz_can.rear_park_payload(reader) is None, 'the board is gone'

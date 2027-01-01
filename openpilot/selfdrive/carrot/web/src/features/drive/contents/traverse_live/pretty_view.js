@@ -2,6 +2,7 @@
 // card) drawn with Canvas 2D by the viewing device, from the same /ws/viz stream as the 3D view. The comma only streams
 // data; nothing is rendered there. Drawing follows cluster_layout2_draw.py; geometry and text live in pretty_model.js.
 import { LiveState, NAVI_FRESH_S, detections, laneTypes } from './state.js';
+import { REAR_FRESH_S, ReverseMotion, drawReverse } from './pretty_reverse.js';
 import { LaneFilter } from './lanes.js';
 import { BSM_ADDR, BSM_BUS, BsmCars, approachFrame, sideLaneY, withHistory } from './bsm_cars.js';
 import { TraverseLiveLink } from './link.js';
@@ -484,10 +485,12 @@ export async function loadPrettyAssets(target, base = PRETTY_ASSETS) {
       return { car, left, right, brake, spoilerNoo };
     } catch (_) { return null; }
   })();
+  const fromAbove = loadImage(doc, `${base}reverse_car.png`).catch(() => null);      // for reversing; a plain body without it
   await font;
   const sprites = new Sprites(doc, meta, body, lamp);
   sprites.icons = await icons;
   sprites.trailblazer = await trailblazer;
+  sprites.fromAbove = await fromAbove;
   return sprites;
 }
 
@@ -529,14 +532,26 @@ export class PrettyRenderer {
     this.base(ctx);
     // radial-gradient(1200x520 at 50% 115%, bg1, bg0 70%), centred under the road
     this.p.ellipseGradient(L.scene.cx, L.H + 72, Math.max(840, L.W * 0.44), 364 * Math.max(1, L.H / 480), pal.bg1, pal.bg0);
-    this.drawScene(view, pal, data.ego);
-    this.drawCars(view, pal, data.ego, data.naviStatus?.mode === 4);
-    this.drawSignals(view, pal);
-    this.drawLeadLabel(view, pal);
-    this.drawBsmLabels(view, data, pal);
+    const back = data.reverse;      // while reversing our car from above takes the road's place
+    if (!back || back.driving > 0) {
+      this.drawScene(view, pal, data.ego);
+      this.drawCars(view, pal, data.ego, data.naviStatus?.mode === 4);
+      this.drawSignals(view, pal);
+      this.drawLeadLabel(view, pal);
+      this.drawBsmLabels(view, data, pal);
+    }
+    if (back) {
+      if (back.driving > 0 && back.driving < 1) {
+        ctx.save(); ctx.globalAlpha = 1 - back.driving;
+        ctx.fillStyle = M.css(pal.bg0); ctx.fillRect(0, 0, L.W, L.H);
+        this.p.ellipseGradient(L.scene.cx, L.H + 72, Math.max(840, L.W * 0.44), 364 * Math.max(1, L.H / 480), pal.bg1, pal.bg0);
+        ctx.restore();
+      }
+      drawReverse(this, back, view, pal, this.sprites?.fromAbove || null);
+    }
     // the top-centre traffic-light HUD, in screen space over the road (all layouts: before the kind split,
     // so the non-wide layouts get it too, like the cluster's HUD pass)
-    if (view.trafficLightHud) this.drawTrafficLightHud(view.trafficLightHud, pal);
+    if (view.trafficLightHud && !(back?.alpha > 0)) this.drawTrafficLightHud(view.trafficLightHud, pal);
     if (L.kind !== 'wide') { this.drawDashboard(view, data, pal); return; }
     this.group(L.speed, () => this.drawSpeed(view, data, pal));
     this.group(L.card, () => this.drawCard(view, data, pal));
@@ -920,10 +935,10 @@ export class PrettyRenderer {
     const r = Math.max(16, Math.min(40, ego.h * 0.27)), y = ego.gy - ego.h * 0.4, dx = ego.w / 2 + r * 1.55;
     return { r, left: [ego.cx - dx, y], right: [ego.cx + dx, y], hazard: [ego.cx, ego.gy - ego.h * 0.8] };
   }
-  drawSignals(view, pal) {
+  drawSignals(view, pal, places = null) {
     const s = view.signals;
     if (!s || !(s.left.show > 0 || s.right.show > 0 || s.hazard > 0)) return;
-    const P = this.signalPlaces();
+    const P = places || this.signalPlaces();
     for (const [name, sig, at, dir] of [['arrowshape.left.fill', s.left, P.left, -1], ['arrowshape.right.fill', s.right, P.right, 1]]) {
       if (sig.show > 0) this.signalBadge(at, P.r, sig.show, sig.lit, pal.signal, pal, (c) => {
         if (!this.icon(name, at[0], at[1], P.r * 1.22, c)) this.signalArrow(at[0], at[1], P.r * 1.22, dir, c);
@@ -1891,7 +1906,7 @@ export function createPrettyView(options = {}) {
   const savedTrip = readJson(target, TRIP_KEY);
   const trip = new M.TripTracker(savedTrip && Date.now() - Number(savedTrip.savedAt) < TRIP_RESET_GAP_MS ? savedTrip.trip : null);
   let lastCarState = 0, lastTripSave = 0, startedAt = 0, everOpen = false;
-  const leadMemo = {};
+  const leadMemo = {}, reverseMotion = new ReverseMotion();
   const bsmMemo = { cars: new BsmCars(), hist: new Map() };
 
   const link = new TraverseLiveLink({
@@ -1914,6 +1929,7 @@ export function createPrettyView(options = {}) {
       else if (svc === 'navInstructionCarrot') st.onNavInstructionCarrot(d, t);
       else if (svc === 'trafficLight') st.onTrafficLight(d, t);
       else if (svc === 'aroundCars') st.onAroundCars(d, t);
+      else if (svc === 'rearPark') st.onRearPark(d, t);
     },
     can(frames, t) { st.onCanFrames(frames, t); },
     status() { renderStatus(); },
@@ -1985,6 +2001,7 @@ export function createPrettyView(options = {}) {
       outsideC: d3fc ? d3fc[4] * 0.5 - 40 : null,
       vehicleCard: M.vehicleCardCells(carInfo, tripNow, vehicleSlots), fuelPct: carInfo?.fuel ?? null,
       bsmCars: live ? input.bsmCars || [] : [],
+      reverse: reverseMotion.update({ gear: t - st.rx.raw < 1.5 ? st.cs.gear : '', rear: t - st.rx.rearPark < REAR_FRESH_S ? st.rear : null, steer: st.cs.sa }, t),
     };
     const dark = isDark();
     view.classList.toggle('is-light', !dark);

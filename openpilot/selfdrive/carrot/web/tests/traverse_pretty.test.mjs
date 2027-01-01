@@ -684,7 +684,7 @@ test("the atlases are fetched under the stamp of the frame table that places the
   await loadPrettyAssets(target, "/p/");
   assert.deepEqual(fetched.find(([u]) => u.endsWith("sprites.json")), ["/p/sprites.json", "no-cache"]);
   // the owner's Trailblazer photo and its lamp overlays load alongside the sprite atlas
-  assert.deepEqual(images.sort(), ["/p/trailblazer.png", "/p/trailblazer_lamp_brake.png",
+  assert.deepEqual(images.sort(), ["/p/reverse_car.png", "/p/trailblazer.png", "/p/trailblazer_lamp_brake.png",
     "/p/trailblazer_lamp_left.png", "/p/trailblazer_lamp_right.png", "/p/trailblazer_spoiler_noo.png",
     "/p/vehicles.png?v=abc123", "/p/vehicles_lamp.png?v=abc123"]);
 });

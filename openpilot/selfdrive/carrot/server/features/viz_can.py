@@ -260,6 +260,24 @@ def _release(sock: Any) -> None:
       pass
 
 
+REAR_NAME, REAR_INTERVAL_S = 'rearPark', 0.1
+
+
+def _rear_reader() -> Any:
+  """The rear parking sensors as the external monitor reads them; False where that is not available."""
+  try:
+    from openpilot.selfdrive.carrot.cluster.cluster_rear_park import RearParkReader
+    return RearParkReader()
+  except Exception:
+    return False
+
+
+def rear_park_payload(reader: Any) -> bytes | None:
+  """None while nothing is told: not in R, no B1 board, or the sensors are off."""
+  rear = reader.read()
+  return None if rear is None else json.dumps({"cm": None if rear.distance_m is None else round(rear.distance_m * 100), "zones": list(rear.zones)}).encode()
+
+
 LIGHT_OVER_S = 1.0                                             # its seconds are whole ones
 
 
@@ -495,7 +513,7 @@ class VizHub:
       from openpilot.cereal import log
     socks: dict[str, Any] = {}
     next_read: dict[str, float] = {}
-    can_sock = around = None
+    can_sock = around = rear = None
     last_data = time.monotonic()
     try:
       while self.clients:
@@ -543,6 +561,13 @@ class VizHub:
           if payload:
             got = True
             self._send(('viz+navi',), 'trafficLight', mux('trafficLight', payload))
+        if want_navi and not idle and now >= next_read.get(REAR_NAME, 0.0):
+          next_read[REAR_NAME] = now + REAR_INTERVAL_S - 0.02
+          if rear is None:
+            rear = _rear_reader()
+          payload = _told(rear_park_payload, rear) if rear else None
+          if payload:
+            self._send(('viz+navi',), REAR_NAME, mux(REAR_NAME, payload))
         if around and not idle and now >= next_read.get(AROUND_NAME, 0.0):
           next_read[AROUND_NAME] = now + AROUND_INTERVAL_S - 0.02
           payload = _told(around.message)
