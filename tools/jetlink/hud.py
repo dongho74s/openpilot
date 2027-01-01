@@ -82,6 +82,7 @@ class RemoteSubMaster:
     from openpilot.cereal import log
     self.log = log
     self.services = services
+    self.ahead = 0.  # this clock less the comma's, s, by the snapshot that came fastest
     self.forget()
 
   def forget(self):
@@ -108,8 +109,10 @@ class RemoteSubMaster:
     received, value = snapshot
     if received == self.last_received:
       return
-    self.last_received = received
     shift = received - value['sent']
+    if not self.last_received or not self.ahead <= shift <= self.ahead + RemoteTurnLamps.LATE:
+      self.ahead = shift
+    self.last_received = received
     for name in self.services:
       if name not in SERVICES:
         continue

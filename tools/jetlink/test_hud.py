@@ -92,3 +92,19 @@ def test_after_a_gap_only_what_the_comma_still_says_is_there(monkeypatch):
   snapshot[0] = told  # the same connection only late: its packet has the messages from before as well
   sm.update()
   assert sm['carState'].vEgo == 22 and sm['carOutput'].actuatorsOutput.torque == .5
+
+
+def test_what_the_navigation_tells_is_aged_by_the_quickest_packet(monkeypatch):
+  """The Jetson booted 3500 s after the comma. A packet held up on the way does not make the clocks differ more."""
+  from tools.jetlink import hud  # noqa: TID251 - top-level JetLink tools
+
+  def told(received, sent):
+    return received, {'sent': sent, 'valid': {}, 'alive': {}, 'received': {}, 'mono': {}, 'events': {}}
+  snapshot = [told(1500.01, 5000.)]
+  monkeypatch.setattr(hud, 'read_snapshot', lambda: snapshot[0])
+  sm = hud.RemoteSubMaster([])
+  for packet, ahead in ((snapshot[0], -3499.99), (told(1500.3, 5000.1), -3499.99), (told(1500.305, 5000.3), -3499.995),
+                        (told(1501., 20.), 1481.)):  # the last one: the comma has restarted
+    snapshot[0] = packet
+    sm.update()
+    assert abs(sm.ahead - ahead) < 1e-6

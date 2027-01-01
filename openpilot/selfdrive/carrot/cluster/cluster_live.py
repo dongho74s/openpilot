@@ -69,6 +69,8 @@ ACCELERATION_DUE_TO_GRAVITY = 9.80665
 DEFAULT_MAX_LATERAL_ACCEL = 3.0
 DECELERATION_SKEW_S = 0.18  # independent planner and carrotMan updates can be a few cycles apart
 CAR_PARAMS_RETRY_S = 0.5
+CLOCK_ODD_SECONDS = 0.5            # the comma's clock is another one than before when it is off by more than this
+CLOCK_STEP_SECONDS = 0.05
 SELFDRIVE_STATE_TIMEOUT_SECONDS = 5.0
 SELFDRIVE_UNRESPONSIVE_TIMEOUT_SECONDS = 10.0
 
@@ -78,8 +80,8 @@ SELFDRIVE_UNRESPONSIVE_TIMEOUT_SECONDS = 10.0
 SIGNAL_LAMPS = ("red", "left", "green", "right", "uturn")
 
 
-def _network_signal(navi: Any) -> HudTrafficSignal | None:
-    """Use the signal's own timestamp. A network heartbeat can republish an old TrafficLight value."""
+def _network_signal(navi: Any, ahead: float = 0.0) -> HudTrafficSignal | None:
+    """ahead: this computer's clock less the comma's, whose time the signal has (0 but on a Jetson). Use the signal's own timestamp. A network heartbeat can republish an old TrafficLight value."""
     item = safe_get(navi, "trafficSignal")
     meta = safe_get(item, "meta")
     if (safe_get(navi, "schemaVersion") != 1 or not safe_get(meta, "present", False)
@@ -94,7 +96,7 @@ def _network_signal(navi: Any) -> HudTrafficSignal | None:
         seconds = safe_get(item, lamp + "RemainSec", 0)
         if seconds == 0 and safe_get(item, "uiCounterValid", False):
             seconds = safe_get(item, "uiCounterRemainSec", 0)
-        return HudTrafficSignal(lamp, seconds, stamp * 1e-9, lamps_on) if type(seconds) is int else None
+        return HudTrafficSignal(lamp, seconds, stamp * 1e-9 + ahead, lamps_on) if type(seconds) is int else None
     return None
 
 
@@ -819,7 +821,7 @@ class OpenpilotLiveSource:
         if now >= self._next_signal_read:
             self._next_signal_read = now + 0.1
             if feed == "cereal":
-                signal = _network_signal(navi)
+                signal = _network_signal(navi, self._ahead_of_comma())
             else:
                 params = getattr(self, "params_memory", None)
                 signal = _shared_signal(params, phone) if params is not None else None
@@ -1080,7 +1082,11 @@ class OpenpilotLiveSource:
             return
         now = time.monotonic()
         self._carrot_navi_generation = generation
-        self._carrot_navi = parse_carrot_navi(data, now, self._carrot_navi)
+        ahead, held = self._ahead_of_comma(), self.__dict__.get("_carrot_navi_ahead")
+        # not for every small step: what is not told anew stays as it is. Less is a packet that came quicker than all before it.
+        if held is None or not -CLOCK_STEP_SECONDS <= ahead - held <= CLOCK_ODD_SECONDS:
+            self.__dict__["_carrot_navi_ahead"] = held = ahead
+        self._carrot_navi = parse_carrot_navi(data, now, self._carrot_navi, held)
         self._carrot_navi, self._carrot_navi_next_expiry_s = fresh_carrot_navi(self._carrot_navi, now)
 
     def _current_carrot_navi(self, now: float):
@@ -1713,6 +1719,10 @@ class OpenpilotLiveSource:
             self.parser.current_speed_kph = clamp(float(self.sm["carState"].vEgo) * 3.6, 0.0, 260.0)
         except Exception:
             return
+
+    def _ahead_of_comma(self) -> float:
+        """This computer's clock less the comma's, s: 0 but on a Jetson (tools/jetlink/hud.py)."""
+        return getattr(self.sm, "ahead", 0.0)
 
     def _service_time(self, service: str) -> float:
         try:

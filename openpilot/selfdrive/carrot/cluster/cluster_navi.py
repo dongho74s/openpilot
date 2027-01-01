@@ -160,12 +160,14 @@ def _ints(value: Any, limit: int = 16) -> tuple[int, ...]:
             return ()
 
 
-def _meta(item: Any, now: float) -> NaviItemMeta | None:
+def _meta(item: Any, now: float, ahead: float = 0.0) -> NaviItemMeta | None:
+    """ahead: this computer's clock less the comma's, whose time the item has (0 but on a Jetson)."""
     meta = _get(item, "meta")
     if meta is None or not bool(_get(meta, "present", False)):
         return None
-    received_mono_s = _int(meta, "receivedMonoTimeNanos") / 1_000_000_000.0
-    if received_mono_s <= 0.0 or received_mono_s > now + 60.0:
+    stamp = _int(meta, "receivedMonoTimeNanos")
+    received_mono_s = stamp / 1_000_000_000.0 + ahead
+    if stamp <= 0 or received_mono_s > now + 60.0:
         received_mono_s = now
     return NaviItemMeta(
         sequence=max(0, _int(meta, "sequence")),
@@ -181,9 +183,10 @@ def _same_meta(item: Any | None, meta: NaviItemMeta | None) -> bool:
 def _guidance(
     item: Any,
     now: float,
+    ahead: float,
     previous: NaviGuidanceInfo | None = None,
 ) -> NaviGuidanceInfo | None:
-    meta = _meta(item, now)
+    meta = _meta(item, now, ahead)
     if meta is None:
         return None
     if _same_meta(previous, meta):
@@ -201,8 +204,8 @@ def _guidance(
     )
 
 
-def _lane(item: Any, now: float, previous: NaviLaneInfo | None = None) -> NaviLaneInfo | None:
-    meta = _meta(item, now)
+def _lane(item: Any, now: float, ahead: float, previous: NaviLaneInfo | None = None) -> NaviLaneInfo | None:
+    meta = _meta(item, now, ahead)
     if meta is None:
         return None
     if _same_meta(previous, meta):
@@ -224,6 +227,7 @@ def parse_carrot_navi(
     data: Any,
     now: float | None = None,
     previous: NaviLiveState | None = None,
+    ahead: float = 0.0,
 ) -> NaviLiveState | None:
     now = time.monotonic() if now is None else now
     if _int(data, "schemaVersion") != 1 or not bool(_get(data, "connected", False)):
@@ -234,7 +238,7 @@ def parse_carrot_navi(
         previous = None
 
     vehicle_item = _get(data, "vehicle")
-    vehicle_meta = _meta(vehicle_item, now)
+    vehicle_meta = _meta(vehicle_item, now, ahead)
     vehicle = None
     if vehicle_meta is not None:
         previous_vehicle = previous.vehicle if previous is not None else None
@@ -255,13 +259,13 @@ def parse_carrot_navi(
     lane_ahead_items: list[NaviLaneInfo] = []
     for index, item in enumerate(_get(data, "laneAhead", ()) or ()):
         previous_lane = previous_lane_ahead[index] if index < len(previous_lane_ahead) else None
-        lane = _lane(item, now, previous_lane)
+        lane = _lane(item, now, ahead, previous_lane)
         if lane is not None:
             lane_ahead_items.append(lane)
     lane_ahead = tuple(lane_ahead_items)
 
     speed_item = _get(data, "speed")
-    speed_meta = _meta(speed_item, now)
+    speed_meta = _meta(speed_item, now, ahead)
     speed = None
     if speed_meta is not None:
         previous_speed = previous.speed if previous is not None else None
@@ -309,7 +313,7 @@ def parse_carrot_navi(
             )
 
     traffic_item = _get(data, "trafficSignal")
-    traffic_meta = _meta(traffic_item, now)
+    traffic_meta = _meta(traffic_item, now, ahead)
     traffic = None
     if traffic_meta is not None and bool(_get(traffic_item, "visible", False)):
         previous_traffic = previous.traffic_light if previous is not None else None
@@ -334,7 +338,7 @@ def parse_carrot_navi(
             )
 
     crossroad_item = _get(data, "crossroad")
-    crossroad_meta = _meta(crossroad_item, now)
+    crossroad_meta = _meta(crossroad_item, now, ahead)
     crossroad = None
     if crossroad_meta is not None:
         previous_crossroad = previous.crossroad if previous is not None else None
@@ -349,7 +353,7 @@ def parse_carrot_navi(
             )
 
     route_item = _get(data, "route")
-    route_meta = _meta(route_item, now)
+    route_meta = _meta(route_item, now, ahead)
     route = None
     if route_meta is not None:
         previous_route = previous.route if previous is not None else None
@@ -373,7 +377,7 @@ def parse_carrot_navi(
             )
 
     status_item = _get(data, "navigationStatus")
-    status_meta = _meta(status_item, now)
+    status_meta = _meta(status_item, now, ahead)
     status = None
     if status_meta is not None:
         previous_status = previous.status if previous is not None else None
@@ -395,16 +399,19 @@ def parse_carrot_navi(
         current=_guidance(
             _get(data, "guidanceCurrent"),
             now,
+            ahead,
             previous.current if previous is not None else None,
         ),
         next=_guidance(
             _get(data, "guidanceNext"),
             now,
+            ahead,
             previous.next if previous is not None else None,
         ),
         lane_current=_lane(
             _get(data, "laneCurrent"),
             now,
+            ahead,
             previous.lane_current if previous is not None else None,
         ),
         lane_ahead=lane_ahead,
