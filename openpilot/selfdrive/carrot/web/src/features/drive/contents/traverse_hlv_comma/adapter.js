@@ -5,10 +5,13 @@
 // - The light ahead from the navigation over Bluetooth ("trafficLight").
 // - Which light it is: the driving model's wish to stand (trafficState 1) is red there, also where it stands for the car ahead
 //   and the light is green (a photo of 2027-01-01). Here whoever sees or is told of a green one is believed first.
+// - Our car: it has models of a Traverse, a Bolt and an Elantra. A Trailblazer has one of its own here (tools/gen_ego_trailblazer.py),
+//   and lamps like the Elantra's: what the comma reports, amber turn signals, braking beside them.
 // This bundle has modules of its own, so nothing here reaches pretty mode or the 3D view.
 import { approachFrame } from '../traverse_live/bsm_cars.js';
 import { BSM_ADDR, BSM_BUS } from '../traverse_hlv/bsm_cars.js';
 import { FfsdMotion } from '../traverse_hlv/ffsd_motion.js';
+import { Road3d } from '../traverse_hlv/ffsd_road3d.js';
 import { TraverseLiveLink } from '../traverse_hlv/link.js';
 import { LiveState, soundOthers } from '../traverse_hlv/state.js';
 
@@ -70,6 +73,22 @@ export function roadLight(road, lead) {
   const behind = lead && lead.forward < BEHIND_M && Math.abs(road.speed) < STANDS_MPS;
   return green || navi?.lamp === 'green' || behind ? { ...road, navi, plan: { ...plan, traffic: 0 } } : { ...road, navi };
 }
+
+const ownModel = Road3d.prototype.own;
+/** Which car we are, asked for once it is known to be none of its own three; again with its next question if nobody answers. */
+const car = { trailblazer: false, state: '' };
+export async function askCar(ask = globalThis.fetch) {
+  if (car.state) return;
+  car.state = 'asked';
+  try {
+    const r = await ask('/api/params_bulk?names=CarName', { cache: 'no-store' }), name = r.ok ? (await r.json())?.values?.CarName : null;
+    car.state = name ? 'known' : ''; car.trailblazer = String(name || '').startsWith('CHEVROLET_TRAILBLAZER');
+  } catch (_) { car.state = ''; }
+}
+Object.defineProperty(LiveState.prototype, 'egoModel', { configurable: true,
+  get() { return this.egoModelTold === 'generic' && car.trailblazer ? 'elantra' : this.egoModelTold; },
+  set(model) { this.egoModelTold = model; if (model === 'generic') askCar(); } });
+Road3d.prototype.own = function own(state) { return car.trailblazer && state?.model === 'elantra' ? this.want('ego_trailblazer') : ownModel.call(this, state); };
 
 FfsdMotion.prototype.update = function update(input, st, t, types) {
   const lead = input.lead;

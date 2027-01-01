@@ -45,8 +45,8 @@ class TopCar:
 TRAVERSE = TopCar("ego_top_traverse.png", 5.23, 1.00, 3.07, 1.18, 17.9)
 CAR = TopCar("ego_top_car.png", 4.70, 0.92, 2.75, 1.05, 15.0)
 # 2021 Trailblazer: 4.41 m long, 1.81 m wide, 2.64 m wheelbase; rear overhang and steer ratio are
-# estimates (learned steer ratio about 16.3). Same generic picture until a Trailblazer top view exists.
-TRAILBLAZER = TopCar("ego_top_car.png", 4.41, 0.91, 2.64, 0.92, 16.3)
+# estimates (learned steer ratio about 16.3). The picture is by web/tools/gen_ego_trailblazer.py.
+TRAILBLAZER = TopCar("ego_top_trailblazer.png", 4.41, 0.91, 2.64, 0.92, 16.3)
 
 REVERSE_AFTER_S = 0.25      # in R this long: from P to D the lever only passes through it
 REVERSE_S = 0.4

@@ -147,3 +147,20 @@ def test_the_renderer_makes_the_view_for_these_modes_only(monkeypatch):
   assert drawn == [False, True, "layout3", False] and closed == [1]
   renderer._close_hlv()
   assert closed == [1, 1] and "_hlv_view" not in vars(renderer)
+
+
+def test_a_trailblazer_has_its_own_model_and_amber_turn_signals():
+  from hlv import cluster_ffsd_ego as EGO
+  from hlv import cluster_reverse as RV
+  from hlv.view import HlvView
+  model = EGO.read(EGO.MESHES["trailblazer"])
+  assert model.skin.is_file() and model.glow.is_file() and sum(part.hub is not None for part in model.parts) == 3
+  assert {part.lamp for part in model.parts} == {None, *range(8)}
+  state = NS(ego_model="trailblazer", exterior_lamps=2, gear_text="R", rear_park=None)
+  lit = NS(ego_lamps=(1.0, 0.0, 0.0), ego_turns=(1.0, 0.0))      # turning left without braking
+  view = HlvView(None)
+  assert view._l2_ego_lamp_levels(state, lit, 0.5) == (0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 0.0)
+  assert view._l2_ego_lamp_levels(state, lit) == (1.0, 0.0, 0.38)
+  picture = RV.top_car(state).picture
+  assert picture == "ego_top_trailblazer.png" and (EGO.PRETTY.parents[2] / "cluster" / "assets" / "images" / picture).is_file()
+  assert RV.top_car(NS(ego_model="generic")) is RV.CAR
