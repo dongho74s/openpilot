@@ -2801,14 +2801,13 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, ArDrawMixin, Layout3
         radius = max(6.0, car_w * 0.075)
         for fx, fy in TRAILBLAZER_REVERSE_LIGHTS["reverse"]:
             glow(car_x + fx * car_w, car_y + fy * car_h, radius, (255, 255, 255))
-        # Turn signals / hazards blink ~1 Hz while the lamp state is on.
+        # Turn signals / hazards blink with the lamps while the lamp state is on.
         # hazard_signal (both lamps) comes from carState.hazardLights: GM reports
         # hazards as TurnSignals == 3, which sets neither left nor right blinker.
         hazard = bool(getattr(state, "hazard_signal", False))
-        if time.monotonic() % 1.0 < 0.5:
-            for (fx, fy), active in zip(TRAILBLAZER_REVERSE_LIGHTS["hazard"],
-                                       (state.left_signal or hazard, state.right_signal or hazard)):
-                if active:
+        if hazard or state.left_signal or state.right_signal:
+            for (fx, fy), lit in zip(TRAILBLAZER_REVERSE_LIGHTS["hazard"], self._turn_signal_lights(state)):
+                if lit:
                     glow(car_x + fx * car_w, car_y + fy * car_h, radius * 1.6, (255, 170, 0))
 
 
@@ -10200,10 +10199,11 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, ArDrawMixin, Layout3
             return lit, lit
 
         self._hazard_signal_started_at = None
-        return (
-            self._turn_signal_lit("left", state.left_signal, now),
-            self._turn_signal_lit("right", state.right_signal, now),
-        )
+        left = self._turn_signal_lit("left", state.left_signal, now)
+        right = self._turn_signal_lit("right", state.right_signal, now)
+        # A side the OBD dongle flashes is lit exactly when the dongle has it lit, not on this clock
+        obd, obd_lit = getattr(state, "obd_turn", None), bool(getattr(state, "obd_turn_lit", False))
+        return obd_lit if obd == "left" else left, obd_lit if obd == "right" else right
 
     def _highlight_lane_lit(self, state: ClusterUiState, signal_lights: tuple[bool, bool]) -> bool:
         left_signal_lit, right_signal_lit = signal_lights

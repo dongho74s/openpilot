@@ -8,6 +8,7 @@ import string
 from dataclasses import dataclass
 from openpilot.cereal import messaging, log, car
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.carrot.turn_lamps import TurnLamps
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
 from openpilot.system.hardware import TICI
 from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment
@@ -109,6 +110,8 @@ class AlertRenderer(Widget):
     self._alpha_filter = FirstOrderFilter(0, 0.05, 1 / gui_app.target_fps)
 
     self._turn_signal_timer = 0.0
+    self._turn_lamps = TurnLamps()
+    self._turn_lamp_lit = False
     self._turn_signal_alpha_filter = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)
     self._last_icon_side: IconSide | None = None
 
@@ -305,6 +308,7 @@ class AlertRenderer(Widget):
     if not ui_state.started:
       self._reset_timers()
       return False
+    self._turn_lamps.update(ui_state.sm['carState'], time.monotonic())   # every frame: it counts from a signal coming on
     alert, timer = self._pending_presentation if self._pending_presentation is not None else self._presentation()
     self._pending_presentation = None
     has_indicator = alert is not None or timer is not None
@@ -338,8 +342,14 @@ class AlertRenderer(Widget):
     if alert_layout.icon is None:
       return
 
-    if time.monotonic() - self._turn_signal_timer > TURN_SIGNAL_BLINK_PERIOD:
-      self._turn_signal_timer = time.monotonic()
+    # A beat starts when that side's outside lamp lights; on this clock only while neither the car nor the dongle signals.
+    now = time.monotonic()
+    lamps = self._turn_lamps
+    on, lit = (lamps.left, lamps.left_lit) if alert_layout.icon.side == 'left' else (lamps.right, lamps.right_lit)
+    beat = lit and not self._turn_lamp_lit if on else now - self._turn_signal_timer > TURN_SIGNAL_BLINK_PERIOD
+    self._turn_lamp_lit = lit
+    if beat:
+      self._turn_signal_timer = now
       self._turn_signal_alpha_filter.x = 255 * 2
     else:
       self._turn_signal_alpha_filter.update(255 * 0.2)

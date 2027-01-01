@@ -4,6 +4,7 @@ import pyray as rl
 from openpilot.cereal import log, messaging
 from msgq.visionipc import VisionStreamType
 from openpilot.selfdrive.ui import UI_BORDER_SIZE
+from openpilot.selfdrive.carrot.turn_lamps import TurnLamps
 from openpilot.selfdrive.ui.carrot_param_cache import BorderParamSnapshot, TimedSnapshotCache, read_border_params
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, NEW_UI_WAYON
 from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer
@@ -54,6 +55,7 @@ class AugmentedRoadView(CameraView):
     self._cached_matrix: np.ndarray | None = None
     self._content_rect = rl.Rectangle()
     self._suppress_camera_for_cluster = False
+    self._turn_lamps = TurnLamps()
 
     self.model_renderer = ModelRenderer()
     self._render_diagnostics = RenderDiagnostics('ui')
@@ -410,8 +412,8 @@ class AugmentedRoadView(CameraView):
 
     bottom_color = self._get_border_color(ui_state.status)
 
-    left_blink = bool(car_state.leftBlinker)
-    right_blink = bool(car_state.rightBlinker)
+    self._turn_lamps.update(car_state, time.monotonic())
+    left_blink, right_blink = self._turn_lamps.left_lit, self._turn_lamps.right_lit   # with the outside lamps
 
     # ---------- geometry ----------
     top_h = max(0.0, mid_y - gap_half - y)

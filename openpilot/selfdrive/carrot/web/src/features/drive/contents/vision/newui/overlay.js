@@ -255,6 +255,7 @@ export function createNewUiHudOverlay(doc, options = {}) {
   let lastInputs = null;
   let vEgoClusterSeen = false;
   let resumeSince = null;
+  let signalSeen = "", signalSince = 0;   // which turn signals are on, and since when
   let resizeObserver = null;
   const suppressions = new Set();
   const written = new Map();
@@ -368,7 +369,9 @@ export function createNewUiHudOverlay(doc, options = {}) {
 
     // Turn signals beside the speed
     const iconY = ry + Math.floor((rh - 1) / 2) - TURN_SIGNAL_ICON_SIZE / 2 + 2;
-    const signalOpacity = turnSignalOn(nowMs) ? 0.96 : 0.14;
+    const signalKey = `${inputs.leftSignal}|${inputs.rightSignal}`;
+    if (signalKey !== signalSeen || nowMs < signalSince) { signalSeen = signalKey; signalSince = nowMs; }
+    const signalOpacity = turnSignalOn(nowMs - signalSince) ? 0.96 : 0.14;
     show(turnLeft.group, inputs.leftSignal);
     show(turnRight.group, inputs.rightSignal);
     if (inputs.leftSignal) placeIcon(turnLeft, rx - TURN_SIGNAL_ICON_SIZE - TURN_SIGNAL_GAP, iconY, TURN_SIGNAL_GREEN, signalOpacity);

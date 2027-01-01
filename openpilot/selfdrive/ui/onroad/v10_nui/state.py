@@ -14,8 +14,6 @@ MS_TO_MPH = 2.236936
 METER_TO_FOOT = 3.28084
 
 STANDSTILL_TIMER_MIN_S = 60       # hud.cc: the parked timer replaces the speed after a minute
-TURN_SIGNAL_CYCLE_MS = 800
-TURN_SIGNAL_ON_MS = 420
 BLINDSPOT_BLINK_MS = 120
 CONE_MAX_ROTATION_DEG = 38.0
 CAMERA_DIM_BRIGHTNESS = 0.62      # annotated_camera.cc setFrameFilter(1.0, 0.62)
@@ -277,10 +275,6 @@ def alert_kind(alert_type: str) -> str:
   if "ldw" in t:
     return ALERT_LANE_DEPARTURE
   return ALERT_NORMAL
-
-
-def turn_signal_on(now_ms: int) -> bool:
-  return now_ms % TURN_SIGNAL_CYCLE_MS < TURN_SIGNAL_ON_MS
 
 
 def blindspot_blink_visible(now_ms: int) -> bool:

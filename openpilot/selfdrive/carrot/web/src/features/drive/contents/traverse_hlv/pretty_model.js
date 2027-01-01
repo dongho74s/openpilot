@@ -483,7 +483,7 @@ const smoothstep = (v) => { v = Math.max(0, Math.min(1, v)); return v * v * (3 -
 // signal does (2026-12-11, 00000285 drive: 2.3 s for a one-touch lane change, up to 14 s), and hazardLights is the BCM
 // hazard switch (both blinkers stay off then). The flashing itself is not on the wire, so the view flashes on its own
 // clock, from the moment a side comes on (both sides together for hazards), as the external HUD does.
-export const SIGNAL_PERIOD_S = 0.8;     // 75 flashes a minute, a car's own pace
+export const SIGNAL_PERIOD_S = 0.75;    // 80 flashes a minute, the car's own flasher (obd_control BLINK_ON_S + BLINK_OFF_S)
 export const SIGNAL_ON_S = 0.4;
 export const SIGNAL_RISE_S = 0.04;      // up quickly, dimmed a little slower: a lamp, not a switch
 export const SIGNAL_FALL_S = 0.16;

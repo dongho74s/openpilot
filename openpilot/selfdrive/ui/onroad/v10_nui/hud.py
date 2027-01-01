@@ -6,6 +6,7 @@ import pyray as rl
 from openpilot.cereal import car, log
 from openpilot.selfdrive.carrot.carrot_man_input import get_carrot_man
 from openpilot.selfdrive.carrot.deceleration_display import DecelerationPick, deceleration_pick
+from openpilot.selfdrive.carrot.turn_lamps import TurnLamps
 from openpilot.selfdrive.ui.onroad.v10_nui import draw as d
 from openpilot.selfdrive.ui.onroad.v10_nui import state as s
 from openpilot.system.ui.lib.application import FontWeight, gui_app
@@ -83,6 +84,7 @@ class NuiHud:
     self._turn_left = d.ThresholdTexture("turn_signal_left", TURN_SIGNAL_ICON_SIZE, TURN_SIGNAL_ICON_SIZE)
     self._turn_right = d.ThresholdTexture("turn_signal_right", TURN_SIGNAL_ICON_SIZE, TURN_SIGNAL_ICON_SIZE)
     self._standstill = s.StandstillTimer()
+    self.turn_lamps = TurnLamps()
     self._param_personality = 1
     self._param_next = 0.0
     self._started_frame = -1
@@ -105,8 +107,7 @@ class NuiHud:
     self.steering_angle = 0.0
     self.gap_level = 0
     self.carrot_level = 0
-    self.left_signal = False
-    self.right_signal = False
+    self.turn_lamps.reset()
     self.standstill_seconds = 0
     self._v_ego_cluster_seen = False
     self._standstill.reset()
@@ -165,9 +166,10 @@ class NuiHud:
     self.long_override = self.lat_override = self.lateral_only = False
     self.torque = 0.0
     self.steering_angle = 0.0
-    self.left_signal = self.right_signal = False
+    car_fresh = sm.recv_frame['carState'] >= started_frame
+    self.turn_lamps.update(sm['carState'] if car_fresh else None, now)
 
-    if sm.recv_frame['carState'] < started_frame:
+    if not car_fresh:
       self.is_cruise_set = False
       self.set_speed = float(s.SET_SPEED_NA)
       self.speed = 0.0
@@ -178,8 +180,6 @@ class NuiHud:
     cs = sm['carState']
     cc = sm['carControl']
     controls = sm['controlsState']
-    self.left_signal = bool(cs.leftBlinker)
-    self.right_signal = bool(cs.rightBlinker)
     self.lateral_only = s.lateral_only_active(self.enabled, bool(cc.longActive), bool(cc.latActive), bool(cs.latEnabled))
     if ss_fresh and ss.state == OVERRIDING:
       self.long_override = bool(cs.gasPressed)
@@ -251,18 +251,18 @@ class NuiHud:
                 WHITE, d.CENTER, d.BOTTOM)
 
   def _draw_turn_signals(self, x0, y0, w, h) -> None:
-    if not (self.left_signal or self.right_signal):
+    lamps = self.turn_lamps
+    if not (lamps.left or lamps.right):
       return
     rx, ry, rw, rh = speed_rect(x0, y0, w, h)
     icon_y = ry + (rh - 1) // 2 - TURN_SIGNAL_ICON_SIZE // 2 + 2
-    opacity = 0.96 if s.turn_signal_on(d.blink_ms()) else 0.14
-    tint = d.color(TURN_SIGNAL_GREEN, opacity)
-    if self.left_signal:
+    tint = lambda lit: d.color(TURN_SIGNAL_GREEN, 0.96 if lit else 0.14)  # noqa: E731
+    if lamps.left:
       d.draw_texture_rect(self._turn_left.get(), rx - TURN_SIGNAL_ICON_SIZE - TURN_SIGNAL_GAP, icon_y,
-                          TURN_SIGNAL_ICON_SIZE, TURN_SIGNAL_ICON_SIZE, tint)
-    if self.right_signal:
+                          TURN_SIGNAL_ICON_SIZE, TURN_SIGNAL_ICON_SIZE, tint(lamps.left_lit))
+    if lamps.right:
       d.draw_texture_rect(self._turn_right.get(), rx + rw - 1 + TURN_SIGNAL_GAP, icon_y,
-                          TURN_SIGNAL_ICON_SIZE, TURN_SIGNAL_ICON_SIZE, tint)
+                          TURN_SIGNAL_ICON_SIZE, TURN_SIGNAL_ICON_SIZE, tint(lamps.right_lit))
 
   def _draw_gap_icon(self, x0, y0, w, h) -> None:
     if not 1 <= self.gap_level <= 4:

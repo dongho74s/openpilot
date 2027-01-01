@@ -74,7 +74,9 @@ test("set speed, gap bars and colours follow hud.cc", () => {
   assert.deepEqual(wheelStyle(1, true, false)[1], [0xFF, 0x5D, 0x57, 0xF8]);
   assert.deepEqual(wheelStyle(0.5, false, false)[1], [0x9F, 0xA8, 0xB2, 0xE6]);
   assert.equal(turnSignalOn(100), true);
-  assert.equal(turnSignalOn(500), false);
+  assert.equal(turnSignalOn(399), true);
+  assert.equal(turnSignalOn(400), false);
+  assert.equal(turnSignalOn(750), true);
 });
 
 test("camera is grey and dim only while disengaged and not steering", () => {

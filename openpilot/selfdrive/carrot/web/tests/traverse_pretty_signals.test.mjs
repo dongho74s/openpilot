@@ -34,14 +34,14 @@ test("the blinkers and the hazard switch reach the pretty input while the drive 
   assert.equal(prettyInput(st, t + 3, [], 0).signals, null, "nothing once the drive stops coming");
 });
 
-test("a lamp comes up quickly, holds, and dims a little slower, 75 times a minute", () => {
+test("a lamp comes up quickly, holds, and dims a little slower, 80 times a minute", () => {
   assert.equal(M.signalLevel(0), 0);
   assert.equal(M.signalLevel(M.SIGNAL_RISE_S), 1);
   assert.equal(M.signalLevel(0.2), 1);
   assert.ok(M.signalLevel(M.SIGNAL_ON_S + M.SIGNAL_FALL_S / 2) > 0.4 && M.signalLevel(M.SIGNAL_ON_S + M.SIGNAL_FALL_S / 2) < 0.6);
   assert.equal(M.signalLevel(0.7), 0);
   assert.equal(M.signalLevel(M.SIGNAL_PERIOD_S + 0.2), 1);
-  assert.equal(M.SIGNAL_PERIOD_S, 0.8);
+  assert.equal(M.SIGNAL_PERIOD_S, 0.75);
   assert.deepEqual(M.signalSides({ left: true }), [true, false, false]);
   assert.deepEqual(M.signalSides({ hazard: true }), [true, true, true]);
   assert.deepEqual(M.signalSides({ left: true, right: true }), [true, true, true], "both blinkers at once are hazards");

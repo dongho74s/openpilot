@@ -141,7 +141,6 @@ def test_dm_cone_rotation_and_tint():
 
 
 def test_blinks():
-  assert s.turn_signal_on(0) and s.turn_signal_on(419) and not s.turn_signal_on(420) and s.turn_signal_on(800)
   assert s.blindspot_blink_visible(0) and not s.blindspot_blink_visible(120)
 
 

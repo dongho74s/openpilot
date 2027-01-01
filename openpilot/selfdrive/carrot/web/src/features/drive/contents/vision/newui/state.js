@@ -13,8 +13,8 @@ export const SET_SPEED_NA = 255;
 export const KM_TO_MILE = 0.621371;
 export const MS_TO_KPH = 3.6;
 export const MS_TO_MPH = 2.236936;
-export const TURN_SIGNAL_CYCLE_MS = 800;
-export const TURN_SIGNAL_ON_MS = 420;
+export const TURN_SIGNAL_CYCLE_MS = 750;
+export const TURN_SIGNAL_ON_MS = 400;
 export const BLINDSPOT_BLINK_MS = 120;
 export const CAMERA_DIM_BRIGHTNESS = 0.62;
 
@@ -198,8 +198,9 @@ export function alertKind(alertType) {
   return ALERT_NORMAL;
 }
 
-export function turnSignalOn(nowMs) {
-  return ((nowMs % TURN_SIGNAL_CYCLE_MS) + TURN_SIGNAL_CYCLE_MS) % TURN_SIGNAL_CYCLE_MS < TURN_SIGNAL_ON_MS;
+/** Lit `elapsedMs` after the signal came on: the car's flasher starts with a lit phase. */
+export function turnSignalOn(elapsedMs) {
+  return elapsedMs >= 0 && elapsedMs % TURN_SIGNAL_CYCLE_MS < TURN_SIGNAL_ON_MS;
 }
 
 export function blindspotBlinkVisible(nowMs) {

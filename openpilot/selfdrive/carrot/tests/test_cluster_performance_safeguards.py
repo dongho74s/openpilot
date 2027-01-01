@@ -483,7 +483,7 @@ def test_lfa_icon_uses_active_color_rotation_and_c4_lane_overlay(monkeypatch):
 
 def test_lane_floor_keeps_blinking_after_physical_signal_ends(monkeypatch):
   renderer = ClusterUiRenderer()
-  times = iter((100.0, 100.75, 101.0))
+  times = iter((100.0, 100.5, 100.8))   # 0.40 s lit, 0.35 s dark, as the car's lamps
   monkeypatch.setattr(cluster_renderer.time, "perf_counter", lambda: next(times))
   state = replace(
     standby_state(),
@@ -502,6 +502,15 @@ def test_lane_floor_keeps_blinking_after_physical_signal_ends(monkeypatch):
   renderer._highlight_lane_lit(idle, (False, False))
   assert renderer._lane_highlight_side is None
   assert renderer._lane_highlight_started_at is None
+
+
+def test_a_side_the_dongle_flashes_is_lit_with_the_dongle(monkeypatch):
+  renderer = ClusterUiRenderer()
+  monkeypatch.setattr(cluster_renderer.time, "perf_counter", lambda: 100.0)   # this clock alone would be lit
+  state = replace(standby_state(), left_signal=True, obd_turn="left", obd_turn_lit=False)
+  assert renderer._turn_signal_lights(state) == (False, False)
+  assert renderer._turn_signal_lights(replace(state, obd_turn_lit=True)) == (True, False)
+  assert renderer._turn_signal_lights(replace(state, obd_turn=None)) == (True, False)   # the driver's own
 
 
 def test_renderer_fonts_use_bilinear_filter_without_mipmaps(tmp_path, monkeypatch):
