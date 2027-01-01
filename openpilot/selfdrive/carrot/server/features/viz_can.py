@@ -28,14 +28,23 @@ Wakeups dominate on the comma CPU: an asyncio task that only sleeps 50 ms costs 
 shares one 100 ms tick. After 2 s without any data (car off) the tick slows to 500 ms, CAN is not read at all and only
 the latest carState is checked to notice the car starting. The shared raw hub, by
 contrast, polls carState at 60 Hz and retries silent services every 10 ms (+3.2 % with the car off).
+Every client has a queue of its own with the newest of each message (_Outbox, from leehyuk1108/carrotpilot): however slow one
+is, nobody waits for it. On its own the kernel holds up to 4 MB for a slow connection (the phone app comes over Tailscale and
+mobile data), half a minute of all this, and it goes out in order: the picture fell behind more and more, and with the pongs
+stuck behind it the connection was closed. So a page of /ws/viz says how many messages it has got ("got 123") and only so
+much is on its way as gets there without waiting; for one that says nothing the kernel's buffer is kept small (SEND_BUFFER).
+For one that has to wait the big messages are compressed.
 Everything runs only while a client is connected. Read-only: never publishes cereal messages and never sends CAN.
 """
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
+import socket
 import struct
 import time
+from collections import deque
 from typing import Any, Iterable
 
 import numpy as np
@@ -66,6 +75,13 @@ OPT_IN_SERVICES = frozenset({'carrotNavi', 'navInstructionCarrot', 'longitudinal
 VIZ_KINDS = ('viz', 'viz+navi')
 CAN_NAME = 'vizCan'
 AROUND_NAME, AROUND_INTERVAL_S = 'aroundCars', 0.2
+# How much may be on its way to a page that says what it has got, in bytes: more while it gets there as fast as ever, less when it has to wait
+ROOM_LEAST, ROOM_FIRST, ROOM_MOST, ROOM_STEP = 6_000, 24_000, 60_000, 1_000
+WAITS_S = 0.15                   # longer than the fastest way there and back: it waits somewhere
+SLOW_S, BIG = 30., 1000          # so long after that, messages of so many bytes are compressed
+SILENT_S = 15.                   # a page that says nothing for so long while something is on its way is let go of: it comes back if it can
+NAVI, SAME_WAY = 'carrotNavi', 'carrotNavi='     # the second: without the points of the route, which are those of the one before
+SEND_BUFFER = 32_768             # the kernel doubles it
 MAX_FRAMES = 4000
 WANTED: dict[int, frozenset[int]] = {
   # bus 1 (object/camera): lane info 0x350-0x356, camera objects 0x420-0x42C / 0x440-0x44C, radar 0x460-0x47F, LHT 0x135
@@ -290,6 +306,130 @@ def mux(name: str, payload: bytes) -> bytes:
   return bytes([len(raw)]) + raw + payload
 
 
+_CAN_AT = len(mux(CAN_NAME, b'VC' + bytes([VERSION]))) + 2     # where the records of a multiplexed CAN batch begin
+_BARE_CAN_AT = 5                                               # and of one alone
+
+
+def _older(data: bytes, ms: int, at: int = _CAN_AT) -> bytes:
+  """A CAN batch that has waited so long: its frames are as much older."""
+  if ms <= 0:
+    return data
+  out = bytearray(data)
+  rec = np.frombuffer(out, dtype=REC, offset=at)
+  rec['age'] = np.minimum(rec['age'].astype(np.int64) + ms, 65535)
+  return bytes(out)
+
+
+def _with_others(new: bytes, old: bytes, at: int) -> bytes:
+  """The newer CAN batch and, before it, what only the older one tells of."""
+  a, b = (np.frombuffer(data, dtype=REC, offset=at) for data in (old, new))
+  ids = [one['bus'].astype(np.int64) << 32 | one['addr'] for one in (a, b)]
+  left = a[~np.isin(*ids)]
+  if not len(left) or len(left) + len(b) > 65535:
+    return new
+  return new[:at - 2] + struct.pack('<H', len(left) + len(b)) + left.tobytes() + new[at:]
+
+
+@functools.lru_cache(maxsize=2)
+def _without_way(payload: bytes, log: Any) -> tuple[Any, bytes] | None:
+  """Of a carrotNavi event: which route it has, and the event without the points of it. None: there are none, or few"""
+  with log.Event.from_bytes(payload) as event:
+    route = event.carrotNavi.route
+    points, n = route.polyline, len(route.polyline)
+    if n < 64 or not event.valid:
+      return None
+    some = tuple((points[i].latitude, points[i].longitude) for i in (j * (n - 1) // 63 for j in range(64)))
+    lean = event.as_builder()
+    lean.carrotNavi.route.init('polyline', 0)
+    return (n, route.totalDistanceM, some), lean.as_reader().as_builder().to_bytes()      # copied once more: without the hole they leave
+
+
+class _Outbox:
+  """What waits for one web client. Its connection may be slow: then it gets the newest of each service, and nobody else waits for it."""
+
+  def __init__(self, ws: Any, failed: Any, squeeze: int = 0, log: Any = None, can_at: int = _CAN_AT) -> None:
+    self.can_at = can_at
+    self.log, self.way = log, None                                # the route it has
+    self.ws, self.failed, self.squeeze = ws, failed, squeeze      # squeeze: as deflate's window was agreed upon, 0: it cannot
+    self.waiting: dict[str, tuple[bytes, float]] = {}      # and since when
+    self.ready = asyncio.Event()
+    # what is on its way: how manieth it is, when it was sent and its size. told: the page says what it has got (an older one does not)
+    self.told, self.count, self.sent, self.away = False, 0, deque(), 0
+    self.room, self.fastest, self.less = float(ROOM_FIRST), float('inf'), 0
+    self.slow = -SLOW_S
+    self.free = asyncio.Event()
+    self.task = asyncio.create_task(self._run())
+
+  def got(self, count: int) -> None:
+    """The page has got so many of them."""
+    self.told, took, now, away = True, None, time.monotonic(), self.away
+    while self.sent and self.sent[0][0] <= count:
+      number, when, size = self.sent.popleft()
+      self.away -= size
+      took = now - when
+    if took is not None:
+      self.fastest = min(took, self.fastest * 1.002)         # it may get slower for good
+      if took < self.fastest + WAITS_S:
+        if away > self.room * .5:                            # as much as that is of use
+          self.room = min(self.room + ROOM_STEP, ROOM_MOST)
+      elif number > self.less:                               # once for all that is on its way now
+        self.room, self.less, self.slow = max(self.room * .6, ROOM_LEAST), self.count, now
+    self.free.set()
+
+  def put(self, name: str, data: bytes) -> None:
+    if name == CAN_NAME and name in self.waiting:      # an address that does not come every time would be lost with the older batch
+      old, since = self.waiting[name]
+      data = _with_others(data, _older(old, int((time.monotonic() - since) * 1000), self.can_at), self.can_at)
+    self.waiting[name] = data, time.monotonic()      # one that still waits keeps its place in the queue
+    self.ready.set()
+
+  def _lean(self, name: str, data: bytes) -> tuple[bytes, Any]:
+    """What is sent for it: of a route it has already not the points again. And which route it has then"""
+    if name != NAVI or not self.told or self.log is None:
+      return data, self.way
+    try:
+      found = _without_way(data[1 + len(name):], self.log)
+    except Exception:                                # one it cannot read goes as it is
+      return data, self.way
+    if found is None or found[0] != self.way:
+      return data, found and found[0]
+    return mux(SAME_WAY, found[1]), self.way
+
+  async def _run(self) -> None:
+    try:
+      while True:
+        await self.ready.wait()
+        while self.waiting:
+          name = next(iter(self.waiting))
+          while self.told and self.away and self.away + len(self._lean(name, self.waiting[name][0])[0]) > self.room:
+            self.free.clear()
+            await asyncio.wait_for(self.free.wait(), SILENT_S)
+          data, since = self.waiting.pop(name)
+          data, self.way = self._lean(name, data)
+          if name == CAN_NAME:                       # the other services carry the time they were made; here only the age tells it
+            data = _older(data, int((time.monotonic() - since) * 1000), self.can_at)
+          self.count += 1
+          self.sent.append((self.count, time.monotonic(), len(data)))
+          self.away += len(data)
+          if not self.told and len(self.sent) > 1000:        # nobody counts them
+            self.away -= self.sent.popleft()[2]
+          if self.squeeze and len(data) >= BIG and time.monotonic() < self.slow + SLOW_S:
+            await self.ws.send_bytes(data, self.squeeze)
+          else:
+            await self.ws.send_bytes(data)
+        self.ready.clear()
+    except TimeoutError:
+      closing = asyncio.create_task(self.ws.close())
+      _closing.add(closing)
+      closing.add_done_callback(_closing.discard)
+      self.failed(self.ws)
+    except Exception:
+      self.failed(self.ws)
+
+
+_closing: set[asyncio.Task] = set()                  # held until they are done
+
+
 class VizHub:
   """One poll loop shared by all live-view clients; it exists only while a client is connected."""
 
@@ -297,11 +437,23 @@ class VizHub:
     # ws -> 'viz' (services + CAN) | 'viz+navi' (also OPT_IN_SERVICES) | 'can' (CAN batch only)
     self.clients: dict[Any, str] = {}
     self.around_clients: set[Any] = set()          # of those, the ones that asked for the cars around us
+    self.outboxes: dict[Any, _Outbox] = {}
     self.task: asyncio.Task | None = None
     self._messaging, self._log = messaging, log_module
 
-  async def register(self, ws: Any, kind: str, around: bool = False) -> None:
+  def _log_module(self) -> Any:
+    if self._log is None:
+      try:
+        from openpilot.cereal import log
+        self._log = log
+      except Exception:                              # the loop says so
+        return None
+    return self._log
+
+  async def register(self, ws: Any, kind: str, around: bool = False, squeeze: int = 0) -> None:
+    self.unregister(ws)
     self.clients[ws] = kind
+    self.outboxes[ws] = _Outbox(ws, self.unregister, squeeze, self._log_module(), _BARE_CAN_AT if kind == 'can' else _CAN_AT)
     if around:
       self.around_clients.add(ws)
     if self.task is None or self.task.done():
@@ -310,18 +462,24 @@ class VizHub:
   def unregister(self, ws: Any) -> None:
     self.clients.pop(ws, None)
     self.around_clients.discard(ws)
+    outbox = self.outboxes.pop(ws, None)
+    if outbox is not None:
+      outbox.task.cancel()
 
-  async def _send(self, kinds: tuple[str, ...], data: bytes, only: set | None = None) -> None:
+  def heard(self, ws: Any, text: str) -> None:
+    """"got 123" from a page: so many messages have come there."""
+    word, _, count = text[:32].partition(' ')
+    if word == 'got' and count.isascii() and count.isdigit() and ws in self.outboxes:
+      self.outboxes[ws].got(int(count))
+
+  def _send(self, kinds: tuple[str, ...], name: str, data: bytes, only: set | None = None) -> None:
     for ws, k in list(self.clients.items()):
       if k not in kinds or only is not None and ws not in only:
         continue
       if ws.closed:
-        self.clients.pop(ws, None)
-        continue
-      try:
-        await ws.send_bytes(data)
-      except Exception:
-        self.clients.pop(ws, None)
+        self.unregister(ws)
+      else:
+        self.outboxes[ws].put(name, data)
 
   async def _loop(self) -> None:
     messaging, log = self._messaging, self._log
@@ -360,7 +518,7 @@ class VizHub:
             if around and svc in ('carState', 'radarState'):
               _told(around.hear, svc, payload, log)
             if want_services:
-              await self._send(('viz+navi',) if svc in OPT_IN_SERVICES else VIZ_KINDS, mux(svc, payload))
+              self._send(('viz+navi',) if svc in OPT_IN_SERVICES else VIZ_KINDS, svc, mux(svc, payload))
         if idle and not got:
           if can_sock is not None:                     # stop reading CAN entirely while the car is off
             _release(can_sock); can_sock = None
@@ -371,19 +529,19 @@ class VizHub:
           payload = pack_raw(raws, log, time.monotonic_ns()) if raws else None
           if payload:
             got = True
-            await self._send(('can',), payload)
-            await self._send(VIZ_KINDS, mux(CAN_NAME, payload))
+            self._send(('can',), CAN_NAME, payload)
+            self._send(VIZ_KINDS, CAN_NAME, mux(CAN_NAME, payload))
         if want_navi and now >= next_read.get('trafficLight', 0.0):
           next_read['trafficLight'] = now + 0.5
           payload = traffic_light_payload()
           if payload:
             got = True
-            await self._send(('viz+navi',), mux('trafficLight', payload))
+            self._send(('viz+navi',), 'trafficLight', mux('trafficLight', payload))
         if around and not idle and now >= next_read.get(AROUND_NAME, 0.0):
           next_read[AROUND_NAME] = now + AROUND_INTERVAL_S - 0.02
           payload = _told(around.message)
           if payload:
-            await self._send(('viz+navi',), mux(AROUND_NAME, payload), self.around_clients)
+            self._send(('viz+navi',), AROUND_NAME, mux(AROUND_NAME, payload), self.around_clients)
         if got:
           last_data = now
         tick = IDLE_TICK_S if now - last_data > IDLE_AFTER_S else TICK_S
@@ -395,16 +553,38 @@ class VizHub:
       socks.clear(); can_sock = None
 
 
+def _on_demand(ws: Any) -> int:
+  """Of a connection that agreed to compress: from now on only what is asked for is. Returns with which window, 0 if it cannot."""
+  writer = getattr(ws, '_writer', None)
+  if not getattr(ws, 'compress', 0) or not getattr(writer, 'compress', 0):
+    return 0
+  window, writer.compress = writer.compress, 0
+  return window
+
+
+def _small_buffer(request: web.Request) -> None:
+  """What the kernel holds for this connection: old pictures in the way of the new ones where it is slow."""
+  sock = request.transport.get_extra_info('socket') if request.transport is not None else None
+  if sock is not None:
+    try:
+      sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SEND_BUFFER)
+    except OSError:
+      pass
+
+
 async def _serve(request: web.Request, kind: str, hello: dict, around: bool = False) -> web.WebSocketResponse:
   hub: VizHub = request.app['viz_hub']
-  ws = web.WebSocketResponse(heartbeat=20, compress=False)
+  ws = web.WebSocketResponse(heartbeat=20, compress=kind in VIZ_KINDS)
+  _small_buffer(request)
   await ws.prepare(request)
   await ws.send_str(json.dumps(hello))
-  await hub.register(ws, kind, around)
+  await hub.register(ws, kind, around, _on_demand(ws))
   try:
     async for msg in ws:
       if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.ERROR):
         break
+      if msg.type == WSMsgType.TEXT:
+        hub.heard(ws, msg.data)
   finally:
     hub.unregister(ws)
   return ws
@@ -413,7 +593,7 @@ async def _serve(request: web.Request, kind: str, hello: dict, around: bool = Fa
 async def ws_viz(request: web.Request) -> web.WebSocketResponse:
   navi = request.query.get('navi') == '1'
   services = {k: v for k, v in SERVICE_INTERVALS.items() if navi or k not in OPT_IN_SERVICES}
-  return await _serve(request, 'viz+navi' if navi else 'viz', {'type': 'hello', 'stream': 'viz', 'version': 1, 'services': services,
+  return await _serve(request, 'viz+navi' if navi else 'viz', {'type': 'hello', 'stream': 'viz', 'version': 1, 'services': services, 'got': True,
                                                               'can': CAN_NAME, 'canVersion': VERSION,
                                                               'canIntervalMs': int(INTERVAL_S * 1000)},
                       navi and request.query.get('cars') == '1')

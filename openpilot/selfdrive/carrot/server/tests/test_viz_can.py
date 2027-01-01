@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import struct
+import time
+from types import SimpleNamespace
 
 from openpilot.cereal import log
+from openpilot.selfdrive.carrot.server.features import viz_can
 from openpilot.selfdrive.carrot.server.features.viz_can import (CAN_NAME, SERVICE_INTERVALS, WANTED, VizHub, extract, mux,
                                                             pack_raw, pack_raw_fast, pack_records)
 
@@ -184,3 +187,252 @@ def test_ws_viz_sends_carrot_navi_only_when_asked():
   assert 'navInstructionCarrot' not in plain_hello['services'] and 'navInstructionCarrot' not in plain
   assert navi_hello['services']['navInstructionCarrot'] == SERVICE_INTERVALS['carrotMan']
   assert navi.count('navInstructionCarrot') == navi.count('carrotMan') >= 1
+
+
+def _names(ws):
+  return [_demux(f)[0] for f in ws.sent]
+
+
+async def _open(hub, ws, squeeze=0):
+  """a page of today: it says what it has got from the start"""
+  await hub.register(ws, 'viz+navi', squeeze=squeeze)
+  hub.heard(ws, 'got 0')
+
+
+def test_a_web_page_that_is_gone_is_forgotten_and_the_order_is_the_loops():
+  class Gone(_WS):
+    async def send_bytes(self, data):
+      raise ConnectionResetError
+
+  hub, gone, page, phone = VizHub(_Messaging(lambda name: name.encode(), []), log), Gone(), _WS(), _WS()
+
+  async def run():
+    await _open(hub, gone); await _open(hub, page); await hub.register(phone, 'viz')
+    await asyncio.sleep(0.25)
+    left = set(hub.clients)
+    page.closed = True
+    await asyncio.sleep(0.15)
+    now = set(hub.clients), dict(hub.outboxes)
+    hub.unregister(phone)
+    await asyncio.wait_for(hub.task, 1.0)
+    return left, now
+  left, (clients, outboxes) = asyncio.run(run())
+  assert left == {page, phone} and clients == {phone} == set(outboxes)
+  assert _names(page)[:len(SERVICE_INTERVALS)] == list(SERVICE_INTERVALS)
+
+
+def test_a_page_that_says_what_it_has_got_is_sent_no_more_than_gets_there():
+  """a connection for 25 KB/s with room for a minute of it on the way: what comes out of there is new, and the big ones are compressed"""
+  size = {'modelV2': 8800, 'carState': 2500}
+
+  class Pipe(_WS):
+    way, squeezed = [], 0
+
+    async def send_bytes(self, data, compress=None):       # it takes everything at once, as the kernel does
+      self.squeezed += compress == 15
+      self.way.append((data, len(data) // 2 if compress else len(data)))
+
+  def feed(name):
+    return f'{time.monotonic()} '.encode().ljust(size.get(name, 500), b'.')
+
+  hub, page, late = VizHub(_Messaging(feed, []), log), Pipe(), []
+
+  async def arrive(says):
+    for count in range(1, 10_000):
+      while not page.way:
+        await asyncio.sleep(.002)
+      data, much = page.way.pop(0)
+      await asyncio.sleep(much / 25_000)
+      late.append(time.monotonic() - float(_demux(data)[1].split()[0]))
+      if says:
+        hub.heard(page, f'got {count}')
+
+  async def run(says):
+    late.clear(); page.way.clear()
+    await hub.register(page, 'viz+navi', squeeze=15)
+    if says:
+      hub.heard(page, 'got 0')
+    there = asyncio.create_task(arrive(says))
+    await asyncio.sleep(4)
+    there.cancel(); hub.unregister(page)
+    await asyncio.wait_for(hub.task, 1.0)
+    return late[-10:]
+  assert min(asyncio.run(run(False))) > 2 and not page.squeezed      # an older page: as before
+  assert max(asyncio.run(run(True))) < 1.2 and page.squeezed > 5
+
+
+def test_nothing_else_from_a_page_counts():
+  hub, page = VizHub(_Messaging(lambda name: None, []), log), _WS()
+
+  async def run():
+    await hub.register(page, 'viz+navi')
+    for text in ('', 'got', 'got x', 'got -1', 'hello 3', 'got \u0663'):
+      hub.heard(page, text)
+    hub.heard(_WS(), 'got 3')                                # nobody we know
+    told = hub.outboxes[page].told
+    hub.unregister(page)
+    await asyncio.wait_for(hub.task, 1.0)
+    return told
+  assert asyncio.run(run()) is False
+
+
+def _route(points, total=30_000, seq=1):
+  event = log.Event.new_message(logMonoTime=seq, valid=True)
+  route = event.init('carrotNavi').route
+  route.totalDistanceM, route.remainingDistanceM = total, total - seq
+  for point, (lat, lon) in zip(route.init('polyline', len(points)), points, strict=True):
+    point.latitude, point.longitude = lat, lon
+  return event.to_bytes()
+
+
+WAY = [(37. + i * 1e-5, 127. + i * i * 1e-9) for i in range(4096)]
+
+
+def test_the_points_of_a_route_are_sent_once():
+  """64 KB of them every second are more than a slow connection carries; everything else of the message comes each time"""
+  other = [(lat, lon + .01) for lat, lon in WAY]
+
+  async def run(page, says):
+    box = viz_can._Outbox(page, None, 0, log)
+    if says:
+      box.got(0)
+    for seq, way in enumerate((WAY, WAY, WAY, other, other, WAY[:20], other), 1):
+      box.put('carrotNavi', viz_can.mux('carrotNavi', _route(way, seq=seq)))
+      await asyncio.sleep(0)
+      await asyncio.sleep(0)
+      if says:
+        box.got(seq)
+    box.task.cancel()
+    out = []
+    for name, data in map(_demux, page.sent):
+      with log.Event.from_bytes(data) as event:
+        out.append((name, len(event.carrotNavi.route.polyline), event.logMonoTime, event.valid, event.carrotNavi.route.remainingDistanceM))
+    return out
+  page = _WS()
+  said = asyncio.run(run(page, True))
+  assert [(name, points) for name, points, *_ in said] == [('carrotNavi', 4096), ('carrotNavi=', 0), ('carrotNavi=', 0), ('carrotNavi', 4096),
+                                                          ('carrotNavi=', 0), ('carrotNavi', 20), ('carrotNavi', 4096)]
+  assert [(seq, valid, left) for _, _, seq, valid, left in said] == [(seq, True, 30_000 - seq) for seq in range(1, 8)]
+  assert len(page.sent[1]) < 1000 < 60_000 < len(page.sent[0])
+  assert [name for name, *_ in asyncio.run(run(_WS(), False))] == ['carrotNavi'] * 7      # an older page knows nothing of that
+
+
+def test_a_route_that_is_not_valid_or_cannot_be_read_goes_as_it_is():
+  event = log.Event.new_message(logMonoTime=1, valid=False)
+  event.init('carrotNavi').route.init('polyline', 100)
+  for raw in (event.to_bytes(), b'nothing', b''):
+    box = SimpleNamespace(told=True, log=log, way=(1, 2, 3))
+    assert viz_can._Outbox._lean(box, 'carrotNavi', viz_can.mux('carrotNavi', raw))[0] == viz_can.mux('carrotNavi', raw)
+
+
+def test_a_connection_that_becomes_slow_plays_no_old_scenes():
+  """a minute of 2 MB/s, then 25 KB/s: what is on its way by then is little"""
+  class Pipe(_WS):
+    way = []
+
+    async def send_bytes(self, data, compress=None):
+      self.way.append((data, len(data) // 2 if compress else len(data)))
+
+  def feed(name):
+    return f'{time.monotonic()} '.encode().ljust({'modelV2': 8800, 'carState': 2500}.get(name, 500), b'.')
+
+  hub, page, late = VizHub(_Messaging(feed, []), log), Pipe(), []
+
+  async def arrive(speed):
+    count = 0
+    while True:
+      while not page.way:
+        await asyncio.sleep(.002)
+      data, much = page.way.pop(0)
+      await asyncio.sleep(much / speed[0])
+      late.append(time.monotonic() - float(_demux(data)[1].split()[0]))
+      count += 1
+      hub.heard(page, f'got {count}')
+
+  async def run():
+    speed = [2e6]
+    await _open(hub, page, 15)
+    there = asyncio.create_task(arrive(speed))
+    await asyncio.sleep(1)
+    hub.outboxes[page].room = min(hub.outboxes[page].room + 1e9, viz_can.ROOM_MOST)      # as after a long time
+    speed[0] = 25e3
+    late.clear()
+    await asyncio.sleep(4)
+    there.cancel(); hub.unregister(page)
+    await asyncio.wait_for(hub.task, 1.0)
+  asyncio.run(run())
+  assert max(late) < 2.8 and max(late[-10:]) < 1.7       # 3 to 8 s before
+
+
+def test_the_room_grows_only_where_it_is_of_use():
+  async def run():
+    box = viz_can._Outbox(_WS(), None)
+    for count in range(1, 200):                              # nothing waits: there is never much on its way
+      box.put('carState', bytes(500))
+      await asyncio.sleep(0)
+      await asyncio.sleep(0)
+      box.got(count)
+    box.task.cancel()
+    return box.room
+  assert asyncio.run(run()) == viz_can.ROOM_FIRST
+
+
+def test_a_page_that_no_longer_says_anything_is_let_go_of(monkeypatch):
+  """its socket still answers pings, but the page stands still: nothing is read and looked for on its account"""
+  monkeypatch.setattr(viz_can, 'SILENT_S', .3)
+  closed = []
+
+  class Page(_WS):
+    async def close(self):
+      closed.append(self)
+
+  async def run():
+    hub, page, other = VizHub(_Messaging(lambda name: bytes(9000), []), log), Page(), Page()
+    await _open(hub, page)
+    await _open(hub, other)
+
+    async def answer():
+      while True:
+        hub.heard(other, f'got {len(other.sent)}')
+        await asyncio.sleep(.01)
+    says = asyncio.create_task(answer())
+    await asyncio.sleep(1.2)
+    says.cancel()
+    left = list(hub.clients), list(hub.outboxes)
+    hub.unregister(other)
+    await asyncio.wait_for(hub.task, 1.0)
+    return closed == [page] and left == ([other], [other])
+  assert asyncio.run(run())
+
+
+def test_nobody_waits_for_a_slow_phone_and_no_can_address_is_lost():
+  class Slow(_WS):
+    async def send_bytes(self, data):
+      if not self.sent:
+        self.sent.append(data)
+        await gate.wait()
+      else:
+        self.sent.append(data)
+
+  can = []
+  hub, slow, quick = VizHub(_Messaging(lambda name: name.encode(), can), log), Slow(), _WS()
+
+  async def run():
+    global gate
+    gate = asyncio.Event()
+    await hub.register(slow, 'can')
+    await hub.register(quick, 'viz')
+    for address in (0x421, 0x422, 0x423, 0x421):
+      can.append(_can_event(time.monotonic_ns(), [(address, 1, bytes([address & 0xFF] * 8))]))
+      await asyncio.sleep(0.2)
+    seen = _names(quick).count('carState')
+    gate.set()
+    await asyncio.sleep(0.02)
+    hub.unregister(slow)
+    hub.unregister(quick)
+    await asyncio.wait_for(hub.task, 1.0)
+    return seen
+  assert asyncio.run(run()) >= 6
+  first, late = (_unpack(data) for data in slow.sent)
+  assert [r[1] for r in first] == [0x421] and [r[1] for r in late] == [0x422, 0x423, 0x421]
+  assert late[0][2] - late[2][2] >= 300 and late[1][2] - late[2][2] >= 150, "each as old as it is"

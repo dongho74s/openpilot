@@ -1222,3 +1222,21 @@ test("what the comma's own cameras see is drawn: a motorcycle in the next lane, 
   st.onCanFrames([{ bus: 1, addr: 0x420, age: 0, d: new Uint8Array(8) }], t + 1);
   assert.equal(drawn(t + 1).length, 0, "the car's own camera tells of them");
 });
+
+test("the link says how much has come, to a comma that asks, and keeps the points of the route", async () => {
+  const sent = [], heard = [];
+  class Socket { constructor() { Socket.last = this; } send(text) { sent.push(text); } close() {} }
+  const route = (n) => ({ valid: true, decoded: { route: { polyline: Array.from({ length: n }, (_, i) => i) } } });
+  const link = new TraverseLiveLink({ raw: (svc, d) => heard.push([svc, d.route.polyline.length]) },
+    { base: "", navi: true, WebSocket: Socket, decoder: () => ({ decodeReplayEvent: (p) => route(p[0]) }) });
+  link.start();
+  const frame = (name, ...rest) => new Uint8Array([name.length, ...new TextEncoder().encode(name), ...rest]).buffer;
+  Socket.last.onmessage({ data: frame("carrotNavi", 3) });
+  assert.deepEqual(sent, [], "an older comma is told nothing");
+  Socket.last.onmessage({ data: JSON.stringify({ type: "hello", got: true }) });
+  Socket.last.onmessage({ data: frame("carrotNavi=", 0) });
+  await new Promise((done) => setTimeout(done, 80));
+  link.stop();
+  assert.deepEqual(sent, ["got 1", "got 2"]);
+  assert.deepEqual(heard, [["carrotNavi", 3], ["carrotNavi", 3]]);
+});

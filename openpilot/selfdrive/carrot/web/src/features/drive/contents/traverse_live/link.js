@@ -14,6 +14,9 @@ export const RAW_SERVICES = ['carState', 'selfdriveState', 'carControl', 'modelV
 export const NAVI_SERVICES = ['carrotNavi', 'longitudinalPlan', 'peripheralState', 'navInstructionCarrot'];
 const HUD = new Set(['carState', 'selfdriveState', 'carrotMan', 'longitudinalPlan', 'peripheralState']);
 const td = new TextDecoder();
+// The comma wants to know how much of what it sent has come (its hello says so): it sends no more than gets here without waiting, so that a
+// slow connection shows less often what is, and not in full what was. Said at once after so many bytes, else a little later.
+const GOT_BYTES = 8000, GOT_MS = 40;
 
 export function sameOriginSocketBase(location = globalThis.location) {
   const secure = String(location?.protocol || '') === 'https:';
@@ -65,8 +68,21 @@ export class TraverseLiveLink {
     ws.binaryType = 'arraybuffer';
     this.stat[kind] = 'connecting'; this.h.status?.(this.stat);
     ws.onopen = () => { opened = true; this.stat[kind] = 'open'; this.h.status?.(this.stat); };
+    let count = 0, bytes = 0, asks = false, timer = 0;
+    const got = () => {
+      if (timer) { clearTimeout(timer); this.timers.delete(timer); timer = 0; }
+      bytes = 0;
+      try { ws.send(`got ${count}`); } catch (_) { /* it is closing */ }
+    };
     ws.onmessage = (ev) => {
-      if (typeof ev.data === 'string') return;            // hello
+      if (typeof ev.data === 'string') {                  // hello
+        try { asks = kind === 'viz' && JSON.parse(ev.data).got === true; } catch (_) { asks = false; }
+        if (asks) got();
+        return;
+      }
+      count += 1; bytes += ev.data.byteLength;
+      if (asks && bytes >= GOT_BYTES) got();
+      else if (asks && !timer) { timer = setTimeout(got, GOT_MS); this.timers.add(timer); }
       const t = performance.now() / 1000; const u8 = new Uint8Array(ev.data); this.bytes += u8.length;
       if (kind === 'can') this.onCan(u8, t); else this.onRaw(u8, t);
     };
@@ -87,7 +103,9 @@ export class TraverseLiveLink {
     return this.legacy ? (this.stat.raw === 'open' && this.stat.can === 'open') : this.stat.viz === 'open';
   }
   onRaw(u8, t) {
-    const n = u8[0]; const svc = td.decode(u8.subarray(1, 1 + n)); const payload = u8.subarray(1 + n);
+    const n = u8[0]; let svc = td.decode(u8.subarray(1, 1 + n)); const payload = u8.subarray(1 + n);
+    const same = svc === 'carrotNavi=';      // the comma left the points of the route away: they are those of the one before
+    if (same) svc = 'carrotNavi';
     if (svc === 'vizCan') { this.onCan(payload, t); return; }
     if (svc === 'trafficLight') { try { this.h.raw?.(svc, JSON.parse(td.decode(payload)), t); } catch (e) {} return; }
     if (svc === 'aroundCars') { try { this.h.raw?.(svc, JSON.parse(td.decode(payload)), t); } catch (e) {} return; }
@@ -100,6 +118,7 @@ export class TraverseLiveLink {
         if (!event) return;
         // An explicitly invalid instruction must clear the last maneuver immediately.
         d = event.valid === false ? null : event.decoded;
+        if (svc === 'carrotNavi' && d?.route) { if (!same) this.way = d.route.polyline; else if (this.way) d.route.polyline = this.way; }
       } else d = HUD.has(svc) ? C.decodeHudEvent(svc, payload) : C.decodeOverlayEvent(svc, payload);
     } catch (e) { return; }
     this.h.raw?.(svc, d, t);
