@@ -110,3 +110,28 @@ def test_only_a_page_that_asks_gets_them(monkeypatch):
   hub, plain, wants = asyncio.run(run())
   assert viz_can.AROUND_NAME not in plain.names and wants.names.count(viz_can.AROUND_NAME) >= 2
   assert set(asked) <= {'carState', 'radarState'} and 'carState' in wants.names and not hub.around_clients
+
+
+def test_the_light_goes_with_its_seconds(monkeypatch):
+  import json
+  def at(age, remain=5):
+    monkeypatch.setattr(viz_can.time, 'monotonic', lambda: 100.0 + age)
+    raw = viz_can.traffic_light_payload({'TrafficLight': json.dumps({'lamp': 'red', 'remain': remain, 'distance': 30, 'ts': 100.0})})
+    return raw and json.loads(raw)
+  assert at(2.25) == {'lamp': 'red', 'remain': 3, 'left': 2.75, 'age': 2.25, 'ts': 100.0, 'distance': 30, 'source': ''}
+  assert at(5.9)['remain'] == 0 and at(6.1) is None
+  assert at(9.0, 40)['remain'] == 31 and at(10.5, 40) is None
+
+
+def test_another_lamp_without_seconds_takes_the_old_one_away():
+  from types import SimpleNamespace
+  from unittest.mock import Mock
+  from openpilot.selfdrive.carrot.carrot_man import CarrotMan
+  man = SimpleNamespace(params_memory=Mock())
+  CarrotMan._put_traffic_light(man, 'red', 0)
+  CarrotMan._put_traffic_light(man, 'red', 12)
+  CarrotMan._put_traffic_light(man, 'red', 0)
+  man.params_memory.remove.assert_not_called()
+  CarrotMan._put_traffic_light(man, 'green', 0)
+  CarrotMan._put_traffic_light(man, 'green', 0)
+  man.params_memory.remove.assert_called_once_with('TrafficLight')

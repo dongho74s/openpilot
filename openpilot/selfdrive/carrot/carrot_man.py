@@ -1694,7 +1694,12 @@ class CarrotMan:
       remain_int = 0
 
     if remain_int <= 0:
+      # Another lamp is lit now, nobody says how long: the old one must not stay on the screens.
+      if getattr(self, "_network_lamp", lamp) != lamp:
+        self._network_lamp = lamp
+        self.params_memory.remove("TrafficLight")
       return
+    self._network_lamp = lamp
 
     try:
       distance_int = int(float(distance or 0))

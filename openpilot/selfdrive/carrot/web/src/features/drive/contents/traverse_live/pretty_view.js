@@ -111,6 +111,17 @@ export function pickLead(st, t, memo = {}) {
   return null;
 }
 
+/** How long (s) the comma had held what it sent: it sends the last one again and again. */
+const naviHeld = (cn, item) => {
+  const at = Number(item.receivedMonoTimeNanos), held = Number(cn.publishMonoTimeNanos) - at;
+  return at > 0 && held > 0 ? held * 1e-9 : 0;
+};
+/** Whether the seconds of every lit lamp, as they were told `age` seconds ago, are over (by more than the one they are rounded to). */
+export function signalOver(sig, age) {
+  const lit = ['red', 'green', 'left', 'right', 'uturn'].filter((lamp) => sig[`${lamp}On`] === true);
+  return lit.length > 0 && lit.every((lamp) => { const s = Number(sig[`${lamp}RemainSec`]); return s > 0 && age > s + 1; });
+}
+
 /** The smoother's input from the live state at time t (seconds): model lines, nearby cars and the lead, alert, route.
  * bsmMemo ({cars: BsmCars, hist: Map}, optional): cars beside and behind us estimated from the blind spot message
  * (bsm_cars.js, as in the 3D view), added to the cars and listed in input.bsmCars for their speed labels. */
@@ -262,7 +273,10 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
   const spd = cn?.speed;
   // Bluetooth (navdy) feed: the monitor reads the TrafficLight param; pretty gets it on /ws/viz.
   const tl = st.tl && t - st.rx.trafficLight < NAVI_FRESH_S ? st.tl : null;
-  const sig = cn?.trafficSignal ?? (tl?.lamp ? { visible: true, distanceM: Number(tl.distance) || 0,
+  // once its seconds are over it has changed, and nobody has told to what yet: no lamp rather than the old one
+  const told = cn?.trafficSignal, over = told ? signalOver(told, naviHeld(cn, told) + t - st.rx.carrotNavi)
+    : Number.isFinite(tl?.left) && t - st.rx.trafficLight > tl.left + 1;
+  const sig = over ? null : told ?? (tl?.lamp ? { visible: true, distanceM: Number(tl.distance) || 0,
     redOn: tl.lamp === 'red', greenOn: tl.lamp === 'green', leftOn: tl.lamp === 'left',
     redValid: tl.lamp === 'red', greenValid: tl.lamp === 'green', leftValid: tl.lamp === 'left',
     redRemainSec: tl.lamp === 'red' ? tl.remain : undefined,

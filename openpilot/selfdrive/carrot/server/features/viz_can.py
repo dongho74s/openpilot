@@ -260,9 +260,13 @@ def _release(sock: Any) -> None:
       pass
 
 
+LIGHT_OVER_S = 1.0                                             # its seconds are whole ones
+
+
 def traffic_light_payload(params: Any = None) -> bytes | None:
   """The Bluetooth/navdy traffic light (TrafficLight param, as the external monitor reads it) as JSON
-  for pretty mode; None when absent/stale (>10 s, the monitor's hold)."""
+  for pretty mode; None when absent/stale (>10 s, the monitor's hold) or once its seconds are over:
+  then it has changed, and nobody has told to what yet."""
   try:
     if params is None:
       from openpilot.common.params import Params
@@ -274,9 +278,11 @@ def traffic_light_payload(params: Any = None) -> bytes | None:
     if not isinstance(data, dict) or data.get("lamp") not in ("red", "left", "green", "right", "uturn"):
       return None
     age = time.monotonic() - float(data.get("ts") or 0)
-    if not 0 <= age <= 10:
+    left = int(data.get("remain") or 0) - age
+    if not 0 <= age <= 10 or left < -LIGHT_OVER_S:
       return None
     return json.dumps({"lamp": data["lamp"], "remain": max(0, int(data.get("remain") or 0) - int(age)),
+                       "left": round(left, 2), "age": round(age, 2), "ts": float(data["ts"]),
                        "distance": max(0, int(data.get("distance") or 0)),
                        "source": str(data.get("source") or "")}).encode()
   except Exception:

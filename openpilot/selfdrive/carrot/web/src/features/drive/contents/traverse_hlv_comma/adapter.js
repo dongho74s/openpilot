@@ -3,6 +3,8 @@
 //   ones as on the external monitor) and sends them as "aroundCars" on /ws/viz?navi=1&cars=1.
 // - The blind spot: carState.blindspotApproach, where no 0x142 reaches the comma (the Trailblazer: the B1 board).
 // - The light ahead from the navigation over Bluetooth ("trafficLight").
+// - Which light it is: the driving model's wish to stand (trafficState 1) is red there, also where it stands for the car ahead
+//   and the light is green (a photo of 2027-01-01). Here whoever sees or is told of a green one is believed first.
 // This bundle has modules of its own, so nothing here reaches pretty mode or the 3D view.
 import { approachFrame } from '../traverse_live/bsm_cars.js';
 import { BSM_ADDR, BSM_BUS } from '../traverse_hlv/bsm_cars.js';
@@ -12,6 +14,8 @@ import { LiveState, soundOthers } from '../traverse_hlv/state.js';
 
 export const AROUND_FRESH_S = 0.7;      // it comes 5 times a second
 const LIGHT_FRESH_S = 3, LAMPS = new Set(['red', 'left', 'green', 'right', 'uturn']);
+const OVER_S = 1;                       // its seconds are whole ones: so much later it is over for sure
+const EARLY_S = 3, STANDS_MPS = 0.3, BEHIND_M = 15;
 const RADAR_AHEAD_M = 1.6;              // ffsd_motion.js puts a lead so much further ahead, where the camera is
 const text = new TextDecoder();
 
@@ -50,11 +54,26 @@ LiveState.prototype.frame = function frame(bus, addr, t, maxAge) {
   return own || bus !== BSM_BUS || addr !== BSM_ADDR || !this.approach || t - this.approachAt > 0.5 ? own : this.approach;
 };
 
+/** The navigation's light now, or null. left: its seconds when it was sent, ts: when the comma got it, by its own clock.
+ * Over Bluetooth the distance is the one to the next turn, and a light nearer than that would be taken for one too far away to show. */
+function toldLight(t) {
+  const light = extra.light, since = t - extra.lightAt, left = Number(light?.left ?? light?.remain) || 0;
+  if (!light || since >= LIGHT_FRESH_S || since > left + OVER_S) return null;
+  return { lamp: light.lamp, seconds: Math.max(0, Math.round(left - since)), distance: light.source === 'navdy' ? 0 : Number(light.distance) || 0, at: extra.lightAt - (Number(light.age) || 0), made: Number(light.ts) || 0 };
+}
+/** What is known of the light, without what is not about it. */
+export function roadLight(road, lead) {
+  const { plan } = road, green = plan?.observed === 2;
+  let { navi } = road;
+  if (green && navi?.lamp === 'red' && navi.seconds > 0 && navi.seconds <= EARLY_S) navi = null;      // its clock is a little late
+  if (plan?.traffic !== 1 || plan.observed === 1) return { ...road, navi };
+  const behind = lead && lead.forward < BEHIND_M && Math.abs(road.speed) < STANDS_MPS;
+  return green || navi?.lamp === 'green' || behind ? { ...road, navi, plan: { ...plan, traffic: 0 } } : { ...road, navi };
+}
+
 FfsdMotion.prototype.update = function update(input, st, t, types) {
-  const light = t - extra.lightAt < LIGHT_FRESH_S ? extra.light : null, lead = input.lead;
-  if (light && input.road && !input.road.navi) {
-    input.road.navi = { lamp: light.lamp, seconds: Math.max(0, Math.round((Number(light.remain) || 0) - (t - extra.lightAt))), distance: Number(light.distance) || 0, at: extra.lightAt, made: 0 };
-  }
+  const lead = input.lead;
+  if (input.road) input.road = roadLight({ ...input.road, navi: input.road.navi || toldLight(t) }, lead);
   this.around = t - extra.aroundAt < AROUND_FRESH_S && !sensed(st, t) ? extra.around : null;
   // while we hardly move the driving model may put the car ahead where there is none: it is the one the picture shows
   if (this.around?.lead && lead && !lead.radar && !lead.held) input.lead = { ...lead, forward: Math.max(0.1, this.around.lead.x - RADAR_AHEAD_M), lateral: this.around.lead.y };

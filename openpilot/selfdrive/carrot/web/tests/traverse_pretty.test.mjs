@@ -1240,3 +1240,11 @@ test("the link says how much has come, to a comma that asks, and keeps the point
   assert.deepEqual(sent, ["got 1", "got 2"]);
   assert.deepEqual(heard, [["carrotNavi", 3], ["carrotNavi", 3]]);
 });
+
+test("a light whose seconds are over is not held on to", async () => {
+  const { signalOver } = await import("../src/features/drive/contents/traverse_live/pretty_view.js");
+  const red = { redOn: true, redRemainSec: 5 };
+  assert.equal(signalOver(red, 5.5), false); assert.equal(signalOver(red, 6.1), true);
+  assert.equal(signalOver({ redOn: true, redRemainSec: 0 }, 60), false, "nobody told how long");
+  assert.equal(signalOver({ ...red, leftOn: true, leftRemainSec: 20 }, 7), false);
+});

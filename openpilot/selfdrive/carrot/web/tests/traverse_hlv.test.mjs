@@ -14,7 +14,7 @@ import { TraverseLiveLink as PrettyLink } from "../src/features/drive/contents/t
 const XS = Array.from({ length: 33 }, (_, i) => 192 * (i / 32) ** 2), line = (y) => ({ x: XS, y: XS.map(() => y) });
 let clock = 0;
 /** around(s): what the comma tells of the cars then; each test has a later time of its own. */
-function drive(seconds, { v = 15, around = () => null, lead = null, car = {}, can = null, light = null } = {}) {
+function drive(seconds, { v = 15, around = () => null, lead = null, car = {}, can = null, light = null, plan = null, each = null } = {}) {
   const st = new LiveState(), motion = new FfsdMotion(), memo = {}, start = clock += 1000;
   let view, input;
   for (let i = 0; i <= seconds * 60; i++) {
@@ -24,12 +24,14 @@ function drive(seconds, { v = 15, around = () => null, lead = null, car = {}, ca
       st.onModel({ laneLines: [-5.1, -1.7, 1.7, 5.1].map(line), laneLineProbs: [0.9, 0.9, 0.9, 0.9], roadEdges: [line(-8), line(8)], position: line(0) }, t);
       st.onRadar({ leadOne: lead || { status: false } }, t);
       if (can) st.onCanFrames(can.map((f) => ({ ...f, age: 0 })), t);
-      if (light) hear("trafficLight", light, t);
+      const lit = typeof light === "function" ? light(s) : light, says = typeof plan === "function" ? plan(s) : plan;
+      if (lit) hear("trafficLight", lit, t);
+      if (says) st.onLongitudinalPlan(says, t);
     }
     if (i % 12 === 0 && around(s)) hear("aroundCars", around(s), t);
     st.advance(t);
     input = prettyInput(st, t, [2, 2, 2, 2], 0, memo, null);
-    view = motion.update(input, st, t, [2, 2, 2, 2]);
+    view = motion.update(input, st, t, [2, 2, 2, 2]); each?.(s, view);
   }
   return { view, input, st, t: start + seconds };
 }
@@ -70,4 +72,34 @@ test("only HLV mode asks for the cars; nonsense is not read", () => {
 test("its one file holds the 3D road", () => {
   const bundle = readFileSync(new URL("../js/generated/traverse-hlv.js", import.meta.url), "utf8");
   assert.match(bundle, /CarrotTraverseHlv/); assert.match(bundle, /WebGLRenderer|webgl2/); assert.match(bundle, /aroundCars/);
+});
+
+/** Until when (s) the lamp is red, and whether a green one came. */
+function lamp(seconds, options) {
+  let red = -1, green = -1;
+  drive(seconds, { v: 0, ...options, each: (s, view) => { const l = view.road?.signal; if (l && l.show > 0.5) { if (l.lit[0] > 0.5) red = s; if (l.lit[2] > 0.5) green = s; } } });
+  return { red, green };
+}
+const AHEAD = { status: true, dRel: 7, yRel: 0, vRel: 0, vLead: 0, radar: false };
+test("behind a car that stands the model's wish to stand is no red light", () => {
+  assert.equal(lamp(4, { lead: AHEAD, plan: { trafficState: 1 } }).red, -1);
+  assert.ok(lamp(4, { lead: AHEAD, plan: { trafficState: 1, signalObservationColor: 1 } }).red > 3.9, "the camera sees it");
+  assert.ok(lamp(4, { plan: { trafficState: 1 } }).red > 3.9, "the first in the row: there is nothing else to stop for");
+  assert.ok(lamp(4, { v: 12, lead: { ...AHEAD, dRel: 60 }, plan: { trafficState: 1 } }).red > 3.9);
+});
+test("once it is green it is red no longer, though the model still stands", () => {
+  const seen = lamp(6, { lead: AHEAD, plan: (s) => ({ trafficState: 1, signalObservationColor: s < 2 ? 1 : 2 }) });
+  assert.ok(seen.red < 2.6 && seen.green > 2.2, JSON.stringify(seen));
+  const told = lamp(6, { plan: { trafficState: 1 }, light: (s) => ({ lamp: s < 2 ? "red" : "green", remain: 10, left: 10, distance: 20 }) });
+  assert.ok(told.red < 2.6 && told.green > 2.2, JSON.stringify(told));
+});
+test("the navigation's red light ends with its seconds, and a little before when the camera sees green", () => {
+  const over = lamp(8, { light: (s) => (s < 1 ? { lamp: "red", remain: 1, left: 1, distance: 20 } : null) });
+  assert.ok(over.red > 1.9 && over.red < 3.8, JSON.stringify(over));
+  const early = (left) => lamp(6, { plan: (s) => ({ trafficState: 2, signalObservationColor: s < 2 ? 0 : 2 }), light: (s) => ({ lamp: "red", remain: left, left, distance: 20 }) }).red;
+  assert.ok(early(2) < 2.6, String(early(2))); assert.ok(early(20) > 5.9, "another lamp may be green");
+});
+test("the light is shown with its seconds also where the next turn is far", () => {
+  const { view } = drive(3, { v: 0, lead: AHEAD, plan: { trafficState: 1 }, light: { lamp: "red", remain: 7, left: 7, distance: 500, source: "navdy" } });
+  assert.ok(view.road.signal.lit[0] > 0.9 && view.road.signal.secondsShow > 0.9 && view.road.signal.seconds >= 6);
 });
