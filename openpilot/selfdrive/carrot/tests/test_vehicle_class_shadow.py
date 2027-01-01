@@ -1,7 +1,7 @@
 import numpy as np
 
 from openpilot.selfdrive.carrot.vehicle_class_shadow import (
-  FOCAL_FRAC, KindTracker, decode_yolox, input_height, match_kind, next_delay, requested, small_rgb)
+  FOCAL_FRAC, KindTracker, decode_yolox, input_height, is_post, match_kind, next_delay, requested, small_rgb)
 
 
 def raw_output(boxes):
@@ -262,3 +262,25 @@ def test_only_the_machine_of_a_rider_seen_before_is_still_the_rider():
   assert sorted(d['voted_kind'] for d in both) == ['car', 'moto'], "a car elsewhere is a car"
   alone, = KindTracker().update([low], 0)
   assert alone['voted_kind'] == 'car'
+
+
+def test_a_post_beside_the_lane_is_no_person():
+  small = np.full((260, 416, 3), 120, np.uint8)
+  def person(conf, cx, w=0.03, h=0.2):
+    return {'kind': 'ped', 'label': 'person', 'conf': conf, 'cx': cx, 'cy': 0.5, 'w': w, 'h': h, 'bottom': 0.5 + h / 2}
+  small[100:160, 200:216] = (220, 70, 40)
+  small[110:120, 200:216] = small[130:140, 200:216] = 230            # its white bands
+  assert is_post(person(0.45, 0.5), small, 1928, 1208)
+  assert not is_post(person(0.8, 0.5), small, 1928, 1208), "somebody in an orange coat"
+  assert not is_post(person(0.45, 0.2), small, 1928, 1208)
+  assert is_post(person(0.8, 0.2, w=0.02), small, 1928, 1208), "as thin as a post"
+
+
+def test_a_person_is_told_of_once_seen_surely():
+  t = KindTracker()
+  def see(conf, i, kind='ped'):
+    return [d['voted_kind'] for d in t.told(t.update([det(kind, conf=conf)], i))]
+  assert [see(0.42, i) for i in range(3)] == [[], [], []]
+  assert see(0.55, 3) == ['ped'] and see(0.4, 4) == ['ped']
+  t = KindTracker()
+  assert see(0.4, 0, 'car') == ['car'], "only people"

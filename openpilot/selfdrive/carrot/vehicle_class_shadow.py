@@ -49,6 +49,11 @@ RIDDEN_MIN = 0.15
 # - or the machine below as a low "car" no wider than that person's box.
 MIXED_MIN = 0.15
 WIDE_PERSON, WIDE_MIN_H = 0.72, 0.12
+# Orange and white posts beside the lane were drawn as a person (a photo of 2027-01-01: 77 such boxes, 0.43 at most, half
+# of them 0.26 or less; of 649 people in COCO pictures half are above 0.69). A person is told of once seen this surely, and
+# who is as thin as a post, or orange down the middle and not surely a person, is none.
+SURE_PERSON, SURE_ORANGE = 0.5, 0.6
+POST_THIN, POST_ORANGE = 0.2, 0.15
 # Road camera (ar_ox): focal 2648 px on 1928 width. Bearing of a lead at
 # (forward x, right-positive lateral y) projects to u = .5 + FOCAL_FRAC*y/x.
 # Calibration pitch/roll are ignored; matching tolerance absorbs them.
@@ -343,10 +348,11 @@ class KindTracker:
       if best is None:
         best = self.next_id
         self.next_id += 1
-        self.tracks[best] = {'kind': 'car', 'pending': None, 'pending_n': 0, 'seen': []}
+        self.tracks[best] = {'kind': 'car', 'pending': None, 'pending_n': 0, 'seen': [], 'sure': False}
       used.add(best)
       tr = self.tracks[best]
       tr['seen'] = [*tr['seen'][-3:], d]
+      tr['sure'] = tr['sure'] or d['kind'] != 'ped' or d['conf'] >= SURE_PERSON
       if self.rides(tr['seen']):
         tr['kind'], tr['pending'], tr['pending_n'] = 'moto', None, 0
       elif d['kind'] == tr['kind']:
@@ -358,8 +364,13 @@ class KindTracker:
       else:
         tr['pending'], tr['pending_n'] = d['kind'], 1
       tr.update(cx=d['cx'], bottom=d['bottom'], last=now, conf=d['conf'])
-      out.append({**d, 'id': best, 'voted_kind': tr['kind']})
+      out.append({**d, 'id': best, 'voted_kind': tr['kind'], 'sure': tr['sure']})
     return out
+
+  @staticmethod
+  def told(dets):
+    """Those to be drawn: all but what was never more than perhaps a person."""
+    return [{k: v for k, v in d.items() if k != 'sure'} for d in dets if d['sure']]
 
 
 def match_kind(dets, forward, lateral):
@@ -408,6 +419,22 @@ def small_rgb(data, width, height, stride, uv_offset, part=WHOLE):
   return np.clip(rgb, 0, 255).astype(np.uint8)
 
 
+def is_post(d, small, img_w, img_h):
+  """Whether that "person" is rather a post or a cone. small: small_rgb of the picture."""
+  if d['w'] * img_w < POST_THIN * d['h'] * img_h:
+    return True
+  if d['conf'] >= SURE_ORANGE:
+    return False
+  rows, columns = small.shape[:2]
+  left, right = round((d['cx'] - d['w'] / 4) * columns), round((d['cx'] + d['w'] / 4) * columns)
+  top, bottom = int((d['cy'] - d['h'] / 2) * rows), math.ceil(d['bottom'] * rows)
+  middle = small[max(0, top):bottom, max(0, left):max(right, left + 1)].reshape(-1, 3).astype(float)
+  if not len(middle):
+    return False
+  red, green, blue = middle.T
+  return float(((red > 90) & (green < 0.68 * red) & (blue < 0.68 * red)).mean()) > POST_ORANGE
+
+
 def detect(net, small, img_w, img_h):
   """small: small_rgb of the img_w x img_h picture."""
   import cv2
@@ -417,7 +444,8 @@ def detect(net, small, img_w, img_h):
   part = small[:rows, :INPUT_SIZE]
   canvas[:part.shape[0], :part.shape[1]] = part
   net.setInput(cv2.dnn.blobFromImage(canvas, 1.0, (INPUT_SIZE, rows), (0, 0, 0), swapRB=False))
-  return decode_yolox(net.forward()[0], img_w, img_h, rows=rows)
+  found = decode_yolox(net.forward()[0], img_w, img_h, rows=rows)
+  return [d for d in found if d['kind'] != 'ped' or not is_post(d, small, img_w, img_h)]
 
 
 def run(directory=DIRECTORY, duration=None):
@@ -479,7 +507,7 @@ def run(directory=DIRECTORY, duration=None):
       part = WIDE_PART if wide else WHOLE
       small = small_rgb(frame.data, frame.width, frame.height, frame.stride, frame.uv_offset, part)
       found = [in_picture(d, part) for d in detect(net, small, frame.width, frame.height)]
-      dets = trackers[camera].update(found, time.monotonic())
+      dets = KindTracker.told(trackers[camera].update(found, time.monotonic()))
       rpy, height, wide_rpy = calibration(sm)
       for d in dets:
         spot = place(d, frame.width, frame.height, wide_rpy if wide else rpy, height, wide, part)
