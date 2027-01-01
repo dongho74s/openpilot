@@ -125,8 +125,21 @@ class Large:
     return free / all_
 
 
+def emblem(c, p):
+  """The large model has only a smudge where the emblem on its tailgate is: a black bow tie instead."""
+  x, y, z = p.T
+  there = (x < -1.9) & (np.abs(y) < .29) & (z > .915) & (z < .985)
+  c = np.where(there[:, None], .93, c)
+  w, h = .190, .062
+  shape = [(-.42, -.22), (-.17, -.22), (-.15, -.5), (.17, -.5), (.15, -.22), (.5, -.22), (.42, .22), (.17, .22), (.15, .5), (-.17, .5), (-.15, .22), (-.5, .22)]
+  far = ego_shape.inside_of([(a * w, .950 - b * h) for a, b in shape], np.stack([-y[there], z[there]], 1))
+  c[there] += (np.array([.05, .052, .058]) - c[there]) * (1. - soft(far, -.0015, .0015))[:, None]
+  return c
+
+
 def paint(c, roof, p, n, sky):
   """What the skin has there, and how it shines."""
+  c = emblem(c, p)
   level, tint = c.mean(1), c.max(1) - c.min(1)
   bright = soft(level, .42, .62) * (1. - soft(tint, .16, .30))
   roof = roof | (p[:, 2] > 1.335) & (bright > .1) | (p[:, 2] > 1.335) & (n[:, 2] > .6) & (p[:, 0] > -1.6) & (p[:, 0] < .42)
