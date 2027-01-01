@@ -6,10 +6,11 @@
 시동을 끄고:
   lock · unlock                         문 잠금 · 해제
   start · stop                          원격시동 · 끄기 (바깥에서만. 차고·지하에서는 하지 않는다)
+  start_long                            원격시동 요청을 4초 동안 이어 보내기 (보드 펌웨어 rx22부터. start가 안 들을 때)
   horn                                  경적 짧게 (OBD 동글)
   window_open · window_close            창문 1.5초 (OBD 동글)
   roof_open · roof_close · roof_tilt    썬루프 1.5초 (OBD 동글)
-  trunk_open · trunk_close              트렁크 (보드 펌웨어 rx22부터. rx21까지는 보내지 않는다)
+  trunk_open · trunk_close              트렁크 (보드 펌웨어 rx23부터. rx22까지는 보내지 않는다)
 시동을 켜고 P에서:
   driver_heat · driver_vent · driver_off · passenger_heat · passenger_vent · passenger_off
   front_defrost · front_defrost_off · rear_defrost · rear_defrost_off
@@ -23,11 +24,11 @@ import json
 import socket
 import sys
 
-from openpilot.selfdrive.carrot.b1_remote import BENCH, BENCH_COMFORT, BENCH_MOVES, CONFIRMABLE, SOCKET
+from openpilot.selfdrive.carrot.b1_remote import BENCH, BENCH_COMFORT, BENCH_LONG, BENCH_MOVES, CONFIRMABLE, SOCKET
 
-NAMES = (*BENCH, *BENCH_MOVES, *BENCH_COMFORT)
+NAMES = (*BENCH, BENCH_LONG, *BENCH_MOVES, *BENCH_COMFORT)
 SAFE = '창문·썬루프·트렁크 둘레에 손이나 사람, 물건이 없으면'
-WARN = {'start': '엔진이 켜집니다. 바깥이고, P에 있고, 차 안과 앞뒤에 사람이 없으면',
+WARN = {**dict.fromkeys(('start', BENCH_LONG), '엔진이 켜집니다. 바깥이고, P에 있고, 차 안과 앞뒤에 사람이 없으면'),
         **{name: SAFE for name in (*BENCH_MOVES, 'trunk_open', 'trunk_close') if name != 'horn'}}
 
 

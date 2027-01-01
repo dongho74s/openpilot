@@ -68,8 +68,11 @@ BENCH_CARS = ('CHEVROLET_TRAILBLAZER', 'CHEVROLET_TRAILBLAZER_CC')
 BENCH_OP, BENCH_RX = 0x7E, 18
 BENCH = {'lock': 'DOOR_LOCK', 'unlock': 'DOOR_UNLOCK', 'start': 'VEHICLE_START', 'stop': 'VEHICLE_STOP',
          'trunk_open': 'TRUNK_OPEN', 'trunk_close': 'TRUNK_CLOSE'}
-# 트렁크 요청은 rx21까지의 보드에 없다(0x7E가 1~4만 받는다). 새 보드가 0x7E 6·7로 받게 되면 이 번호를 맞춘다.
-BENCH_TRUNK_RX = 22
+# 시동 요청을 4초 동안 이어 보내는 시험(rx22부터). 0.2초만 보낸 start에는 차가 반응하지 않았다(2027-01-01 실차).
+# 앱에는 아직 열지 않는다. 앱의 시동은 짧은 요청이라, 이것이 되면 그쪽부터 고친다.
+BENCH_LONG, BENCH_LONG_CODE, BENCH_LONG_RX = 'start_long', 5, 22
+# 트렁크 요청은 rx22까지의 보드에 없다(0x7E가 1~5만 받는다). 새 보드가 0x7E 6·7로 받게 되면 이 번호를 맞춘다.
+BENCH_TRUNK_RX = 23
 # 동글로 하는 시험: (명령, 붙잡는 시간). 값은 트래버스에서 확인한 것이라 이 차에서는 다른 것이 움직일 수 있어 짧게만 붙잡는다.
 BENCH_MOVES = {'horn': ('PANIC', .6), 'window_open': ('WINDOW_OPEN', 1.5), 'window_close': ('WINDOW_CLOSE', 1.5),
                'roof_open': ('SUNROOF_OPEN', 1.5), 'roof_close': ('SUNROOF_CLOSE', 1.5), 'roof_tilt': ('SUNROOF_TILT', 1.5)}
@@ -695,6 +698,7 @@ class Remote:
     self.phone = phone   # 웹설정 '휴대폰 앱' 스위치: 상태 읽기·올리기만
     self.verified, self.benched = Verified(home / 'verified.json'), None   # benched: 마지막 주차 시험 (이름, 차종, 때)
     self.commands, self.car_name = commands, car_name   # 명령 실행 스위치와 차종(CarName). 허용 목록에 없으면 보내지 않는다
+    self.diag = ''       # 주차 시험에서 보드가 알려 준 차의 반응
     self.trial = None    # 깜빡이 연동 시험에서 지켜보는 것
     self.updater = None  # 보드 펌웨어 업데이트(b1_update). b1_alerts가 넣는다. 명령이 늘 먼저다
     self.board, self.uptime, self.uptime_at, self.rate, self.onroad = None, None, 0., 0, None
@@ -995,12 +999,14 @@ class Remote:
         raise NotSent(reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다')
       raise Unknown('차가 받았다는 신호가 없습니다. 차 상태를 확인하세요')
 
-  async def frame_command(self, command):
+  async def frame_command(self, command, long=False):
     """실차 확인된 텔레매틱스 프레임(0x7E)으로 보드에 명령 하나를 보내고 보드 답 한 줄을 돌려준다.
     보드(rx18부터)가 보내기 직전에 전원 꺼짐·정차를 다시 본다. board_lock을 쥐고 wait_board를 마친 뒤 부른다."""
     code, tag, done = CAR_COMMANDS[command]
     m = re.match(r'rx(\d+)', getattr(self.board, 'firmware', None) or '')
-    need = BENCH_TRUNK_RX if command.startswith('TRUNK') else BENCH_RX
+    need = BENCH_LONG_RX if long else BENCH_TRUNK_RX if command.startswith('TRUNK') else BENCH_RX
+    if long:
+      code = BENCH_LONG_CODE
     if not m or int(m[1]) < need:
       raise NotSent(f'보드 펌웨어가 rx{need}보다 낮아 보내지 않았습니다')
     while not self.replies.empty():
@@ -1015,8 +1021,10 @@ class Remote:
       await self.board.send(OP_COMFORT, bytes([BENCH_OP, code]))
     except Exception:
       raise Unknown('보드와 연결이 끊겨 결과를 모릅니다. 차 상태를 확인하세요') from None
-    end = time.monotonic() + 15
+    end = time.monotonic() + (30 if long else 15)   # 길게 보내는 시동은 4초 보내고 15초까지 반응을 본다
     while f'] {tag} ' not in (text := await self.text(max(.01, end - time.monotonic()), sent=True)):
+      if text.startswith('[diag] '):   # 요청을 보낸 뒤 차가 알린 것(rx22부터)
+        self.diag = text[7:]
       if 'BENCH REFUSED' in text or 'REFUSED not_armed' in text:
         raise NotSent('보드가 거절해 보내지 않았습니다')
     return text, tag, done
@@ -1099,19 +1107,20 @@ class Remote:
       raise NotSent('시동이 켜져 있어 보내지 않았습니다')
     if name in BENCH_MOVES:
       return await self.bench_move(name)
-    command = BENCH[name]
+    command, self.diag = 'VEHICLE_START' if name == BENCH_LONG else BENCH[name], ''
     if self.board_lock.locked():
       raise NotSent('다른 명령을 하는 중이라 보내지 않았습니다')
     async with self.board_lock:
       await self.wait_board()
-      text, tag, done = await self.frame_command(command)
-    self.log(f'b1_remote: 주차 시험 {name} · {text}')
+      text, tag, done = await self.frame_command(command, long=name == BENCH_LONG)
+    told = f' [{self.diag}]' if self.diag else ''
+    self.log(f'b1_remote: 주차 시험 {name} · {text}{told}')
     if f'] {tag} OK ' in text:
-      return 'done', done
+      return 'done', done + told
     if f'] {tag} REFUSED' in text:
       raise NotSent(reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다')
     if f'] {tag} NO_REACTION' in text:
-      raise Unknown('신호는 나갔지만 차가 반응했다는 신호가 없습니다. 차를 직접 보세요')
+      raise Unknown('신호는 나갔지만 차가 반응했다는 신호가 없습니다. 차를 직접 보세요' + told)
     raise Unknown('차에 전달됐는지 확인하지 못했습니다. 차를 직접 보세요')
 
   async def request(self, command):
@@ -1488,7 +1497,7 @@ class Remote:
           await writer.drain()
           return
         elif m['ask'] == 'bench':   # 콤마 터미널의 b1_bench만 부른다. 당근웹에는 이 길을 내지 않는다(로그인이 없다)
-          status, message = await self.begin(self.bench(m['name'])) if m.get('name') in (*BENCH, *BENCH_MOVES, *BENCH_COMFORT) else \
+          status, message = await self.begin(self.bench(m['name'])) if m.get('name') in (*BENCH, BENCH_LONG, *BENCH_MOVES, *BENCH_COMFORT) else \
             ('failed', '모르는 시험입니다')
           writer.write((json.dumps({'status': status, 'message': message}, ensure_ascii=False) + '\n').encode())
           await writer.drain()

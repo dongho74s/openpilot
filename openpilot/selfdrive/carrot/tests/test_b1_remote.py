@@ -1078,6 +1078,24 @@ def test_bench_sends_nothing_when_not_allowed(tmp_path, change):
   assert told[0] == 'failed' and sent == []
 
 
+def test_bench_long_start(tmp_path):
+  ok, no = '[tx] RSON OK bcm=yes id=0x1024E097 len=3 sent=41', '[tx] RSON NO_REACTION id=0x1024E097 len=3 sent=41'
+  (status, _), sent = bench(tmp_path, 'start_long', ok, firmware='rx22-20270101')
+  assert status == 'done' and sent == [(b1.CAR, b'\x80'), (b1.OP_COMFORT, bytes([0x7E, 5]))]
+  told, sent = bench(tmp_path, 'start_long', ok, firmware='rx21-20261228')
+  assert told[0] == 'failed' and 'rx22' in told[1] and sent == []
+  # 보드가 먼저 알린 차의 반응을 결과에 붙인다
+  r = make(tmp_path)
+  r.car_name, r.board.firmware = lambda: 'CHEVROLET_TRAILBLAZER', 'rx22-20270101'
+  async def send(op, body=b''):
+    for text in ['[tx] ARMED 15s'] if op == b1.CAR else ['[diag] start lock=2 power=0 asked=1 remote=0 engine=0', no]:
+      r.reply(op, 0, text)
+  r.board.send = send
+  status, message = asyncio.run(r.bench('start_long'))
+  assert status == 'unknown' and 'lock=2' in message and 'asked=1' in message
+  assert 'start_long' not in b1.CONFIRMABLE and r.benched is None   # 이것으로는 앱이 열리지 않는다
+
+
 def test_start_stays_closed_lock_is_open_to_the_app(tmp_path):
   # 트레일블레이저: 시동·끄기는 앱·근접·웹 어디에도 안 연다. 문 잠금·해제는 실차 확인되어 연다(2026-12-27).
   for car in b1.BENCH_CARS:
@@ -1259,7 +1277,7 @@ def test_remote_start_opens_after_stop_too(tmp_path):
 def test_trunk_is_not_sent_to_a_board_that_does_not_know_it(tmp_path, name):
   r, sent = trail(tmp_path)
   status, message = asyncio.run(r.bench(name))
-  assert status == 'failed' and 'rx22' in message and sent == []
+  assert status == 'failed' and 'rx23' in message and sent == []
 
 
 def test_bench_comfort_goes_the_way_of_the_app(tmp_path):

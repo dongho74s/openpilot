@@ -959,7 +959,8 @@ Connects a Carrot-B1 board (an ESP32 wired to the car's low-speed CAN) to the co
 - **Phone app car status and control (GM)** (`LowCanPhone`, `0/1`, default `1`): off, commands from the app are not sent to the car (the app is told so) and no status is uploaded. Seat vibration, cluster turn arrows and the proximity lock keep working. Applies within about a second, no reboot.
 - **Trailblazer parked tests** (`b1_bench`, 2026-12-30): remote start, windows, sunroof and horn are closed to the phone app on a Trailblazer. Test one at a time in the comma's terminal with `python -m openpilot.selfdrive.carrot.b1_bench <name>`; after you see it work on the car and type `y`, only that function opens to the app on that comma. Run it without a name for the list. `close` closes everything opened this way.
   - Remote start opens only after both `start` and `stop` are confirmed. Windows, sunroof and horn need the OBD dongle, and a test moves them for 1.5 s (horn 0.6 s). The values were checked on a Traverse, so do not type `y` if something else moves.
-  - The trunk cannot be tested yet: board firmware up to rx21 cannot send the request.
+  - The trunk cannot be tested yet: board firmware up to rx22 cannot send the request.
+  - If `start` does not start the engine, `start_long` keeps the request up for 4 seconds (board firmware rx22 or later). It is a test only and does not open remote start in the app.
 
 ## Signal Assistance Mode (Trial)
 
