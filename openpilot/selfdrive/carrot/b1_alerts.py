@@ -385,7 +385,8 @@ async def run():
   from openpilot.common.swaglog import cloudlog
   from openpilot.selfdrive.carrot.b1_can import Board
   from openpilot.selfdrive.carrot.b1_log import Tape
-  from openpilot.selfdrive.carrot.b1_remote import HighSpeed, Remote
+  from openpilot.selfdrive.carrot.b1_near import Near, OPENINGS
+  from openpilot.selfdrive.carrot.b1_remote import FIELDS, HighSpeed, Remote
   from openpilot.selfdrive.carrot.b1_update import Updater
   log, inputs, lock = cloudlog.info, Inputs(), Lock()
   key, params = bytes.fromhex((HOME / 'key').read_text().strip()), Params()
@@ -403,6 +404,7 @@ async def run():
   watch = asyncio.create_task(remote.watch())
   from openpilot.selfdrive.carrot.parking_floor import Motion, ParkingFloor
   floor = asyncio.create_task(ParkingFloor(Motion(inputs.sm)).watch(log))  # 지하 몇 층에 세웠는지
+  near = asyncio.create_task(Near(remote, log, {d: FIELDS[d][0] for d in OPENINGS}).watch())   # 폰 근접 열림. 켜기 전에는 아무것도 안 한다
   try:
     while True:
       if lock.wanted() or not lock.take():
@@ -412,6 +414,7 @@ async def run():
   finally:
     server.close()
     watch.cancel()
+    near.cancel()
 
 
 def saved_address(home=HOME):
