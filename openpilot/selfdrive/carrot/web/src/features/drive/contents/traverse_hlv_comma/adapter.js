@@ -1,0 +1,68 @@
+// What HLV mode (../traverse_hlv, copied as it is) is told on a car without the sensors and the Jetson it was made for.
+// - The cars around us: the comma places them from its own cameras' pictures (server/features/around_cars.py, the same
+//   ones as on the external monitor) and sends them as "aroundCars" on /ws/viz?navi=1&cars=1.
+// - The blind spot: carState.blindspotApproach, where no 0x142 reaches the comma (the Trailblazer: the B1 board).
+// - The light ahead from the navigation over Bluetooth ("trafficLight").
+// This bundle has modules of its own, so nothing here reaches pretty mode or the 3D view.
+import { approachFrame } from '../traverse_live/bsm_cars.js';
+import { BSM_ADDR, BSM_BUS } from '../traverse_hlv/bsm_cars.js';
+import { FfsdMotion } from '../traverse_hlv/ffsd_motion.js';
+import { TraverseLiveLink } from '../traverse_hlv/link.js';
+import { LiveState, soundOthers } from '../traverse_hlv/state.js';
+
+export const AROUND_FRESH_S = 0.7;      // it comes 5 times a second
+const LIGHT_FRESH_S = 3, LAMPS = new Set(['red', 'left', 'green', 'right', 'uturn']);
+const RADAR_AHEAD_M = 1.6;              // ffsd_motion.js puts a lead so much further ahead, where the camera is
+const text = new TextDecoder();
+
+/** One message: { cars: [as roadMarks.others], lead: { x, y } | null }, or null. */
+export function readAround(d) {
+  if (!d || !Array.isArray(d.cars)) return null;
+  const { x, y } = d.lead || {};
+  return { cars: soundOthers(d.cars), lead: x > 0 && x < 200 && Math.abs(y) < 60 ? { x, y } : null };
+}
+/** A radar or camera of the car's own tells of the others: then it alone does. */
+const sensed = (st, t) => !!st.frame(1, 0x420, t, 1);
+
+const before = { raw: TraverseLiveLink.prototype.onRaw, path: TraverseLiveLink.prototype.path, car: LiveState.prototype.onCarState,
+  frame: LiveState.prototype.frame, others: FfsdMotion.prototype.others, update: FfsdMotion.prototype.update };
+
+/** The newest of each that is no cereal service; one view at a time is open. */
+const extra = { around: null, aroundAt: -99, light: null, lightAt: -99 };
+export function hear(name, data, t) {
+  if (name === 'aroundCars') { const around = readAround(data); if (around) { extra.around = around; extra.aroundAt = t; } }
+  else if (name === 'trafficLight' && LAMPS.has(data?.lamp)) { extra.light = data; extra.lightAt = t; }
+}
+
+TraverseLiveLink.prototype.path = function path(kind) { const at = before.path.call(this, kind); return kind === 'viz' && this.navi ? `${at}&cars=1` : at; };
+TraverseLiveLink.prototype.onRaw = function onRaw(u8, t) {
+  const n = u8[0], name = text.decode(u8.subarray(1, 1 + n));
+  if (name !== 'aroundCars' && name !== 'trafficLight') { before.raw.call(this, u8, t); return; }
+  try { hear(name, JSON.parse(text.decode(u8.subarray(1 + n))), t); } catch (_) { /* nothing to read */ }
+};
+
+LiveState.prototype.onCarState = function onCarState(c, t, made) {
+  before.car.call(this, c, t, made);
+  if (c) { this.approach = approachFrame(c.blindspotApproach); this.approachAt = t; }
+};
+LiveState.prototype.frame = function frame(bus, addr, t, maxAge) {
+  const own = before.frame.call(this, bus, addr, t, maxAge);
+  return own || bus !== BSM_BUS || addr !== BSM_ADDR || !this.approach || t - this.approachAt > 0.5 ? own : this.approach;
+};
+
+FfsdMotion.prototype.update = function update(input, st, t, types) {
+  const light = t - extra.lightAt < LIGHT_FRESH_S ? extra.light : null, lead = input.lead;
+  if (light && input.road && !input.road.navi) {
+    input.road.navi = { lamp: light.lamp, seconds: Math.max(0, Math.round((Number(light.remain) || 0) - (t - extra.lightAt))), distance: Number(light.distance) || 0, at: extra.lightAt, made: 0 };
+  }
+  this.around = t - extra.aroundAt < AROUND_FRESH_S && !sensed(st, t) ? extra.around : null;
+  // while we hardly move the driving model may put the car ahead where there is none: it is the one the picture shows
+  if (this.around?.lead && lead && !lead.radar && !lead.held) input.lead = { ...lead, forward: Math.max(0.1, this.around.lead.x - RADAR_AHEAD_M), lateral: this.around.lead.y };
+  return before.update.call(this, input, st, t, types);
+};
+FfsdMotion.prototype.others = function others(marks, t) {
+  const seen = before.others.call(this, marks, t);
+  if (seen || !this.around || this.aroundHeard === this.around) return seen;
+  this.aroundHeard = this.around;
+  return { at: Math.min(t, extra.aroundAt), all: this.around.cars };      // placed for the moment they were sent
+};

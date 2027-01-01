@@ -119,6 +119,13 @@ class CameraCars:
       out.append(CameraObject((WIDE_ID_OFFSET if camera == "wide" else ID_OFFSET) + key, forward, lateral, KINDS[track.kind], track.kind, oncoming, True))
     return tuple(out), vehicles
 
+  def speed(self, object_id: int) -> tuple[float, float]:
+    """How fast the car around() gave under that number goes away from us and to the right (m/s)."""
+    wide = object_id >= WIDE_ID_OFFSET
+    key = object_id - (WIDE_ID_OFFSET if wide else ID_OFFSET)
+    track = next((t for (camera, k), t in self.tracks.items() if k == key and (camera == "wide") == wide), None)
+    return (track.forward_v, track.lateral_v) if track is not None else (0.0, 0.0)
+
   @staticmethod
   def _order(camera: str, track: Track, now_ns: int) -> tuple[bool, bool]:
     """Of a car both cameras see the first is drawn: whole boxes first, near us the wide camera's."""

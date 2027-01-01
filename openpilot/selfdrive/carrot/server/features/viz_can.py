@@ -6,6 +6,7 @@
                (carState/modelV2/radarState 10 Hz, carControl/longitudinalPlan 5 Hz, selfdriveState 2.5 Hz,
                carrotMan/navInstructionCarrot 2 Hz, carrotNavi/peripheralState 1 Hz; the app smooths lanes).
              - name "vizCan": the CAN batch below.
+             - name "aroundCars" (only with ?navi=1&cars=1): the cars the comma's cameras see, around_cars.py.
 /ws/viz_can  the CAN batch alone.
 
 CAN batch: the GM frames the live view needs that are not in any cereal service (front-camera object tracks and types,
@@ -64,6 +65,7 @@ SERVICE_INTERVALS = {'carState': 0.1, 'modelV2': 0.1, 'radarState': 0.1, 'carCon
 OPT_IN_SERVICES = frozenset({'carrotNavi', 'navInstructionCarrot', 'longitudinalPlan', 'peripheralState'})
 VIZ_KINDS = ('viz', 'viz+navi')
 CAN_NAME = 'vizCan'
+AROUND_NAME, AROUND_INTERVAL_S = 'aroundCars', 0.2
 MAX_FRAMES = 4000
 WANTED: dict[int, frozenset[int]] = {
   # bus 1 (object/camera): lane info 0x350-0x356, camera objects 0x420-0x42C / 0x440-0x44C, radar 0x460-0x47F, LHT 0x135
@@ -265,6 +267,24 @@ def traffic_light_payload(params: Any = None) -> bytes | None:
     return None
 
 
+def _around_cars() -> Any:
+  """Only with such a client: nothing of the monitor's code is loaded before."""
+  try:
+    from openpilot.selfdrive.carrot.server.features.around_cars import AroundCars
+    return AroundCars()
+  except Exception as exc:
+    print(f"viz: the cars around us are not available: {exc}", flush=True)
+    return False
+
+
+def _told(ask: Any, *args: Any) -> Any:
+  """Whatever goes wrong with the cars leaves the rest of the stream as it is."""
+  try:
+    return ask(*args)
+  except Exception:
+    return None
+
+
 def mux(name: str, payload: bytes) -> bytes:
   raw = name.encode()
   return bytes([len(raw)]) + raw + payload
@@ -276,20 +296,24 @@ class VizHub:
   def __init__(self, messaging: Any = None, log_module: Any = None) -> None:
     # ws -> 'viz' (services + CAN) | 'viz+navi' (also OPT_IN_SERVICES) | 'can' (CAN batch only)
     self.clients: dict[Any, str] = {}
+    self.around_clients: set[Any] = set()          # of those, the ones that asked for the cars around us
     self.task: asyncio.Task | None = None
     self._messaging, self._log = messaging, log_module
 
-  async def register(self, ws: Any, kind: str) -> None:
+  async def register(self, ws: Any, kind: str, around: bool = False) -> None:
     self.clients[ws] = kind
+    if around:
+      self.around_clients.add(ws)
     if self.task is None or self.task.done():
       self.task = asyncio.create_task(self._loop())
 
   def unregister(self, ws: Any) -> None:
     self.clients.pop(ws, None)
+    self.around_clients.discard(ws)
 
-  async def _send(self, kinds: tuple[str, ...], data: bytes) -> None:
+  async def _send(self, kinds: tuple[str, ...], data: bytes, only: set | None = None) -> None:
     for ws, k in list(self.clients.items()):
-      if k not in kinds:
+      if k not in kinds or only is not None and ws not in only:
         continue
       if ws.closed:
         self.clients.pop(ws, None)
@@ -307,7 +331,7 @@ class VizHub:
       from openpilot.cereal import log
     socks: dict[str, Any] = {}
     next_read: dict[str, float] = {}
-    can_sock = None
+    can_sock = around = None
     last_data = time.monotonic()
     try:
       while self.clients:
@@ -316,6 +340,10 @@ class VizHub:
         got = False
         want_services = any(k in VIZ_KINDS for k in self.clients.values())
         want_navi = any(k == 'viz+navi' for k in self.clients.values())
+        if not any(ws in self.around_clients for ws in self.clients):
+          around = None
+        elif around is None:
+          around = _around_cars()
         for svc, interval in SERVICE_INTERVALS.items():
           # car off: only the latest carState is checked (cheap, conflated) to notice the car starting
           if (not want_services and svc != 'carState') or (idle and svc != 'carState') or now < next_read.get(svc, 0.0):
@@ -329,6 +357,8 @@ class VizHub:
           payload = sock.receive(non_blocking=True)
           if payload:
             got = True
+            if around and svc in ('carState', 'radarState'):
+              _told(around.hear, svc, payload, log)
             if want_services:
               await self._send(('viz+navi',) if svc in OPT_IN_SERVICES else VIZ_KINDS, mux(svc, payload))
         if idle and not got:
@@ -349,6 +379,11 @@ class VizHub:
           if payload:
             got = True
             await self._send(('viz+navi',), mux('trafficLight', payload))
+        if around and not idle and now >= next_read.get(AROUND_NAME, 0.0):
+          next_read[AROUND_NAME] = now + AROUND_INTERVAL_S - 0.02
+          payload = _told(around.message)
+          if payload:
+            await self._send(('viz+navi',), mux(AROUND_NAME, payload), self.around_clients)
         if got:
           last_data = now
         tick = IDLE_TICK_S if now - last_data > IDLE_AFTER_S else TICK_S
@@ -360,12 +395,12 @@ class VizHub:
       socks.clear(); can_sock = None
 
 
-async def _serve(request: web.Request, kind: str, hello: dict) -> web.WebSocketResponse:
+async def _serve(request: web.Request, kind: str, hello: dict, around: bool = False) -> web.WebSocketResponse:
   hub: VizHub = request.app['viz_hub']
   ws = web.WebSocketResponse(heartbeat=20, compress=False)
   await ws.prepare(request)
   await ws.send_str(json.dumps(hello))
-  await hub.register(ws, kind)
+  await hub.register(ws, kind, around)
   try:
     async for msg in ws:
       if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.ERROR):
@@ -380,7 +415,8 @@ async def ws_viz(request: web.Request) -> web.WebSocketResponse:
   services = {k: v for k, v in SERVICE_INTERVALS.items() if navi or k not in OPT_IN_SERVICES}
   return await _serve(request, 'viz+navi' if navi else 'viz', {'type': 'hello', 'stream': 'viz', 'version': 1, 'services': services,
                                                               'can': CAN_NAME, 'canVersion': VERSION,
-                                                              'canIntervalMs': int(INTERVAL_S * 1000)})
+                                                              'canIntervalMs': int(INTERVAL_S * 1000)},
+                      navi and request.query.get('cars') == '1')
 
 
 async def ws_viz_can(request: web.Request) -> web.WebSocketResponse:
