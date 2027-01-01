@@ -33,7 +33,7 @@ def test_both_long_jobs_start_like_that(monkeypatch, tmp_path):
   for module in (jetson_disk, jetson_release):
     monkeypatch.setattr(module, 'running', lambda: False)
     monkeypatch.setattr(module, 'STATUS', tmp_path / 'status.json')
-  monkeypatch.setattr(jetson_release, 'refusal', lambda: None)
+  monkeypatch.setattr(jetson_release, 'refusal', lambda *_: None)
   monkeypatch.setattr(jetson_nap, 'setting', lambda: 0)
   jetson_release.start()
   for name, value in {'load_release': {'version': '1', 'manifest': 'a' * 64}, 'leaving': False, 'car_off': True, 'network': 'wifi',

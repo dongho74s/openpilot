@@ -84,8 +84,8 @@ class Vehicle(hud.SnapshotBuilder):
 
 
 def enabled(params):
-  return (params.get_int('ClusterHud') == 1 and params.get_int('ClusterHudOutput') == 1
-          and params.get_int('ClusterHudDisplayMode') != 0)
+  # ClusterHudDisplayMode 0 is the basic layout in this fork, not off
+  return params.get_int('ClusterHud') == 1 and params.get_int('ClusterHudOutput') == 1
 
 
 def send_frame(proc, data):

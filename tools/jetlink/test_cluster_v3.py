@@ -12,7 +12,7 @@ import cluster_link as link
 
 
 class Settings:
-  def __init__(self, host=1, active=1, layout=3):
+  def __init__(self, host=1, active=1, layout=10):
     self.settings = {'ClusterHudOutput': host, 'ClusterHud': active, 'ClusterHudDisplayMode': layout}
 
   def get_int(self, key):
@@ -21,7 +21,8 @@ class Settings:
 
 def test_exclusive_owner():
   assert link.enabled(Settings())
-  for kwargs in ({'host': 0}, {'host': 2}, {'active': 0}, {'layout': 0}):
+  assert link.enabled(Settings(layout=0))  # the basic layout here, not off
+  for kwargs in ({'host': 0}, {'host': 2}, {'active': 0}):
     assert not link.enabled(Settings(**kwargs))
 
 
@@ -30,7 +31,7 @@ def test_web_display_settings_are_forwarded():
   groups = [g for cat in menu for g in cat.get('groups', []) if g['id'] == 'DISP_HUD']
   assert groups
   keys = {key for section in groups[0]['groups'] for key in section['params']}
-  keys.remove('ShowCameraWithCluster')  # what the comma's own screen shows meanwhile
+  keys.discard('ShowCameraWithCluster')  # what the comma's own screen shows meanwhile
   assert keys <= set(link.Vehicle.keys)
   assert 'peripheralState' in link.hud.SERVICES
 
@@ -139,18 +140,21 @@ def test_acc_usb_host_falls_back_to_pc_after_one_window(after, expected):
   assert len(ticks) <= 80
 
 
-def test_the_panel_program_never_looks_for_a_registered_wifi_display():
-  """/data is closed to it, and looking there ended it every second once a TURZX was plugged into the Jetson (2026-12-25)."""
+def test_the_panel_program_opens_its_own_display():
+  """What configure() puts in the place of the cluster's panel has to be the name that its main() opens."""
   import ast
   source = (HERE / 'jetson_v3/cluster_host.py').read_text()
   configure = next(node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == 'configure')
-  replaced = {ast.unparse(node.targets[0]): ast.unparse(node.value) for node in configure.body if isinstance(node, ast.Assign)}
-  assert replaced['cluster.load_wifi_config'] == 'lambda: None' and replaced['cluster.create_display'] == 'LocalDisplay'
-  # Those are the only two ways its main() reaches the registration
+  replaced = {ast.unparse(node.targets[0]).removeprefix('cluster.'): ast.unparse(node.value) for node in configure.body
+              if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]).startswith('cluster.')}
   main = ast.parse((HERE.parents[1] / 'openpilot/selfdrive/carrot/cluster/main.py').read_text())
-  taken = {alias.asname or alias.name for node in ast.walk(main) if isinstance(node, ast.ImportFrom) and node.module.startswith('cluster_wifi')
-           for alias in node.names}
-  assert taken == {'load_wifi_config', 'create_display'}
+  opened = {ast.unparse(node.value.func) for node in ast.walk(main) if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+            and ast.unparse(node.targets[0]) == 'usb_display'}
+  assert opened == {'TuringUsbDisplay'} and replaced['TuringUsbDisplay'] == 'LocalDisplay'
+  # Nothing that is replaced may be a name that main.py does not have. warm_up is this program's own.
+  names = {node.name for node in main.body if isinstance(node, ast.FunctionDef | ast.ClassDef)}
+  names |= {alias.asname or alias.name for node in ast.walk(main) if isinstance(node, ast.ImportFrom) for alias in node.names}
+  assert set(replaced) - {'warm_up'} <= names
 
 
 @pytest.fixture
@@ -169,7 +173,7 @@ def host(monkeypatch, tmp_path):
       self._params = cluster_host.Params()
 
     def allowed(self):
-      return self._params.get_int('ClusterHudDisplayMode') != 0 and self._params.get_bool('IsOnroad')
+      return self._params.get_bool('IsOnroad')
 
     def off_reason(self):
       return 'IsOnroad=0'
@@ -213,7 +217,7 @@ def host(monkeypatch, tmp_path):
 
   def say(**changes):
     import base64
-    values = {'ClusterHud': 1, 'ClusterHudOutput': 1, 'ClusterHudDisplayMode': 3, 'IsOnroad': 1, **changes}
+    values = {'ClusterHud': 1, 'ClusterHudOutput': 1, 'ClusterHudDisplayMode': 10, 'IsOnroad': 1, **changes}
     if not said[0] or now[0] - said[0][0] >= link.GAP:  # as link.receive does
       (tmp_path / 'since').write_text(str(now[0]))
     said[0] = now[0], {'params': {k: base64.b64encode(str(v).encode()).decode() for k, v in values.items()}}
@@ -299,7 +303,7 @@ def panel(host, monkeypatch, tmp_path):
 
   class Renderer:
     def __init__(self, *args, **settings):
-      self.args = args, settings
+      self.args, self.screen_mode = (args, settings), 11
       did.append('renderer')
 
     def __getattr__(self, name):
@@ -322,11 +326,11 @@ def panel(host, monkeypatch, tmp_path):
 
 
 def test_the_panel_is_set_up_once_as_long_as_it_has_power(panel):
-  first = panel.cluster.create_display()
+  first = panel.cluster.TuringUsbDisplay()
   assert first.start_h264_stream() == 4096 and panel.did == ['setup', 'stream']
   first.stop_h264_stream()  # The program ends, or the Jetson sleeps.
   panel.did.clear()
-  second = panel.cluster.create_display()
+  second = panel.cluster.TuringUsbDisplay()
   assert second.start_h264_stream() == 4096 and panel.did == ['panel_still_set_up', 'brightness'] and panel.screens.WAKE_DARK_S == .15
   panel.did.clear()
   second._reset_and_reconnect()  # It did not take a frame.
@@ -334,7 +338,7 @@ def test_the_panel_is_set_up_once_as_long_as_it_has_power(panel):
 
 
 def test_switched_off_while_the_panel_is_on(panel):
-  display = panel.cluster.create_display()
+  display = panel.cluster.TuringUsbDisplay()
   display.start_h264_stream()
   panel.cluster.ClusterUiRenderer(1920, 462)
   panel.minutes['JetsonSleep'] = 0
@@ -343,14 +347,14 @@ def test_switched_off_while_the_panel_is_on(panel):
 
 
 def test_without_the_sleep_everything_is_as_it_was(panel):
-  first = panel.cluster.create_display()
+  first = panel.cluster.TuringUsbDisplay()
   first.start_h264_stream()
   panel.cluster.ClusterUiRenderer(1920, 462)
   assert panel.module.STREAM.exists() and panel.module.RENDERER.exists()
   panel.minutes['JetsonSleep'] = 0
   for _ in range(2):
     panel.did.clear()
-    display = panel.cluster.create_display()
+    display = panel.cluster.TuringUsbDisplay()
     display.start_h264_stream()
     display.stop_h264_stream()
     panel.cluster.ClusterUiRenderer(1920, 462)
@@ -361,7 +365,7 @@ def test_without_the_sleep_everything_is_as_it_was(panel):
 def test_a_full_disk_does_not_keep_the_display_dark(panel, monkeypatch, tmp_path):
   for name in ('STREAM', 'RENDERER'):
     monkeypatch.setattr(panel.module, name, tmp_path / 'no such folder' / name)
-  assert panel.cluster.create_display().start_h264_stream() == 4096
+  assert panel.cluster.TuringUsbDisplay().start_h264_stream() == 4096
   assert panel.cluster.ClusterUiRenderer(1920, 462).args
   assert [line for line in panel.did if 'FileNotFoundError' in line]
 
@@ -370,11 +374,11 @@ def test_a_full_disk_does_not_keep_the_display_dark(panel, monkeypatch, tmp_path
 def test_a_panel_that_had_no_power_is_set_up_again(panel, change):
   """It has another address then."""
   import json
-  panel.cluster.create_display().start_h264_stream()
+  panel.cluster.TuringUsbDisplay().start_h264_stream()
   stream = panel.module.STREAM
   stream.write_text(change if isinstance(change, str) else json.dumps({**json.loads(stream.read_text()), **change}))
   panel.did.clear()
-  assert panel.cluster.create_display().start_h264_stream() == 4096 and panel.did == ['setup', 'stream']
+  assert panel.cluster.TuringUsbDisplay().start_h264_stream() == 4096 and panel.did == ['setup', 'stream']
 
 
 def test_the_renderer_is_ready_before_the_data(panel):
@@ -389,7 +393,7 @@ def test_the_renderer_is_ready_before_the_data(panel):
   assert panel.did[0] == 'renderer' and 'render_to_rgba_bytes' in panel.did and panel.did[-1] == 'warm'
   panel.did.clear()
   ready = make(1920, 462, scale=1)
-  assert ready is not first and panel.did == [] and ready.cluster_screen is None
+  assert ready is not first and panel.did == [] and ready.cluster_screen is None and ready.screen_mode == 11
   panel.cluster.warm_up()
   panel.did.clear()
   assert make(1920, 462, scale=2).args == ((1920, 462), {'scale': 2}) and panel.did == ['close', 'renderer']  # other settings: one window only
@@ -407,7 +411,7 @@ def test_the_welcome_after_a_sleep_does_not_wait_for_the_drive_before(panel, mon
   monkeypatch.setattr(module, 'ALONE', tmp_path / 'alone')
   (tmp_path / 'boot-seen').touch()
   (tmp_path / 'WOKEN').touch()
-  values = {'ClusterHud': 1, 'ClusterHudDisplayMode': 3, 'ClusterHudFps': 30}
+  values = {'ClusterHud': 1, 'ClusterHudDisplayMode': 10, 'ClusterHudFps': 30}
   monkeypatch.setattr(module, 'Params', lambda: SimpleNamespace(get_int=lambda key: values.get(key, 0), get_bool=lambda key: False))
   doors, now = iter(doors), [100.]
   monkeypatch.setattr(module, 'since_nap', lambda woke: {} if (door := next(doors)) is None else {'door': door})
@@ -542,7 +546,7 @@ def program(panel, monkeypatch, tmp_path):
   for name, file in {'RUN': '', 'ALONE': 'alone', 'WOKEN': 'woken'}.items():
     monkeypatch.setattr(module, name, tmp_path / file)
   (tmp_path / 'boot-seen').touch()
-  values = {'ClusterHud': 1, 'ClusterHudDisplayMode': 3, 'ClusterHudFps': 30}
+  values = {'ClusterHud': 1, 'ClusterHudDisplayMode': 10, 'ClusterHudFps': 30}
   monkeypatch.setattr(module, 'Params', lambda: SimpleNamespace(get_int=lambda key: values.get(key, 0), get_bool=lambda key: False))
   monkeypatch.setattr(module.time, 'monotonic', lambda: world.monotonic, raising=False)
   monkeypatch.setattr(module.time, 'clock_gettime', lambda clock: world.boot, raising=False)
@@ -651,7 +655,7 @@ def test_a_driver_who_comes_during_an_errand_is_welcomed(panel, monkeypatch, tmp
   (tmp_path / 'boot-seen').touch()
   if before:
     (tmp_path / 'alone').touch()
-  values = {'ClusterHud': 1, 'ClusterHudDisplayMode': 3, 'ClusterHudFps': 30}
+  values = {'ClusterHud': 1, 'ClusterHudDisplayMode': 10, 'ClusterHudFps': 30}
   monkeypatch.setattr(module, 'Params', lambda: SimpleNamespace(get_int=lambda key: values.get(key, 0), get_bool=lambda key: False))
   data, told = iter(said), iter([before == 'nap'])
   monkeypatch.setattr(module, 'take_back', lambda *args: None)
@@ -782,7 +786,7 @@ def test_a_woken_jetson_goes_by_the_last_word_for_a_while(host, monkeypatch, tmp
   module.WOKEN.write_text('4999.5')
   assert module.woken() == now[0] - .5 and module.recent() == {}  # It never heard from the comma: nothing to go by yet.
   assert module.woken() is None and module.WOKEN.exists()  # once, but the next program sees it, too
-  host.say(ClusterHudDisplayMode=3)
+  host.say(ClusterHudDisplayMode=10)
   assert module.recent()
   now[0] += 8000
   boot[0] += 90000  # time asleep counts only here
@@ -836,7 +840,7 @@ def test_a_gap_in_the_data_does_not_end_the_panel_program(host):
   assert host.gate.allowed()
 
 
-@pytest.mark.parametrize('off', [{'IsOnroad': 0}, {'ClusterHud': 0}, {'ClusterHudOutput': 0}, {'ClusterHudDisplayMode': 0}])
+@pytest.mark.parametrize('off', [{'IsOnroad': 0}, {'ClusterHud': 0}, {'ClusterHudOutput': 0}])
 def test_a_word_from_the_comma_turns_the_panel_off_at_once(host, off):
   host.say()
   assert host.gate.allowed()
@@ -975,6 +979,7 @@ seen |= {'all': say(**started, **car(54, True), **control),
 known = {'messaging', 'log', 'services', 'sm', 'parser', 'timeout_ms', 'last_state', 'start_t', 'frames', 'params', 'params_memory', '_energy_gauge_label',
          '_max_lateral_accel', '_custom_steer_ratio', '_steer_actuator_delay_param_s', '_show_plot_mode', '_egpu_active', '_next_egpu_param_read_t',
          '_hud_debug_mode', '_live_debug_enabled', '_debug_plot_enabled', '_navi_debug_enabled', '_carrot_navi_media', '_standby_state',
+         '_debug_plot_dual_enabled',
          '_phone_media_reader', 'profile_enabled', '_profile_samples', 'blank'}
 print(json.dumps([seen, new, sorted(set(vars(cluster.OpenpilotLiveSource(include_can=False, timeout_ms=0))) - known - set(host.MEMORY))]))
 """

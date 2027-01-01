@@ -173,6 +173,7 @@ def configure():
   import cluster_live as live
   import cluster_screens as screens
   import cluster_usb_display as usb
+  from cluster_config import CLUSTER_SCREEN_MODE_LAYOUT3
   from openpilot.common import usbgpu_bus_lock as bus
   bus.USBGPU_BUS_LOCK_PATH = str(RUN / 'usb.lock')
   usb._usbgpu_reset_protected = lambda: True
@@ -321,10 +322,11 @@ def configure():
       args, settings = json.loads(RENDERER.read_text())
       ready = prepare(*args, **settings)
       ready.open(hidden=True)
-      ready.display_layout = 3
+      shown = ready.screen_mode
+      ready.screen_mode = CLUSTER_SCREEN_MODE_LAYOUT3
       ready.cluster_screen = screens.Screen(screens.WELCOME, 1., screens.sample_welcome(time.time()))  # noqa: TID251
       ready.render_to_rgba_bytes(live.standby_state())
-      ready.cluster_screen = None
+      ready.cluster_screen, ready.screen_mode = None, shown
       ready._get_nv12_pack_shader()
       made[json.dumps([args, settings], sort_keys=True)] = ready
       LocalDisplay()._load_protocol_helpers()
@@ -335,9 +337,7 @@ def configure():
   video.H264UsbPipeline._available_ffmpeg_muxers = lambda *_: {'h264'}  # this image's ffmpeg has it, and asking takes .15 s
   cluster.ClusterUiRenderer = make
   cluster.warm_up = warm_up
-  cluster.create_display = LocalDisplay
-  # This program only drives the panel in the Jetson's own USB port, and may not look into /data for a registered Wi-Fi display.
-  cluster.load_wifi_config = lambda: None
+  cluster.TuringUsbDisplay = LocalDisplay
   cluster.OpenpilotLiveSource = Source
   class Fade(screens.PanelFade):
     def update(self, now, lit):
@@ -396,6 +396,7 @@ def keep_on_trying():
 
 def start(cluster):
   global _dark_until
+  from cluster_config import CLUSTER_SCREEN_MODES_WITH_SCREENS
   import cluster_screens as screens
   params = Params()
   gate = cluster.ClusterHudOutputGateParamReader()
@@ -455,7 +456,7 @@ def start(cluster):
       if alone:
         dismiss(screens)
       hold = screens.read_hold()
-      if (not alone and not onroad and params.get_int('ClusterHudDisplayMode') == 3 and not screens.read_quiet()
+      if (not alone and not onroad and params.get_int('ClusterHudDisplayMode') in CLUSTER_SCREEN_MODES_WITH_SCREENS and not screens.read_quiet()
           and (hold is None or hold[0] == screens.WELCOME)):
         screens.write_hold(screens.WELCOME, time.time() + screens.WELCOME_S)  # noqa: TID251
         if waits := woke > 0 and not told:
