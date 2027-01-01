@@ -2,6 +2,7 @@
   "version": 1,
   "about": "Carrot Web > Tools > Update lists these notes for the commits a device has not pulled yet (server/services/update_notes.py). One entry per change, written for drivers: commits = hash prefixes (7+ chars), ko = Korean (shown in Korean), en = English (optional). Add an entry when you push; a commit that changes only this file is not listed.",
   "notes": [
+    {"commits": ["f343cc76"], "ko": "트레일블레이저용 B1 보드(rx) 펌웨어 rx23: 오래 세워 두어 잠든 차를 깨우는 방법을 고쳤습니다. 전에는 깨우는 신호가 중간에 끊겨 문 잠금·해제가 거절됐습니다. 이제 깨우는 데 12초까지 걸릴 수 있습니다. 시동을 끄고 2분 넘게 세워 두면 보드에 저절로 설치됩니다. 실제 차에서는 아직 확인 전입니다."},
     {"commits": ["594daaa4"], "ko": "트레일블레이저용 B1 보드(rx) 펌웨어 rx22: 원격시동 요청을 4초 동안 이어 보내 보는 주차 시험(start_long)을 더했습니다. 시동을 끄고 2분 넘게 세워 두면 보드에 저절로 설치됩니다. 설치 뒤 시험하기 전에 시동을 한 번 켰다 끄고 네 문을 한 번씩 열었다 닫아 주세요. 앱의 시동 버튼은 아직 열리지 않고, 문 잠금·해제는 그대로입니다. 실제 차에서는 아직 확인 전입니다."},
     {"commits": ["58f31cd1"], "ko": "외부 모니터 지도의 경로 선이 떴다 안 떴다 하던 것을 줄였습니다. 위치나 경로 신호가 잠깐 끊기거나 어긋나도 약 10초(위치를 못 잡을 때는 약 30초) 동안 선을 유지합니다. 그래서 경로를 벗어나거나 안내가 끝난 뒤에도 잠깐 남을 수 있습니다. 선 색은 파란색에서 형광 연두색으로 바꿨습니다. 실제 차에서는 아직 확인 전입니다."},
     {"commits": ["d07b0e02"], "ko": "외부 모니터에서 옆이나 뒤에 차가 없는데도 측후방 차와 사각지대 표시가 켜지던 원인 하나를 없앴습니다. 앞쪽 50m 안 옆 차로에서 카메라가 본 차까지 사각지대로 치고 있었습니다. 이제 차의 사각지대 신호가 켜질 때만 나옵니다. 실제 차에서는 아직 확인하지 못했습니다."},
