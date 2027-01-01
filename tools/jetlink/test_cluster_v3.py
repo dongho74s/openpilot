@@ -194,7 +194,8 @@ def host(monkeypatch, tmp_path):
 
     def onroad_state(self):
       return self.onroad
-  cluster = SimpleNamespace(OpenpilotLiveSource=Live, ClusterScreenInputs=object, ClusterHudOutputGateParamReader=Gate, ClusterUsbFpsReader=object,
+  cluster = SimpleNamespace(OpenpilotLiveSource=Live, ClusterScreenInputs=object, ClusterHudOutputGateParamReader=Gate,
+                            ClusterUsbFpsReader=type('Reader', (), {'normal_fps': 10.}),
                             resolve_usb_output_rate=None, ClusterUiRenderer=object)
   usb, bus = SimpleNamespace(TuringUsbDisplay=object), SimpleNamespace()
   monkeypatch.setattr(cluster_host.bridge, 'configure', lambda params: (cluster, {}))
@@ -335,6 +336,16 @@ def test_the_panel_is_set_up_once_as_long_as_it_has_power(panel):
   panel.did.clear()
   second._reset_and_reconnect()  # It did not take a frame.
   assert second.start_h264_stream() == 4096 and panel.did == ['reset', 'setup', 'stream']
+
+
+@pytest.mark.parametrize('setting,fps', [(None, 10), (0, 10), (3, 5), (20, 20), (90, 60)])
+def test_the_rate_is_the_setting(panel, setting, fps):
+  from types import SimpleNamespace
+  if setting is not None:
+    panel.minutes['ClusterHudFps'] = setting
+  panel.minutes.setdefault('ClusterHudFps', 0)
+  target, source, reader, display, auto = panel.cluster.resolve_usb_output_rate(SimpleNamespace(output='usb'))
+  assert (target, source, reader.read(), display, auto) == (fps, 'ClusterHudFps', fps, fps, True)
 
 
 def test_switched_off_while_the_panel_is_on(panel):

@@ -221,7 +221,8 @@ def configure():
         self.parser._update_car_params(self.car)
       self.parser.ego_model = before.ego_model
       vars(self).update(self.blank)
-      vars(self).pop('_phone_maneuver', None)
+      for name in ('_phone_maneuver', '_hlv_inputs', '_ar_input'):
+        vars(self).pop(name, None)
       self.sm.forget()
 
   class Inputs(cluster.ClusterScreenInputs):
@@ -241,8 +242,10 @@ def configure():
       return super().off_reason() if recent() else f'no data from the comma for {HOLD:g} s'
 
   class Rate(cluster.ClusterUsbFpsReader):
+    """The setting. On the comma this fork's cluster always draws normal_fps, and less next to an eGPU."""
     def read(self):
-      return self._configured_fps()
+      fps = Params().get_int('ClusterHudFps')
+      return float(min(60, max(5, fps))) if fps > 0 else self.normal_fps
 
   class LocalDisplay(usb.TuringUsbDisplay):
     """The panel. If this Jetson may sleep it stays set up for video as long as it has power. The setup takes 1.3 s."""
@@ -349,7 +352,7 @@ def configure():
   resolve = cluster.resolve_usb_output_rate
 
   def rate(args):
-    target = Rate(fps_param=True)
+    target = Rate()
     fps = target.read()
     return fps, 'ClusterHudFps', target, int(fps), True
 
