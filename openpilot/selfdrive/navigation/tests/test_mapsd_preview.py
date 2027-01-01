@@ -36,7 +36,7 @@ def test_renderer_diagnostics_use_post_render_context_without_changing_model_fra
   # `from openpilot.cereal import messaging` can reuse the preloaded package attribute.
   monkeypatch.setattr(cereal, 'messaging', messaging, raising=False)
   monkeypatch.setitem(sys.modules, 'openpilot.common.params', NS(Params=lambda: NS(
-    get_bool=lambda _: False, get_int=lambda _: 7, get=lambda _: '')))
+    get_bool=lambda key: key == 'UsbGpuActive', get_int=lambda _: 0, get=lambda _: '')))
   monkeypatch.setitem(sys.modules, 'msgq.visionipc', NS(
     VisionIpcServer=lambda _: NS(create_buffers_with_sizes=lambda *_: None, start_listener=lambda: None,
                                 send=lambda *args: frames.append(args)),
@@ -190,7 +190,7 @@ def test_local_roads_that_miss_the_area_give_way_to_the_hosted_map(monkeypatch, 
   monkeypatch.setitem(sys.modules, 'openpilot.cereal.messaging', messaging)
   monkeypatch.setattr(cereal, 'messaging', messaging, raising=False)
   monkeypatch.setitem(sys.modules, 'openpilot.common.params', NS(Params=lambda: NS(
-    get_bool=lambda _: False, get_int=lambda _: 7, get=lambda _: '')))
+    get_bool=lambda key: key == 'UsbGpuActive', get_int=lambda _: 0, get=lambda _: '')))
   monkeypatch.setitem(sys.modules, 'msgq.visionipc', NS(
     VisionIpcServer=lambda _: NS(create_buffers_with_sizes=lambda *_: None, start_listener=lambda: None,
                                 send=lambda *args: frames.append(args[3])),

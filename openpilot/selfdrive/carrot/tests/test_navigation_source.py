@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock  # noqa: TID251 -- mocks only; tests use pytest
 
 import pytest
@@ -21,7 +21,9 @@ from openpilot.selfdrive.carrot.carrot_navi_control import parse_carrot_navi_con
 from openpilot.selfdrive.carrot.pass_conditions import ROAD_MAX_NS
 from openpilot.selfdrive.carrot.gps_sources import GPSSources
 from openpilot.selfdrive.carrot.deceleration_source import deceleration_candidates
+from openpilot.selfdrive.carrot.lane_dump import lane_dump_due
 from openpilot.selfdrive.carrot.lane_index import LaneIndexEstimator, fill_lane_estimate
+from openpilot.selfdrive.controls.lib.desire_lib.merge_assist import TOLLGATE, TollgatePassed
 from openpilot.selfdrive.navigation.provenance import RoutePublication
 from openpilot.selfdrive.navdy.navigation import FeedbackTracker, NavigationReader
 from openpilot.selfdrive.navdy.policy import stored_int
@@ -69,6 +71,8 @@ def services(tmp_path):
            "parse_carrot_navi_control": parse_carrot_navi_control, "ROAD_MAX_NS": ROAD_MAX_NS,
            "LaneIndexEstimator": LaneIndexEstimator, "fill_lane_estimate": fill_lane_estimate,
            "deceleration_candidates": deceleration_candidates, "os": os,
+           "TOLLGATE": TOLLGATE, "TollgatePassed": TollgatePassed, "lane_dump_due": lane_dump_due,
+           "cloudlog": SimpleNamespace(info=lambda *_, **__: None, event=lambda *_, **__: None, warning=lambda *_, **__: None, exception=lambda *_, **__: None),
            "read_navigation_pair": lambda params: (params.get_int("CarrotNaviSource"),
                                                    params.get_int("NavdyConnectionMode"))}
   cls = load_class("carrot_serv.py", "CarrotServ", scope)

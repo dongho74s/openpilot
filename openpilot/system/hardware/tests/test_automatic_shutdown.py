@@ -317,6 +317,7 @@ def test_notice_precedes_poweroff_but_failure_does_not_prevent_it(reason, fails)
 @pytest.mark.parametrize("fails", [False, True])
 def test_note_has_the_checked_reason_and_never_prevents_the_poweroff(fails):
   sm, params, shutdown, noted = Messages(), Mock(), Mock(), []
+  params.get_bool.return_value = False  # DisablePowerDown
   params.get.side_effect = [request(), request(), request("offroad_timeout")]  # hardwared changes it right after the last check
   def note(reason):
     assert not shutdown.called
