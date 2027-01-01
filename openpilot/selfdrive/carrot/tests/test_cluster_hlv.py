@@ -147,3 +147,14 @@ def test_the_renderer_makes_the_view_for_these_modes_only(monkeypatch):
   assert drawn == [False, True, "layout3", False] and closed == [1]
   renderer._close_hlv()
   assert closed == [1, 1] and "_hlv_view" not in vars(renderer)
+
+
+@pytest.mark.parametrize("mode, layout", [(0, 0), (8, 0), (10, 3), (11, 3), (12, 3)])
+def test_the_welcome_starts_the_panel_with_the_ignition_off(mode, layout, monkeypatch):
+  try:
+    from openpilot.selfdrive.carrot import cluster_autorun
+  except Exception as exc:
+    pytest.skip(f"cluster_autorun import unavailable: {exc}")
+  asked = []
+  monkeypatch.setattr(cluster_autorun, "_SCREEN_GATE", NS(allowed=lambda params, layout, onroad: asked.append(layout) or True))
+  assert cluster_autorun._screens_allowed(NS(get_int=lambda name: mode), False) and asked == [layout]

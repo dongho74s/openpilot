@@ -134,14 +134,14 @@ def _screens_allowed(params: Params, onroad: bool) -> bool:
     global _SCREEN_GATE
     try:
         _ensure_cluster_paths()
-        from cluster_config import CLUSTER_SCREEN_MODE_LAYOUT3, CLUSTER_SCREEN_MODE_PARAM, normalize_cluster_screen_mode
+        from cluster_config import CLUSTER_SCREEN_MODE_PARAM, CLUSTER_SCREEN_MODES_WITH_SCREENS, normalize_cluster_screen_mode
         from cluster_screens import LAYOUT3, ScreenGate
         if _SCREEN_GATE is None:
             _SCREEN_GATE = ScreenGate()
-        # Display mode is the only layout selector here: mode 10 is layout 3, which
-        # ScreenGate expects in Hyuk's old display-mode numbering (LAYOUT3).
+        # Display mode is the only layout selector here: mode 10 is layout 3, 11 and 12 are HLV
+        # with the same screens, which ScreenGate expects in Hyuk's old display-mode numbering (LAYOUT3).
         screen_mode = normalize_cluster_screen_mode(params.get_int(CLUSTER_SCREEN_MODE_PARAM))
-        layout = LAYOUT3 if screen_mode == CLUSTER_SCREEN_MODE_LAYOUT3 else 0
+        layout = LAYOUT3 if screen_mode in CLUSTER_SCREEN_MODES_WITH_SCREENS else 0
         return _SCREEN_GATE.allowed(params, layout, onroad)
     except Exception as exc:
         print(f"[cluster_autorun] cluster screens gate failed: {exc}", flush=True)
