@@ -71,8 +71,9 @@ BENCH = {'lock': 'DOOR_LOCK', 'unlock': 'DOOR_UNLOCK', 'start': 'VEHICLE_START',
 # 시동 요청을 4초 동안 이어 보내는 시험(rx22부터). 0.2초만 보낸 start에는 차가 반응하지 않았다(2027-01-01 실차).
 # 앱에는 아직 열지 않는다. 앱의 시동은 짧은 요청이라, 이것이 되면 그쪽부터 고친다.
 BENCH_LONG, BENCH_LONG_CODE, BENCH_LONG_RX = 'start_long', 5, 22
-# 트렁크 요청은 rx25까지의 보드에 없다(0x7E가 1~5만 받는다). 새 보드가 0x7E 6·7로 받게 되면 이 번호를 맞춘다.
-BENCH_TRUNK_RX = 26
+# 트렁크 요청은 rx26까지의 보드에 없다(0x7E가 1~5만 받는다). 새 보드가 0x7E 6·7로 받게 되면 이 번호를 맞춘다.
+BENCH_TRUNK_RX = 27
+LISTEN_RX, LISTEN_MAX_S = 26, 170   # 저속 CAN 전부를 블루투스로 잠깐 받는 것(b1_capture). 보드는 3분이면 스스로 그만둔다
 # 동글로 하는 시험: (명령, 붙잡는 시간). 값은 트래버스에서 확인한 것이라 이 차에서는 다른 것이 움직일 수 있어 짧게만 붙잡는다.
 BENCH_MOVES = {'horn': ('PANIC', .6), 'window_open': ('WINDOW_OPEN', 1.5), 'window_close': ('WINDOW_CLOSE', 1.5),
                'roof_open': ('SUNROOF_OPEN', 1.5), 'roof_close': ('SUNROOF_CLOSE', 1.5), 'roof_tilt': ('SUNROOF_TILT', 1.5)}
@@ -707,6 +708,7 @@ class Remote:
     self.sent, self.sent_at, self.streaming, self.poll_at = None, 0., None, 0.
     self.sent_quick, self.roof_at, self.linked_at, self.missed = None, 0., 0., False   # missed: 마지막 올리기가 안 됐다
     self.reversing, self.rear, self.handle = False, RearPark(), Handle()
+    self.listening = None   # b1_capture가 듣는 동안의 asyncio.Queue. 차로 보내는 것은 없다
     self.tape = None   # 주행 로그에 저속 CAN을 남기는 것(b1_log.Tape). b1_alerts가 넣는다
     self.mirrors, self.turning = Mirrors(home / 'mirrors.json'), False   # turning: 저절로 접거나 펴는 중. 사람이 시킨 명령은 이것을 기다렸다 한다
     self.mirrors.door = self.locked()
@@ -718,6 +720,9 @@ class Remote:
     self.board, self.streaming, self.uptime = board, None, None
 
   def frames(self, frames, snapshot):
+    if self.listening and not snapshot and frames:
+      end = frames[-1].board_ms
+      self.listening.put_nowait([[f.address, bytes(f.data).hex(), (end - f.board_ms & 0xFFFFFFFF) / 1000] for f in frames])
     if self.tape and self.onroad:
       self.tape.take(frames, snapshot)
     if self.streaming == LOG and not snapshot:   # 로그에만 남기려고 받는 것. 상태는 전처럼 가끔 한 번에 읽는다
@@ -741,6 +746,10 @@ class Remote:
     self.uptime, self.uptime_at, self.rate = status.uptime, self.clock(), status.rate
 
   def reply(self, op, code, text):
+    if text.startswith('[all]'):   # 전부 받기가 끝났다
+      if self.listening:
+        self.listening.put_nowait({'end': text[6:]})
+      return
     if text.startswith('[live]'):   # 시트 진동·계기판 표시의 소식. 명령의 답이 아니다
       if 'SEAT' not in text:   # 계기판 표시는 못 내보낼 때만 말한다
         self.trial_over('failed')
@@ -750,6 +759,8 @@ class Remote:
 
   def lost(self):
     self.streaming = None
+    if self.listening:
+      self.listening.put_nowait({'end': 'lost'})
     self.rear.clear()   # 다시 붙으면 보드가 지금 값을 준다. 옛 거리를 다시 보이지 않는다
     self.trial_over('offline')
     if self.board_lock.locked():
@@ -1311,7 +1322,7 @@ class Remote:
     if reversing != self.reversing:
       self.reversing = reversing
       self.rear.clear()
-    if reversing and self.streaming is not True:
+    if reversing and self.streaming is not True and not self.listening:
       await self.stream(True)
 
   def live(self):
@@ -1382,6 +1393,8 @@ class Remote:
     while True:
       await self.sleep(1)
       try:
+        if self.listening:   # 받는 방식을 바꾸지 않는다
+          continue
         if self.high:
           self.car.hear(self.high.read(), self.clock())
         if not self.phone():   # 꺼 두면 상태를 받지도 올리지도 않는다. 보드 연결은 시트 진동·계기판·근접 잠금이 쓴다
@@ -1459,6 +1472,44 @@ class Remote:
       if self.trial is w:
         self.trial = None
 
+  # ── 저속 CAN 전부 듣기 ──
+  async def listen(self, reader, writer):
+    """b1_capture가 붙어 있는 동안 보드가 듣는 저속 CAN을 모두 넘긴다. 첫 줄은 되는지, 그 뒤는 [[번호, 값, 몇 초 전]…] 한 줄씩.
+    파일에 남기지 않는다. 키 신호도 들어 있으므로 콤마 안의 소켓으로만 준다."""
+    m = re.match(r'rx(\d+)', getattr(self.board, 'firmware', None) or '')
+    why = '보드와 연결이 끊겨 있습니다' if not self.connected() else \
+      f'보드 펌웨어가 rx{LISTEN_RX}보다 낮습니다' if not m or int(m[1]) < LISTEN_RX else \
+      '이미 듣는 중입니다' if self.listening else ''
+    if not why:
+      queue = self.listening = asyncio.Queue()
+      gone = asyncio.ensure_future(reader.read())   # 도구가 꺼지면 끝난다
+      try:
+        if self.updater:
+          await self.updater.step_aside()
+        self.streaming = True
+        await self.board.send(STREAM, b'\2')
+        writer.write(b'{"status": "ok"}\n')
+        end = self.clock() + LISTEN_MAX_S
+        stopping = False
+        while self.clock() < end:
+          if gone.done() and not stopping:   # 그만 듣는다. 못 받은 개수까지 받고 끝낸다
+            stopping, end = True, self.clock() + 3
+            await self.board.send(STREAM, b'\1')
+          with suppress(asyncio.TimeoutError, TimeoutError):
+            got = await asyncio.wait_for(queue.get(), .5)
+            writer.write((json.dumps(got) + '\n').encode())
+            await writer.drain()
+            if isinstance(got, dict):
+              return
+      finally:
+        self.listening, self.streaming = None, None   # 다음 watch가 평소 방식으로 되돌린다
+        gone.cancel()
+        with suppress(Exception):
+          await self.board.send(STREAM, b'\1')
+      return
+    writer.write((json.dumps({'status': 'failed', 'message': why}, ensure_ascii=False) + '\n').encode())
+    await writer.drain()
+
   # ── 같은 콤마의 다른 프로그램이 명령을 넣는 곳 ──
   async def client(self, reader, writer):
     """한 줄 JSON. {"command", "id", "cloud": true}는 릴레이가 넘긴 앱 명령, cloud가 없으면 이 콤마의 근접 잠금이며 잠금·해제만 받고 결과를 돌려준다."""
@@ -1495,6 +1546,9 @@ class Remote:
             answer = {'status': status, 'message': message}
           writer.write((json.dumps(answer, ensure_ascii=False) + '\n').encode())
           await writer.drain()
+          return
+        elif m['ask'] == 'listen':   # 콤마 터미널의 b1_capture만 부른다. 듣기만 한다
+          await self.listen(reader, writer)
           return
         elif m['ask'] == 'bench':   # 콤마 터미널의 b1_bench만 부른다. 당근웹에는 이 길을 내지 않는다(로그인이 없다)
           status, message = await self.begin(self.bench(m['name'])) if m.get('name') in (*BENCH, BENCH_LONG, *BENCH_MOVES, *BENCH_COMFORT) else \

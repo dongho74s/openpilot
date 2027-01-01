@@ -1289,7 +1289,7 @@ def test_remote_start_opens_after_stop_too(tmp_path):
 def test_trunk_is_not_sent_to_a_board_that_does_not_know_it(tmp_path, name):
   r, sent = trail(tmp_path)
   status, message = asyncio.run(r.bench(name))
-  assert status == 'failed' and 'rx26' in message and sent == []
+  assert status == 'failed' and 'rx27' in message and sent == []
 
 
 def test_bench_comfort_goes_the_way_of_the_app(tmp_path):
