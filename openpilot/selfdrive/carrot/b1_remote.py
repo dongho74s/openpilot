@@ -71,8 +71,8 @@ BENCH = {'lock': 'DOOR_LOCK', 'unlock': 'DOOR_UNLOCK', 'start': 'VEHICLE_START',
 # 시동 요청을 4초 동안 이어 보내는 시험(rx22부터). 0.2초만 보낸 start에는 차가 반응하지 않았다(2027-01-01 실차).
 # 앱에는 아직 열지 않는다. 앱의 시동은 짧은 요청이라, 이것이 되면 그쪽부터 고친다.
 BENCH_LONG, BENCH_LONG_CODE, BENCH_LONG_RX = 'start_long', 5, 22
-# 트렁크 요청은 rx22까지의 보드에 없다(0x7E가 1~5만 받는다). 새 보드가 0x7E 6·7로 받게 되면 이 번호를 맞춘다.
-BENCH_TRUNK_RX = 23
+# 트렁크 요청은 rx23까지의 보드에 없다(0x7E가 1~5만 받는다). 새 보드가 0x7E 6·7로 받게 되면 이 번호를 맞춘다.
+BENCH_TRUNK_RX = 24
 # 동글로 하는 시험: (명령, 붙잡는 시간). 값은 트래버스에서 확인한 것이라 이 차에서는 다른 것이 움직일 수 있어 짧게만 붙잡는다.
 BENCH_MOVES = {'horn': ('PANIC', .6), 'window_open': ('WINDOW_OPEN', 1.5), 'window_close': ('WINDOW_CLOSE', 1.5),
                'roof_open': ('SUNROOF_OPEN', 1.5), 'roof_close': ('SUNROOF_CLOSE', 1.5), 'roof_tilt': ('SUNROOF_TILT', 1.5)}
@@ -1021,16 +1021,16 @@ class Remote:
       await self.board.send(OP_COMFORT, bytes([BENCH_OP, code]))
     except Exception:
       raise Unknown('보드와 연결이 끊겨 결과를 모릅니다. 차 상태를 확인하세요') from None
-    end = time.monotonic() + (30 if long else 15)   # 길게 보내는 시동은 4초 보내고 15초까지 반응을 본다
+    end = time.monotonic() + (30 if long else 20)   # 길게 보내는 시동은 4초 보내고 15초까지 반응을 본다. 자는 차는 rx23이 12초까지 깨운다
     while f'] {tag} ' not in (text := await self.text(max(.01, end - time.monotonic()), sent=True)):
-      if text.startswith('[diag] '):   # 요청을 보낸 뒤 차가 알린 것(rx22부터)
+      if text.startswith('[diag] '):   # 차가 어떻게 깼고(rx23부터) 요청 뒤 무엇을 알렸는지(rx22부터)
         self.diag = text[7:]
       if 'BENCH REFUSED' in text or 'REFUSED not_armed' in text:
         raise NotSent('보드가 거절해 보내지 않았습니다')
     return text, tag, done
 
   async def drive_frame(self, command):
-    """앱·근접에서 온 트레일블레이저 명령. 실차 확인된 프레임으로 보낸다(잠금·해제 2026-12-27, 나머지는 b1_bench에서 확인한 것만). 자는 차는 깨우지 않으므로, 차가 깨어 있을 때만 보드가 받는다."""
+    """앱·근접에서 온 트레일블레이저 명령. 실차 확인된 프레임으로 보낸다(잠금·해제 2026-12-27, 나머지는 b1_bench에서 확인한 것만). 자는 차는 보드가 깨운다(잠금·해제만, rx23부터 12초까지)."""
     if self.board_lock.locked() and not self.waking and not self.turning:
       raise NotSent('다른 명령을 하는 중이라 보내지 않았습니다')
     async with self.board_lock:
@@ -1118,7 +1118,7 @@ class Remote:
     if f'] {tag} OK ' in text:
       return 'done', done + told
     if f'] {tag} REFUSED' in text:
-      raise NotSent(reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다')
+      raise NotSent((reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다') + told)
     if f'] {tag} NO_REACTION' in text:
       raise Unknown('신호는 나갔지만 차가 반응했다는 신호가 없습니다. 차를 직접 보세요' + told)
     raise Unknown('차에 전달됐는지 확인하지 못했습니다. 차를 직접 보세요')
