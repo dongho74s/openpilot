@@ -9,9 +9,11 @@ try:
   from hlv import cluster_ar_draw as AR_DRAW
   from hlv.cluster_ar_draw import ArDrawMixin, ArView, Canvas
   from hlv.cluster_config import CLUSTER_DISPLAY_MODE_LAYOUT3
+  from hlv import cluster_ffsd_draw as FFSD_DRAW
   from hlv.cluster_ffsd_draw import FfsdDrawMixin
   from hlv.cluster_layout2_draw import Layout2DrawMixin
   from hlv.cluster_layout3_draw import Layout3DrawMixin
+  from hlv import cluster_reverse_draw as REVERSE_DRAW
   from hlv.cluster_reverse_draw import ReverseDrawMixin
   from hlv.cluster_road_draw import RoadDrawMixin
   from hlv.cluster_sport_draw import SportDrawMixin
@@ -22,9 +24,11 @@ except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster.hlv import cluster_ar_draw as AR_DRAW
   from openpilot.selfdrive.carrot.cluster.hlv.cluster_ar_draw import ArDrawMixin, ArView, Canvas
   from openpilot.selfdrive.carrot.cluster.hlv.cluster_config import CLUSTER_DISPLAY_MODE_LAYOUT3
+  from openpilot.selfdrive.carrot.cluster.hlv import cluster_ffsd_draw as FFSD_DRAW
   from openpilot.selfdrive.carrot.cluster.hlv.cluster_ffsd_draw import FfsdDrawMixin
   from openpilot.selfdrive.carrot.cluster.hlv.cluster_layout2_draw import Layout2DrawMixin
   from openpilot.selfdrive.carrot.cluster.hlv.cluster_layout3_draw import Layout3DrawMixin
+  from openpilot.selfdrive.carrot.cluster.hlv import cluster_reverse_draw as REVERSE_DRAW
   from openpilot.selfdrive.carrot.cluster.hlv.cluster_reverse_draw import ReverseDrawMixin
   from openpilot.selfdrive.carrot.cluster.hlv.cluster_road_draw import RoadDrawMixin
   from openpilot.selfdrive.carrot.cluster.hlv.cluster_sport_draw import SportDrawMixin
@@ -32,6 +36,12 @@ except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster.hlv.road_video import CommaPicture, open_video
 
 AR.open_video = open_video
+# our own car: its model is made by web/tools/gen_ego_trailblazer.py
+FFSD_DRAW.EGO.MESHES["trailblazer"] = FFSD_DRAW.EGO.PRETTY / "ego_trailblazer_mesh.bin"
+FFSD_DRAW.TAIL_LEVEL["trailblazer"] = 0.5
+TRAILBLAZER = REVERSE_DRAW.RV.TopCar("ego_top_trailblazer.png", 4.41, 0.91, 2.64, 0.92, 16.3)      # as in our cluster_reverse.py
+TOP_CAR = REVERSE_DRAW.RV.top_car
+REVERSE_DRAW.RV.top_car = lambda state: TRAILBLAZER if state.ego_model == "trailblazer" else TOP_CAR(state)
 ROUTE_AHEAD = AR_DRAW.MAP.route_ahead
 
 
@@ -64,6 +74,14 @@ class HlvView(WindowDrawMixin, ReverseDrawMixin, SportDrawMixin, ArDrawMixin, Ff
     self.set_ar_mode(camera)
     self.__dict__["cluster_screen"] = self.host.__dict__.get("cluster_screen")
     self._draw_layout3(state)
+
+  def _l2_ego_lamp_levels(self, state, view, tail_level=None) -> tuple[float, ...]:
+    """A Trailblazer's turn signals are amber lamps of their own, as the Elantra's are, and it brakes beside them."""
+    levels = super()._l2_ego_lamp_levels(state, view, tail_level)
+    if state.ego_model != "trailblazer" or not tail_level:
+      return levels
+    stop, tail = levels[1], tail_level if self._l2_exterior_lamps(state) >= 1 else 0.0
+    return stop, stop, stop, tail, float(state.gear_text == "R"), *view.ego_turns
 
   def _draw_cluster_screen(self, state, screen, view) -> None:
     """The welcome and the drive summary are the ones of layout 3."""

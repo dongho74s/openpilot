@@ -485,7 +485,7 @@ export async function loadPrettyAssets(target, base = PRETTY_ASSETS) {
       return { car, left, right, brake, spoilerNoo };
     } catch (_) { return null; }
   })();
-  const fromAbove = loadImage(doc, `${base}reverse_car.png`).catch(() => null);      // for reversing; a plain body without it
+  const fromAbove = loadImage(doc, `${base}reverse_car.png?v=2`).catch(() => null);      // for reversing; a plain body without it
   await font;
   const sprites = new Sprites(doc, meta, body, lamp);
   sprites.icons = await icons;

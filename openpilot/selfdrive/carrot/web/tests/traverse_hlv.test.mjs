@@ -103,3 +103,21 @@ test("the light is shown with its seconds also where the next turn is far", () =
   const { view } = drive(3, { v: 0, lead: AHEAD, plan: { trafficState: 1 }, light: { lamp: "red", remain: 7, left: 7, distance: 500, source: "navdy" } });
   assert.ok(view.road.signal.lit[0] > 0.9 && view.road.signal.secondsShow > 0.9 && view.road.signal.seconds >= 6);
 });
+
+test("a Trailblazer is drawn by its own model, with lamps like the Elantra's", async () => {
+  const { askCar } = await import("../src/features/drive/contents/traverse_hlv_comma/adapter.js");
+  const { Road3d } = await import("../src/features/drive/contents/traverse_hlv/ffsd_road3d.js"), { egoState } = await import("../src/features/drive/contents/traverse_hlv/pretty_ego.js");
+  const { readMesh } = await import("../src/features/drive/contents/traverse_hlv/ffsd_mesh.js");
+  const own = (state) => Road3d.prototype.own.call({ want: (name) => name }, state), st = new LiveState(), says = (CarName) => async () => ({ ok: true, json: async () => ({ values: { CarName } }) });
+  assert.equal(st.egoModel, undefined);
+  await askCar(async () => { throw new Error("no answer"); });       // it is asked again then
+  st.egoModelTold = "generic"; assert.equal(st.egoModel, "generic"); assert.equal(own({ model: "elantra" }), "ego_elantra"); assert.equal(own({ model: "generic" }), null);
+  await askCar(says("CHEVROLET_TRAILBLAZER_CC"));
+  st.onCarState({ vEgo: 0, gearShifter: "reverse", leftBlinker: true, canValid: true }, 5); st.rx.raw = 5;
+  assert.equal(own(egoState(st, 5)), "ego_trailblazer"); assert.equal(egoState(st, 5).left, true);
+  st.egoModel = "traverse"; assert.equal(st.egoModel, "traverse"); assert.equal(own({ model: "traverse" }), "ego_traverse");
+  const file = readFileSync(new URL("../assets/pretty/ego_trailblazer_mesh.bin", import.meta.url)), mesh = readMesh(file.buffer.slice(file.byteOffset, file.byteOffset + file.length));
+  assert.equal(mesh.wheels.length, 3); assert.ok(Math.abs(mesh.length - 4.43) < 0.02); assert.ok(mesh.body.index.length / 3 < 16000);
+  assert.deepEqual(Object.keys(mesh.lamps).sort(), ["brake", "head", "left", "reverse", "right", "tail", "turnLeft", "turnRight"]);
+  for (const [l, r] of [["left", "right"], ["turnLeft", "turnRight"]]) assert.ok(mesh.lamps[l][1] > 0.4 && mesh.lamps[r][1] < -0.4);
+});
