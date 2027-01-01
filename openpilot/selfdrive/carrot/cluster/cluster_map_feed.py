@@ -1,6 +1,7 @@
 """The road map's feed (cluster_map_draw.RoadFeed): the tiles around the car, its position and the way on, and their reading.
 
-Hyuk's tools/jetlink/hud_map.py as it is, where the comma hands these messages to a Jetson. Here both ends are on the comma.
+Hyuk's tools/jetlink/hud_map.py, where the comma hands these messages to a Jetson. Here both ends are on the comma. Ours is
+that the way outlasts short gaps (_way): one late route message or position took the line off the map for 2 s or more.
 """
 from collections import deque
 import math
@@ -15,6 +16,7 @@ ZOOM = 15  # the only one in the file, 970 m wide in Korea
 MAX_TILE = 4 << 20
 AGAIN_S = 2.  # the way, and one of the tiles
 BEHIND_M, AHEAD_M = 60., 1500.
+WAY_HOLD_S, BLIND_HOLD_S = 10., 30.  # the last way stays: without its message or beside it; without a position (cluster_map.HOLD_S)
 SERVICES = ('carrotMan', 'gpsLocation', 'gpsLocationExternal', 'navRoute')
 
 
@@ -31,6 +33,7 @@ class MapSource:
     self.archive, self.archive_file, self.open_at = None, None, 0.
     self.sent, self.told, self.again_at, self.turn = set(), None, 0., 0
     self.route_id, self.tracker, self.way_at = 0, None, 0.
+    self.part, self.part_at = b'', -math.inf  # the last one that was found
     self.stopped = threading.Event()
     self.thread = threading.Thread(target=self._run, name='hud-map', daemon=True)
     if start:
@@ -119,7 +122,7 @@ class MapSource:
     route = sm['navRoute']
     route_id = (route.carrotRouteId if sm.valid['navRoute'] and fresh(sm.recv_time['navRoute'], now, ROUTE_MAX_AGE)
                 and 2 <= len(route.coordinates) <= route_point_limit(route.navigationSource) else 0)
-    if route_id != self.route_id:
+    if route_id and route_id != self.route_id:  # without one the old way goes on for WAY_HOLD_S
       points = route_coordinates(route) if route_id else None
       self.tracker = RouteTracker(points) if points is not None and np.isfinite(points).all() else None
       self.route_id, self.way_at = route_id, 0.
@@ -127,14 +130,23 @@ class MapSource:
       return
     self.way_at = now + AGAIN_S
     part = b''
-    if self.tracker is not None and position is not None:
-      if self.tracker.update_pose(position.longitude, position.latitude) is None:
-        self.tracker.progress = -math.inf  # away from the route: when it is back, it may be at any place of it
-      else:
+    if self.tracker is not None and position is not None and route_id:
+      here = position.longitude, position.latitude
+      on_it = self.tracker.update_pose(*here) is not None
+      if not on_it:
+        self.tracker.progress = -math.inf  # it may be at any place of it: one position too far ahead must not hide it
+        on_it = self.tracker.update_pose(*here) is not None
+      if on_it:
         ends = self.tracker.progress - BEHIND_M, self.tracker.progress + AHEAD_M
         first, last = np.searchsorted(self.tracker.distance, ends)
         part = self.tracker.route[max(0, first - 1):last + 1].astype('<f8').tobytes()
-    self.ready.append(WAY + part)
+    if part:
+      self.part, self.part_at = part, now
+    elif now - self.part_at >= (BLIND_HOLD_S if route_id and position is None else WAY_HOLD_S):
+      self.part = b''
+      if not route_id:
+        self.route_id, self.tracker = 0, None
+    self.ready.append(WAY + self.part)
 
   def close(self):
     self.stopped.set()

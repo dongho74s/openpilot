@@ -6,6 +6,7 @@ from __future__ import annotations
 
 try:
   from hlv import cluster_ar as AR
+  from hlv import cluster_ar_draw as AR_DRAW
   from hlv.cluster_ar_draw import ArDrawMixin, ArView, Canvas
   from hlv.cluster_config import CLUSTER_DISPLAY_MODE_LAYOUT3
   from hlv.cluster_ffsd_draw import FfsdDrawMixin
@@ -18,6 +19,7 @@ try:
   from hlv.road_video import CommaPicture, open_video
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster.hlv import cluster_ar as AR
+  from openpilot.selfdrive.carrot.cluster.hlv import cluster_ar_draw as AR_DRAW
   from openpilot.selfdrive.carrot.cluster.hlv.cluster_ar_draw import ArDrawMixin, ArView, Canvas
   from openpilot.selfdrive.carrot.cluster.hlv.cluster_config import CLUSTER_DISPLAY_MODE_LAYOUT3
   from openpilot.selfdrive.carrot.cluster.hlv.cluster_ffsd_draw import FfsdDrawMixin
@@ -30,6 +32,12 @@ except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster.hlv.road_video import CommaPicture, open_video
 
 AR.open_video = open_video
+ROUTE_AHEAD = AR_DRAW.MAP.route_ahead
+
+
+def set_map_route(color, steady) -> None:
+  """The route on the map as in our own modes (our cluster_map's), set from here because the copied files stay as they are."""
+  AR_DRAW.MAP_ROUTE, AR_DRAW.MAP.route_ahead = color, steady(ROUTE_AHEAD)
 
 
 class FadingCanvas(Canvas):

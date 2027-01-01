@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import time
 
 import numpy as np
 
@@ -14,6 +15,8 @@ TILES = 1 << 15
 STEP_M = 22.0            # a road's points are at most this far apart, so that it can fade along its length
 HOLD_S = 30.0            # without a position (a tunnel) the car goes on by its speed and yaw rate for so long
 JUMP_M = 60.0
+OFF_M, OFF_HELD_M, OFF_HOLD_S = 40.0, 120.0, 10.0   # a route this near is the car's; one it was on stays further away for so long
+ROUTE_COLOR = (204, 255, 0)     # fluorescent yellow-green: blue was hard to see (2027-01-01)
 # (width px, brightness) at the car; the ways through parks and yards are left out
 ROADS = {"trunk": (8.0, 140), "primary": (7.0, 135), "secondary": (6.0, 120), "tertiary": (4.6, 100),
          "residential": (2.6, 62), "unclassified": (2.6, 62), "living_street": (2.2, 50)}
@@ -165,7 +168,7 @@ class CarOnMap:
     return away[:, 0] * s - away[:, 1] * c, away[:, 0] * c + away[:, 1] * s
 
 
-def route_ahead(car: CarOnMap, route: np.ndarray, end_m: float = 620.0, off_m: float = 40.0) -> np.ndarray | None:
+def route_ahead(car: CarOnMap, route: np.ndarray, end_m: float = 620.0, off_m: float = OFF_M) -> np.ndarray | None:
   """(ahead, right) every 3 m from the car on along its route, its corners round; None when the car is not on it."""
   if len(route) < 2:
     return None
@@ -188,3 +191,19 @@ def route_ahead(car: CarOnMap, route: np.ndarray, end_m: float = 620.0, off_m: f
   weight /= weight.sum()
   wide = np.pad(line, ((3, 3), (0, 0)), mode="edge")
   return np.stack([np.convolve(wide[:, k], weight, "valid") for k in (0, 1)], axis=1)
+
+
+class SteadyRoute:
+  """route_ahead that does not blink: a position that is off for a moment (high buildings, a wide road) does not take the line away."""
+
+  def __init__(self, find=route_ahead) -> None:
+    self.find, self.on_it = find, -math.inf
+
+  def __call__(self, car, route: np.ndarray, now: float | None = None) -> np.ndarray | None:
+    now = time.monotonic() if now is None else now
+    line = self.find(car, route, off_m=OFF_M)
+    if line is not None:
+      self.on_it = now
+    elif now - self.on_it < OFF_HOLD_S:
+      line = self.find(car, route, off_m=OFF_HELD_M)
+    return line

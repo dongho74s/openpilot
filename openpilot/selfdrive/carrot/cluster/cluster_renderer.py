@@ -1602,9 +1602,12 @@ class ClusterUiRenderer(ScreensDrawMixin, ReverseDrawMixin, ArDrawMixin, Layout3
         view = self.__dict__.get("_hlv_view")
         if view is None:
             try:
-                from hlv.view import HlvView
+                from cluster_map import ROUTE_COLOR, SteadyRoute
+                from hlv.view import HlvView, set_map_route
             except ModuleNotFoundError:
-                from openpilot.selfdrive.carrot.cluster.hlv.view import HlvView
+                from openpilot.selfdrive.carrot.cluster.cluster_map import ROUTE_COLOR, SteadyRoute
+                from openpilot.selfdrive.carrot.cluster.hlv.view import HlvView, set_map_route
+            set_map_route(ROUTE_COLOR, SteadyRoute)
             view = self.__dict__["_hlv_view"] = HlvView(self)
         view.draw(state, camera=self.screen_mode == CLUSTER_SCREEN_MODE_HLV_AR)
 

@@ -29,7 +29,7 @@ MAP_EYE_M = 170.0                  # the map is seen from this far behind the ca
 MAP_ROAD = (206, 216, 232)
 # On this panel in daylight cluster_map's roads were too faint and thin (seen in the car 2026-12-27): times, plus
 ROAD_LIGHT, ROAD_WIDTH = (1.1, 0.19), (1.25, 0.7)
-MAP_ROUTE = (92, 170, 255)
+MAP_ROUTE = MAP.ROUTE_COLOR
 NO_ROUTE = np.empty((0, 2))
 
 
@@ -189,8 +189,7 @@ def map_roads(c: Canvas, car: MAP.CarOnMap, roads: MAP.Roads) -> None:
   c.strips(grid, paint, first)
 
 
-def map_route(c: Canvas, car: MAP.CarOnMap, route: np.ndarray) -> None:
-  line = MAP.route_ahead(car, route)
+def map_route(c: Canvas, line: np.ndarray | None) -> None:
   if line is None:
     return
   points, size, seen = on_map(line[:, 0], line[:, 1])
@@ -266,6 +265,7 @@ class RoadMapView:
 
   def __init__(self, feed) -> None:
     self.feed, self.canvas, self.mark, self.car = feed, Canvas(), Canvas(), MAP.CarOnMap()
+    self.route = MAP.SteadyRoute()
     self.shown, self.last = 0.0, None
     self.laid = (-1.0, 0.0)     # when the roads were laid out, and how much of them showed
 
@@ -285,7 +285,7 @@ class RoadMapView:
     if now - self.laid[0] >= REDRAW_S or alpha != self.laid[1] or not self.canvas.again():
       map_roads(self.canvas, self.car, self.feed.map.roads)
       if now - self.feed.map.route_at < ROUTE_STALE_S:
-        map_route(self.canvas, self.car, self.feed.map.route)
+        map_route(self.canvas, self.route(self.car, self.feed.map.route, now))
       self.canvas.draw(alpha)
       self.laid = (now, alpha)
     radial(MAP_CX, MAP_CY, 40.0, 29.0, [(0.0, (*MAP_ROUTE, 120)), (1.0, (*MAP_ROUTE, 0))], 0.0, 360.0, alpha)

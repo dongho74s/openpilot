@@ -1348,9 +1348,9 @@ def test_the_right_column_shows_the_road_map_over_the_music(renderer_class):
     renderer.open(hidden=True)
     road, car, music = shown(playing)
     assert music == ("small",) and car.min(axis=2).max() > 230, "the car, and the song in one line"
-    assert (road[..., 2] - road[..., 0]).max() > 100, "the route in blue"
+    assert (road[..., 1] - road[..., 2]).max() > 100, "the route in fluorescent green"
     road, _, _ = shown(playing, route=False)
-    assert (road[..., 2] - road[..., 0]).max() < 60 and road.min(axis=2).max() > 60, "the road alone without guidance"
+    assert (road[..., 1] - road[..., 2]).max() < 60 and road.min(axis=2).max() > 60, "the road alone without guidance"
     assert shown(silent)[2] == ()
     assert shown(playing, known=False)[2] == ("large",)
     assert shown(playing, known=False, no_file=True)[2] == ("small",), "it says that the file is missing"
