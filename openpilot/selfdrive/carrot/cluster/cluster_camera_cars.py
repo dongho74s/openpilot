@@ -39,6 +39,8 @@ RIDES_MPS, RIDES_SHARE, RIDES_S = 5.0, 0.5, 2.0   # a "person" who came along wi
                                                  # of our speed for that long, rides a motorcycle
 SAME_BEARING = 0.03
 SAME_RANGE = 1.8              # an estimate up to this factor off is still the car already drawn
+LENGTHS = {"car": 4.8, "truck": 8.0}      # of who cannot be where another one of them is (people and motorcycles go between cars)
+SIDE_ROOM = 0.95              # so much of both half widths: they do stand close
 ID_OFFSET, WIDE_ID_OFFSET = 1000, 1_000_000
 WIDE_NEAR_M = 12.0            # nearer, a car both cameras see is drawn where the wide one has it whole
 # Standing in a car park the driving model reported a lead 14 m ahead in the middle, where there was none: it meant
@@ -75,6 +77,33 @@ def _same(forward: float, lateral: float, kind: str, other_forward: float, other
   a, b = forward + CAMERA_TO_RADAR_M, other_forward + CAMERA_TO_RADAR_M
   apart = abs(lateral / a - other_lateral / b)
   return apart < max(SAME_BEARING, 0.6 * KINDS[kind] / min(a, b)) and 1 / SAME_RANGE < a / b < SAME_RANGE
+
+
+def _into(one: CameraObject, other: CameraObject) -> bool:
+  """Whether the two would stand in one another (forward_m is the rear)."""
+  if one.kind not in LENGTHS or other.kind not in LENGTHS:
+    return False
+  near, far = (one, other) if one.forward_m <= other.forward_m else (other, one)
+  return far.forward_m - near.forward_m < LENGTHS[near.kind] and abs(one.lateral_m - other.lateral_m) < SIDE_ROOM * (one.width_m + other.width_m) / 2
+
+
+def _apart(cars: list[CameraObject], vehicles) -> list[CameraObject]:
+  """Places are some metres off: of two cars that would stand in one another the farther one is put behind the other, in
+  the direction in which the camera sees it. Where that is too far off to be true it is not drawn."""
+  there = [CameraObject(0, v.longitudinal_m, v.lateral_m, KINDS["car"], "car") for v in vehicles
+           if v.longitudinal_m > 0.5 and not (v.source.startswith("modelV2") and v.probability < 0.5)]
+  out = {}
+  for car in sorted(cars, key=lambda c: c.forward_m):
+    placed = car
+    for other in sorted(there, key=lambda c: c.forward_m):
+      if _into(placed, other):
+        forward = other.forward_m + LENGTHS[other.kind] + 0.1
+        placed = replace(placed, forward_m=forward, lateral_m=car.lateral_m * (forward + CAMERA_TO_RADAR_M) / (car.forward_m + CAMERA_TO_RADAR_M))
+    if placed.forward_m + CAMERA_TO_RADAR_M < SAME_RANGE * (car.forward_m + CAMERA_TO_RADAR_M) + 1 and abs(placed.lateral_m) < MAX_LATERAL_M and \
+       not any(_into(placed, other) for other in there):
+      there.append(placed)
+      out[placed.object_id] = placed
+  return [out[c.object_id] for c in cars if c.object_id in out]
 
 
 def _already_drawn(forward: float, lateral: float, kind: str, vehicles) -> bool:
@@ -157,8 +186,11 @@ class CameraCars:
       if any(_same(forward, lateral, track.kind, o.forward_m, o.lateral_m) for o in out):
         continue   # the other camera's
       oncoming = track.sightings >= ONCOMING_SIGHTINGS and ego_mps + track.forward_v < -ONCOMING_MPS
-      out.append(CameraObject((WIDE_ID_OFFSET if camera == "wide" else ID_OFFSET) + key, forward, lateral, KINDS[track.kind], track.kind, oncoming, True))
-    return tuple(out), vehicles
+      one = CameraObject((WIDE_ID_OFFSET if camera == "wide" else ID_OFFSET) + key, forward, lateral, KINDS[track.kind], track.kind, oncoming, True)
+      if any((o.object_id >= WIDE_ID_OFFSET) != (camera == "wide") and _into(one, o) for o in out):
+        continue   # the other camera's as well, placed a little beside it
+      out.append(one)
+    return tuple(_apart(out, vehicles)), vehicles
 
   def speed(self, object_id: int) -> tuple[float, float]:
     """How fast the car around() gave under that number goes away from us and to the right (m/s)."""

@@ -10,7 +10,7 @@ CLUSTER = Path(__file__).resolve().parents[1] / "cluster"
 sys.path.insert(0, str(CLUSTER))
 
 import cluster_layout2 as L2
-from cluster_camera_cars import CameraCars, KEEP_NS
+from cluster_camera_cars import CameraCars, KEEP_NS, _into
 from cluster_models import DetectedVehicle
 from cluster_scene import detected_vehicles_with_camera_kinds
 from openpilot.selfdrive.carrot.tests.test_cluster_layout2 import base_state
@@ -264,3 +264,29 @@ def test_a_person_at_a_fast_leads_place_rides():
     assert detected_vehicles_with_shadow_kinds((lead,), seen)[0].kind == kind
     state = base_state(speed_kph=40.0, detected_vehicles=(lead,), radar_points=(), camera_objects=(), vehicle_class_detections=seen)
     assert {c.kind for c in L2.car_candidates(state)} == {kind}
+
+
+def test_no_car_stands_in_another():
+  both = shown((), (8.0, -4.4), (8.3, -3.0))                # the photo of 2027-01-01, 17:04
+  assert len(both) == 2 and not _into(*both)
+  near, far = sorted(both, key=lambda o: o.forward_m)
+  assert near.forward_m == pytest.approx(8.0) and far.lateral_m / (far.forward_m + 1.52) == pytest.approx(-3.0 / 9.82)
+  aside = shown((), (8.0, -3.4), (8.3, 3.4), (20.0, -3.4))
+  assert sorted(round(o.forward_m, 1) for o in aside) == [8.0, 8.3, 20.0], "the others stay where they are"
+  beside_lead = shown((lead(3.9),), (4.5, 1.5))
+  assert all(not _into(o, lead_car) for o in beside_lead for lead_car in shown((), (3.9, 0.0)))
+
+
+def test_people_and_motorcycles_go_between_cars():
+  cars = CameraCars()
+  for t in (10, 10.5):
+    out = cars.update(record(t, (1, "car", 10, -3.4), (2, "moto", 10.5, -2.0), (3, "ped", 11, -5.2)), int(t * S), 0.0)
+  assert sorted(o.kind for o in out) == ["car", "moto", "ped"]
+
+
+def test_one_car_placed_twice_by_two_cameras_is_one():
+  cars = CameraCars()
+  for i, t in enumerate((10, 10.5, 11, 11.5)):
+    one = record(t, (1, "car", 9.0 if i % 2 else 7.5, -4.6 if i % 2 else -3.1))
+    out = cars.update({**one, "camera": "wide" if i % 2 else "road", "both_cameras": True}, int(t * S), 0.0)
+  assert len(out) == 1
