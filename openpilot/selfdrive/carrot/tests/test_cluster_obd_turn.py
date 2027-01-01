@@ -16,7 +16,6 @@ from cluster_simulator import ClusterSimulator
 from openpilot.selfdrive.carrot import b1_alerts as b1
 from openpilot.selfdrive.carrot import obd_control as oc
 
-BOARD_HAZARD_WRITES = b1.HUD_HAZARD
 OBD_CONTROL_WRITES = oc.STATUS_PATH   # the real path: conftest.py moves it aside during a test
 
 
@@ -135,14 +134,26 @@ def test_the_flashing_side_counts_as_that_turn_signal_on():
 
 
 # --- the board's hazards while reversing ------------------------------------------------------------------------------
+class HazardTold:
+  """What the HUD reads. Nothing in this branch writes it: b1_alerts has no reversing hazards here, so the HUD never shows any."""
+  def __init__(self, path):
+    self.path, self.since, self.at = path, None, -1e9
+
+  def update(self, t, since):
+    if since == self.since and (since is None or t - self.at < 0.4):
+      return
+    self.since, self.at = since, t
+    Path(self.path).write_text(json.dumps({"mono": t, "since": since}))
+
+
 def base():
   return replace(ClusterSimulator().update(SimulatorInput(), 0.05), left_signal=False, right_signal=False)
 
 
 def test_the_boards_hazards_are_drawn_in_its_rhythm(tmp_path):
-  assert ct.BOARD_HAZARD_PATH == BOARD_HAZARD_WRITES and ct.BOARD_HAZARD_MAX_AGE_S * 1000 == b1.SIGNAL_TTL_MS
+  assert ct.BOARD_HAZARD_MAX_AGE_S * 1000 == b1.SIGNAL_TTL_MS
   c, path = Clock(), str(tmp_path / "b1-hazard.json")
-  told, r, f = b1.HazardTold(path), ct.BoardHazardReader(path, lambda: c.mono), TurnFlasher()
+  told, r, f = HazardTold(path), ct.BoardHazardReader(path, lambda: c.mono), TurnFlasher()
   assert r.read() == (None, False)   # no board
   start, seen = c.mono, []
   for i in range(400):
@@ -165,7 +176,7 @@ def test_hazards_nobody_renews_go_off(tmp_path):
   """b1_alerts gone, or the board out of reach: the board stops by itself after as long."""
   c, path = Clock(), str(tmp_path / "b1-hazard.json")
   r = ct.BoardHazardReader(path, lambda: c.mono)
-  b1.HazardTold(path).update(c.mono, c.mono)
+  HazardTold(path).update(c.mono, c.mono)
   assert r.read() == ("hazard", True)
   c.mono += ct.BOARD_HAZARD_MAX_AGE_S + 0.01
   assert r.read() == (None, False)
@@ -203,7 +214,7 @@ def test_a_jetson_is_told_the_rhythm_only_while_the_lamps_keep_it(tmp_path):
     c.mono += OBD_STATUS_READ_S
     return lamps.read(), lamps.rhythm()
   assert look() == ((None, False), None)
-  told = b1.HazardTold(hazard)
+  told = HazardTold(hazard)
   told.update(c.mono, c.mono)
   (side, lit), rhythm = look()
   assert (side, lit) == ("hazard", True) and rhythm == (told.since, ct.HAZARD_BEAT_S, ct.HAZARD_ON_S, ct.HAZARD_BEAT_S)
@@ -221,7 +232,7 @@ def test_a_jetson_is_told_the_rhythm_only_while_the_lamps_keep_it(tmp_path):
 def test_no_rhythm_of_hazards_nobody_renews(tmp_path):
   c, lamps = Clock(), ct.TurnLamps()
   lamps.obd, lamps.board = reader(tmp_path)[0], ct.BoardHazardReader(str(tmp_path / "b1-hazard.json"), lambda: c.mono)
-  b1.HazardTold(lamps.board.path).update(c.mono, c.mono)
+  HazardTold(lamps.board.path).update(c.mono, c.mono)
   assert lamps.read() == ("hazard", True) and lamps.rhythm() is not None
   c.mono += ct.BOARD_HAZARD_MAX_AGE_S + 0.01
   assert lamps.read() == (None, False)
