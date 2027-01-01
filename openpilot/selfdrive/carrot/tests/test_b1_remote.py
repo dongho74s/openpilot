@@ -1279,10 +1279,40 @@ def test_remote_start_opens_after_stop_too(tmp_path):
   assert r.confirm('stop')[0] == 'done' and r.allowed('VEHICLE_START') and r.allowed('VEHICLE_STOP')
   assert not r.can_wake()                                                                 # 깨우기에는 쓰지 않는다
   del sent[:]
-  assert asyncio.run(r.outcome('VEHICLE_START'))[0] == 'done'
-  assert sent == [(b1.CAR, b'\x80'), (b1.OP_COMFORT, bytes([0x7E, 3]))]
   r.onroad = True
-  assert asyncio.run(r.outcome('VEHICLE_START'))[0] == 'failed' and len(sent) == 2
+  assert asyncio.run(r.outcome('VEHICLE_START'))[0] == 'failed' and sent == []
+
+
+LOCKS, STARTS = '[tx] LOCK OK bcm=yes id=0x1024E097', '[tx] RSON OK bcm=yes id=0x1024E097'
+SILENT = '[tx] LOCK NO_REACTION id=0x1024E097'
+
+
+@pytest.mark.parametrize('lock, start, locked, status, words, codes', [
+  (LOCKS, STARTS, False, 'done', '걸었', [1, 3]),
+  (SILENT, STARTS, True, 'done', '걸었', [1, 3]),                                # 이미 잠긴 차
+  (SILENT, STARTS, False, 'failed', '잠겼는지', [1]),
+  (SILENT, STARTS, None, 'failed', '잠겼는지', [1]),
+  ('[tx] LOCK ABORTED reason=request_no_ack', STARTS, True, 'failed', '잠겼는지', [1]),
+  ('[tx] LOCK REFUSED moving id=0x1024E097', STARTS, True, 'failed', '', [1]),
+  (LOCKS, '[tx] RSON REFUSED door_open id=0x1024E097', False, 'failed', '문이 열려 있어 보내지 않았습니다 (문은 잠갔습니다)', [1, 3]),
+  (LOCKS, '[tx] RSON NO_REACTION id=0x1024E097', False, 'unknown', '(문은 잠갔습니다)', [1, 3])])
+def test_app_start_locks_the_doors_first(tmp_path, lock, start, locked, status, words, codes):
+  r, sent = trail(tmp_path)
+  for command in ('VEHICLE_START', 'VEHICLE_STOP'):
+    r.verified.add('CHEVROLET_TRAILBLAZER', command)
+  slept = []
+
+  async def send(op, body=b''):
+    sent.append(body[-1])
+    r.reply(op, 0, '[tx] ARMED 15s' if op == b1.CAR else {1: lock, 3: start}[body[1]])
+
+  async def sleep(seconds):
+    slept.append((seconds, list(sent)))
+  r.board.send, r.sleep, r.locked = send, sleep, lambda: locked
+  told = asyncio.run(r.outcome('VEHICLE_START'))
+  assert told[0] == status and words in told[1]
+  assert [c for c in sent if c != 0x80] == codes
+  assert codes == [1] or (b1.LOCK_TO_START_S, [0x80, 1]) in slept                 # 보드가 쉬는 3초를 넘긴 뒤에 시동을 보낸다
 
 
 @pytest.mark.parametrize('name', ['trunk_open', 'trunk_close'])

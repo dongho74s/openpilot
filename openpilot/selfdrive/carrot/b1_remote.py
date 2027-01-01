@@ -114,6 +114,7 @@ REAR_AGAIN_S = 0.3   # 후진하는 동안 값이 그대로여도 이만큼마�
 DRIVE_READ_S = 10    # 시동이 켜진 동안 보드의 값을 한 번에 읽는 사이. 실시간으로 오는 것은 로그에만 남긴다
 LOG = 'log'          # 실시간으로 받되 주행 로그에만 남기는 중(streaming의 값)
 FORCED_S = 3         # 잠긴 채 문이 열리고 이만큼 지나도 잠겨 있으면 알린다. 안에서 열면 그 사이에 잠금이 풀린다
+LOCK_TO_START_S = 3.5   # 보드는 차량 명령 뒤 3초 동안 다음 것을 받지 않는다
 WAKE_LIMIT_S = 55   # 자던 동글에 붙기까지. 서버는 90초 안에 결과가 없으면 '모름'으로 알린다
 # 이름: (ID, 자리, 배율, 더하기, 무효 표시). ID는 우선순위와 보낸 모듈을 뺀 29비트 가운데 부분이다. 맥 앱 CarStatus와 같은 자리.
 FIELDS = {
@@ -1046,12 +1047,26 @@ class Remote:
       raise NotSent('다른 명령을 하는 중이라 보내지 않았습니다')
     async with self.board_lock:
       await self.wait_board()
+      if command == 'VEHICLE_START':
+        await self.lock_first()
       text, tag, done = await self.frame_command(command)
+    also = ' (문은 잠갔습니다)' if command == 'VEHICLE_START' else ''
     if f'] {tag} OK ' in text:
       return done
     if f'] {tag} REFUSED' in text:
+      raise NotSent((reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다') + also)
+    raise Unknown('차가 받았다는 신호가 없습니다. 차 상태를 확인하세요' + also)
+
+  async def lock_first(self):
+    """원격시동 바로 앞의 문 잠금. 이 차는 리모컨처럼 잠근 바로 뒤의 시동 요청에 시동을 걸었다(2027-01-01 실차. 문을 푼 뒤의 요청은 듣지 않았다).
+    자는 차는 이 잠금이 깨운다. 잠기지 않았으면 시동을 걸지 않는다."""
+    self.asks('DOOR_LOCK', 'phone')
+    text, tag, _ = await self.frame_command('DOOR_LOCK')
+    if f'] {tag} REFUSED' in text:
       raise NotSent(reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다')
-    raise Unknown('차가 받았다는 신호가 없습니다. 차 상태를 확인하세요')
+    if f'] {tag} OK ' not in text and not (f'] {tag} NO_REACTION' in text and self.locked()):   # 이미 잠긴 차는 조용할 수 있다
+      raise NotSent('문이 잠겼는지 확인하지 못해 시동을 걸지 않았습니다')
+    await self.sleep(LOCK_TO_START_S)
 
   async def bench(self, name):
     """주차 시험 하나. (done | failed | unknown, 사람에게 보일 글). 한 번만 보내고 다시 보내지 않는다."""

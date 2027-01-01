@@ -6,6 +6,7 @@
 시동을 끄고:
   lock · unlock                         문 잠금 · 해제
   start · stop                          원격시동 · 끄기 (바깥에서만. 차고·지하에서는 하지 않는다)
+                                        start 바로 앞에 lock을 부른다. 잠근 바로 뒤라야 시동이 걸렸다(2027-01-01)
   start_long                            원격시동 요청을 4초 동안 이어 보내기 (보드 펌웨어 rx22부터. start가 안 들을 때)
   horn                                  경적 짧게 (OBD 동글)
   window_open · window_close            창문 1.5초 (OBD 동글)
