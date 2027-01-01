@@ -27,7 +27,8 @@ export class LiveState {
     this.turnSeen = [0, -99];             // [code, t] last 0x427 turn code >= 2
     this.dist = 0; this.lastT = null;
     this.maneuver = null;             // navInstructionCarrot: { raw, received, last, driven } (phone maneuver distance)
-    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, longitudinalPlan: -99, peripheralState: -99, vehicleClass: -99, trafficLight: -99 };
+    this.rx = { raw: -99, can: -99, model: -99, carrotMan: -99, carrotNavi: -99, longitudinalPlan: -99, peripheralState: -99, vehicleClass: -99, trafficLight: -99, around: -99 };
+    this.around = [];         // aroundCars: the cars the comma's own cameras see (server/features/around_cars.py)
     this.tl = null;  // Bluetooth/navdy traffic light {lamp, remain, distance, source, ageS} via /ws/viz
     this.vehicleClass = [];   // display-only kind shadow boxes {kind,cx,w,conf} (image fractions)
   }
@@ -154,9 +155,23 @@ export class LiveState {
       && Number.isFinite(d.cx) && Number.isFinite(d.w)) : [];
     this.rx.vehicleClass = t;
   }
-  // kind for a drawn car, or null when the shadow is stale/absent (draw a car)
-  kindFor(forward, lateral, t) {
-    return t - this.rx.vehicleClass <= 1.5 ? vehicleClassKind(this.vehicleClass, forward, lateral) : null;
+  // kind for a drawn car, or null when the shadow is stale/absent (draw a car); who is seen as a person at the place of
+  // a vehicle this fast (m/s over the ground) rides a motorcycle
+  kindFor(forward, lateral, t, speed = null) {
+    const kind = t - this.rx.vehicleClass <= 1.5 ? vehicleClassKind(this.vehicleClass, forward, lateral) : null;
+    return kind === 'ped' && speed !== null && Math.abs(speed) > RIDES_MPS ? 'moto' : kind;
+  }
+  onAroundCars(d, t) {
+    this.around = (Array.isArray(d?.cars) ? d.cars : []).filter((c) => c && c.kind in VEHICLE_CLASS_WIDTH_M
+      && Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.speed));
+    this.rx.around = t;
+  }
+  // the cars the comma's cameras place, where they are now; none when they are stale or the car has a front camera
+  // of its own that tells of the others (the GM objects of a Traverse)
+  aroundCars(t) {
+    const age = t - this.rx.around;
+    if (!(age < AROUND_FRESH_S) || this.frame(1, 0x420, t, 1)) return [];
+    return this.around.map((c) => ({ ...c, x: c.x + (c.speed - (this.cs.v || 0)) * Math.max(0, age) }));
   }
   onCanFrames(frames, t) {
     for (const f of frames) {
@@ -243,6 +258,7 @@ export function leadLights(st, t) {
 // Mirror of vehicle_class_shadow.match_kind: bearing + plausible width at range.
 // Road camera focal 2648 px on 1928 width; lateral is right-positive here.
 export const VEHICLE_CLASS_FOCAL_FRAC = 2648 / 1928;
+const RIDES_MPS = 4, AROUND_FRESH_S = 0.7;   // aroundCars comes 5 times a second
 const VEHICLE_CLASS_WIDTH_M = { car: 1.8, truck: 2.45, moto: 0.8, ped: 0.6 };
 export function vehicleClassKind(dets, forward, lateral) {
   if (!(forward > 1 && forward <= 90) || !Array.isArray(dets)) return null;

@@ -22,13 +22,13 @@ try:
   from cluster_models import (ClusterUiState, DetectedVehicle, HudAutoHold, HudRouteGuidance, HudVehicleInfo, ModelPathPoint,
                               TripReportState)
   import cluster_config as _cfg
-  from cluster_vehicle_class import vehicle_class_kind
+  from cluster_vehicle_class import moving_kind, vehicle_class_kind
 except ModuleNotFoundError:
   from openpilot.selfdrive.carrot.cluster.cluster_models import (
     ClusterUiState, DetectedVehicle, HudAutoHold, HudRouteGuidance, HudVehicleInfo, ModelPathPoint, TripReportState,
   )
   from openpilot.selfdrive.carrot.cluster import cluster_config as _cfg
-  from openpilot.selfdrive.carrot.cluster.cluster_vehicle_class import vehicle_class_kind
+  from openpilot.selfdrive.carrot.cluster.cluster_vehicle_class import moving_kind, vehicle_class_kind
 
 Color = tuple[int, int, int, int]
 
@@ -657,7 +657,7 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
   for index, (point, speed_mps) in enumerate(tracks):
     if index == lead_index:
       continue
-    kind = kind_at(point.longitudinal_m, point.lateral_m)
+    kind = moving_kind(kind_at(point.longitudinal_m, point.lateral_m), speed_mps)
     blindspot = kind != "ped" and point.longitudinal_m < 8.0 and (
       (state.left_blindspot and point.lateral_m < -1.5) or (state.right_blindspot and point.lateral_m > 1.5))
     # corner radars confirm their own objects; a front-radar track needs the camera or RADAR_HOLD_S
@@ -667,7 +667,7 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
   if lead is not None:
     speed = lead_speed_kph(lead, state.speed_kph)
     out.append(CarCandidate("L1", lead.longitudinal_m, lead.lateral_m, (speed or 0.0) / 3.6, lead=True,
-                            kind=kind_at(lead.longitudinal_m, lead.lateral_m) or "car"))
+                            kind=moving_kind(kind_at(lead.longitudinal_m, lead.lateral_m), (speed or 0.0) / 3.6) or "car"))
   # Adjacent-lane cars ahead from the driving model. Cars without a front
   # radar (the Trailblazer) have no radar tracks or camera objects for the
   # next lane, so without these the 8/10 screens only ever show the lead.
@@ -687,8 +687,8 @@ def car_candidates(state: ClusterUiState) -> list[CarCandidate]:
       speed_mps = ego_mps
     blindspot = vehicle.longitudinal_m < 8.0 and (
       (state.left_blindspot and vehicle.lateral_m < -1.5) or (state.right_blindspot and vehicle.lateral_m > 1.5))
-    out.append(CarCandidate(vehicle.label, vehicle.longitudinal_m, vehicle.lateral_m, speed_mps,
-                            blindspot=blindspot, kind=kind_at(vehicle.longitudinal_m, vehicle.lateral_m) or "car"))
+    kind = moving_kind(kind_at(vehicle.longitudinal_m, vehicle.lateral_m), speed_mps) or "car"
+    out.append(CarCandidate(vehicle.label, vehicle.longitudinal_m, vehicle.lateral_m, speed_mps, blindspot=blindspot, kind=kind))
   for index, obj in enumerate(objects):
     if index in matched or not 0.0 < obj.forward_m < TRACK_MAX_FORWARD_M or abs(obj.lateral_m) >= TRACK_MAX_LATERAL_M:
       continue

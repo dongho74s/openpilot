@@ -202,7 +202,7 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
       if (input.cars.some((c) => Math.abs(c.forward - forward) < 4 && Math.abs(c.lateral - lateral) < 1.8)) return;
       input.cars.push({ key: 'M' + (i + 1), forward, lateral,
         speed: Number.isFinite(ml.v) ? ml.v : Math.max(10, v), blindspot: false,
-        kind: st.kindFor(forward, lateral, t) || 'car', confirmed: true });
+        kind: st.kindFor(forward, lateral, t, Number.isFinite(ml.v) ? ml.v : null) || 'car', confirmed: true });
     });
     // surrounding cars radard tracks (leadsLeft/Center/Right, leadTwo): the cars ahead in the
     // next lanes and the second car in ours, as the stock UI draws them. Same duplicate window
@@ -215,12 +215,24 @@ export function prettyInput(st, t, types, nowMs = Date.now(), leadMemo = {}, bsm
       const blindspot = forward < 8 && ((cs.lbs && lateral < -1.5) || (cs.rbs && lateral > 1.5));
       input.cars.push({ key: s.key, forward, lateral,
         speed: Number.isFinite(s.vl) ? s.vl : Math.max(10, v + (s.vr || 0)), blindspot,
-        kind: st.kindFor(forward, lateral, t) || 'car', confirmed: true });
+        kind: st.kindFor(forward, lateral, t, Number.isFinite(s.vl) ? s.vl : null) || 'car', confirmed: true });
+    }
+    // what only the comma's own cameras see (the Trailblazer): cars in the next lanes, motorcycles, people, as on the
+    // external monitor. The server leaves out the lead it knows; the places are estimates, hence the wider window.
+    for (const c of st.aroundCars(t)) {
+      const forward = c.x - RADAR_TO_CAMERA_M, lateral = c.y;
+      if (!(forward > 0.5 && forward < 80) || Math.abs(lateral) >= 9) continue;
+      const beside = c.kind === 'moto' || c.kind === 'ped' ? 1.0 : 1.8;      // a motorcycle passes close to a car
+      const apart = (o) => Math.abs(o.lateral - lateral) >= beside || Math.abs(o.forward - forward) >= Math.max(4, 0.25 * forward);
+      if ((lead && !apart(lead)) || !input.cars.every(apart)) continue;
+      const person = c.kind === 'ped';
+      input.cars.push({ key: 'A' + c.id, forward, lateral, speed: c.faces === -1 ? Math.min(-10, c.speed) : Math.max(10, v, c.speed),
+        blindspot: !person && forward < 8 && ((cs.lbs && lateral < -1.5) || (cs.rbs && lateral > 1.5)), kind: c.kind, confirmed: true });
     }
     if (lead) {
       const match = leadIndex >= 0 ? dets[leadIndex] : null;
       input.cars.push({ key: 'L1', forward: lead.forward, lateral: lead.lateral, speed: lead.speed, lead: true,
-        kind: match ? M.objectKind(match.type, match.w) : (st.kindFor(lead.forward, lead.lateral, t) || 'car') });
+        kind: match ? M.objectKind(match.type, match.w) : (st.kindFor(lead.forward, lead.lateral, t, lead.speed) || 'car') });
     }
     if ((sd.alertSize || 0) > 0 && (sd.a1 || sd.a2)) input.alert = { text1: sd.a1, text2: sd.a2, status: sd.alertStatus || 0, size: sd.alertSize };
   }
@@ -1887,6 +1899,7 @@ export function createPrettyView(options = {}) {
       else if (svc === 'peripheralState') st.onPeripheralState(d, t);
       else if (svc === 'navInstructionCarrot') st.onNavInstructionCarrot(d, t);
       else if (svc === 'trafficLight') st.onTrafficLight(d, t);
+      else if (svc === 'aroundCars') st.onAroundCars(d, t);
     },
     can(frames, t) { st.onCanFrames(frames, t); },
     status() { renderStatus(); },

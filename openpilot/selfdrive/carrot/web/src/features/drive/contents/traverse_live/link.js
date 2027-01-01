@@ -1,6 +1,7 @@
 // Traverse Live connection, ported from the phone app (~/Documents/traverse-viz-app/web/src/net.js, 2026-11-05).
 // In the carrot web the page is served by the comma itself, so the socket goes to the same origin:
 //   /ws/viz                      services at the app's cadence + CAN batches ("vizCan") on one socket (default)
+//   (&cars=1, with navi: also the cars the comma's own cameras see, server/features/around_cars.py)
 //   /ws/raw_multiplex + /ws/viz_can   older comma builds without /ws/viz
 // Payloads are decoded with the carrot web's own raw capnp decoder (globalThis.CarrotRawCapnp).
 export const RAW_SERVICES = ['carState', 'selfdriveState', 'carControl', 'modelV2', 'radarState', 'carrotMan'];
@@ -52,7 +53,7 @@ export class TraverseLiveLink {
     this.sockets = [];
   }
   path(kind) {
-    if (kind === 'viz') return this.navi ? '/ws/viz?navi=1' : '/ws/viz';
+    if (kind === 'viz') return this.navi ? '/ws/viz?navi=1&cars=1' : '/ws/viz';
     if (kind === 'raw') return `/ws/raw_multiplex?services=${(this.navi ? [...RAW_SERVICES, ...NAVI_SERVICES] : RAW_SERVICES).join(',')}`;
     return '/ws/viz_can';
   }
@@ -89,6 +90,7 @@ export class TraverseLiveLink {
     const n = u8[0]; const svc = td.decode(u8.subarray(1, 1 + n)); const payload = u8.subarray(1 + n);
     if (svc === 'vizCan') { this.onCan(payload, t); return; }
     if (svc === 'trafficLight') { try { this.h.raw?.(svc, JSON.parse(td.decode(payload)), t); } catch (e) {} return; }
+    if (svc === 'aroundCars') { try { this.h.raw?.(svc, JSON.parse(td.decode(payload)), t); } catch (e) {} return; }
     const C = this.decoder();
     if (!C) return;
     let d = null;

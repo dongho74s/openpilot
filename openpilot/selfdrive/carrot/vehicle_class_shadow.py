@@ -38,6 +38,10 @@ MAX_AGE_MS = 1500
 # COCO ids we keep; everything else is ignored before NMS.
 COCO_KIND = {0: 'ped', 1: 'moto', 2: 'car', 3: 'moto', 5: 'truck', 7: 'truck'}
 COCO_LABEL = {0: 'person', 1: 'bicycle', 2: 'car', 3: 'motorcycle', 5: 'bus', 7: 'truck'}
+# A rider and the motorcycle under them come as two boxes, often the person's alone or the stronger one: a motorcycle was
+# drawn as a person. A two-wheeler even this weakly seen under a person makes the two one motorcycle.
+TWO_WHEELS = (1, 3)
+RIDDEN_MIN = 0.15
 # Road camera (ar_ox): focal 2648 px on 1928 width. Bearing of a lead at
 # (forward x, right-positive lateral y) projects to u = .5 + FOCAL_FRAC*y/x.
 # Calibration pitch/roll are ignored; matching tolerance absorbs them.
@@ -120,17 +124,24 @@ def decode_yolox(out, img_w, img_h, size=INPUT_SIZE, conf_min=CONF_MIN, rows=Non
   cls = np.argmax(scores, 1)
   conf = np.max(scores, 1)
   scale = min(size / img_w, size / img_h)
-  cand = []
+  two = np.max(scores[:, TWO_WHEELS], 1)
+  cand, ridden = [], []
   for i in range(len(conf)):
-    if conf[i] <= conf_min or int(cls[i]) not in COCO_KIND:
+    found = conf[i] > conf_min and int(cls[i]) in COCO_KIND
+    if not found and two[i] <= RIDDEN_MIN:
       continue
     cx, cy, bw, bh = (p[i, 0] / scale / img_w, p[i, 1] / scale / img_h,
                       p[i, 2] / scale / img_w, p[i, 3] / scale / img_h)
     if not (0 <= cx <= 1 and 0 <= cy <= 1 and 0 < bw <= 1 and 0 < bh <= 1):
       continue
+    if two[i] > RIDDEN_MIN:
+      ridden.append({'conf': float(two[i]), 'cx': float(cx), 'cy': float(cy), 'w': float(bw), 'h': float(bh), 'bottom': float(cy + bh / 2)})
+    if not found:
+      continue
     cand.append({'kind': COCO_KIND[int(cls[i])], 'label': COCO_LABEL[int(cls[i])],
                  'conf': float(conf[i]), 'cx': float(cx), 'cy': float(cy),
                  'w': float(bw), 'h': float(bh), 'bottom': float(cy + bh / 2)})
+  cand = with_riders(cand, ridden)
   # Greedy NMS (IoU > 0.45), strongest first; few candidates, no cv2 needed.
   cand.sort(key=lambda d: -d['conf'])
   kept = []
@@ -143,6 +154,34 @@ def decode_yolox(out, img_w, img_h, size=INPUT_SIZE, conf_min=CONF_MIN, rows=Non
     if all(iou(o) <= 0.45 for o in kept):
       kept.append(d)
   return kept[:12]
+
+
+def rides(person, two):
+  """Whether the person's box sits on the two-wheeler's: in line with it, of a like size, and reaching down to it but not
+  below. Who walks past a parked one, or stands nearer to us, does not."""
+  top, two_top = person['cy'] - person['h'] / 2, two['cy'] - two['h'] / 2
+  return (abs(person['cx'] - two['cx']) < 0.35 * max(person['w'], two['w']) and
+          0.5 * person['w'] < two['w'] < 2.5 * person['w'] and 0.4 * person['h'] < two['h'] < 1.6 * person['h'] and
+          top < two_top + 0.25 * two['h'] and two_top < person['bottom'] and person['bottom'] < two['bottom'] + 0.1 * two['h'])
+
+
+def with_riders(cand, ridden):
+  """The detections with each rider and what they ride as one motorcycle, in the box around both."""
+  out, riders = [], []
+  for d in cand:
+    under = max((two for two in ridden if rides(d, two)), key=lambda two: two['conf'], default=None) if d['kind'] == 'ped' else None
+    if under is None:
+      out.append(d)
+      continue
+    x0, x1 = (f(one['cx'] + side * one['w'] / 2 for one in (d, under)) for f, side in ((min, -1), (max, 1)))
+    y0, y1 = min(one['cy'] - one['h'] / 2 for one in (d, under)), max(d['bottom'], under['bottom'])
+    riders.append({'kind': 'moto', 'label': 'motorcycle', 'conf': d['conf'], 'cx': (x0 + x1) / 2, 'cy': (y0 + y1) / 2,
+                   'w': x1 - x0, 'h': y1 - y0, 'bottom': y1})
+
+  def part(d):       # the machine alone, once more
+    return d['kind'] == 'moto' and any(abs(d['cx'] - r['cx']) < 0.35 * r['w'] and d['bottom'] <= r['bottom'] + 0.1 * r['h'] and
+                                       d['h'] > 0.3 * r['h'] and d['cy'] > r['cy'] - 0.5 * r['h'] for r in riders)
+  return [d for d in out if not part(d)] + riders
 
 
 def cut_sides(d, part=WHOLE):

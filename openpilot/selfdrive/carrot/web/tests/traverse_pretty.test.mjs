@@ -315,7 +315,7 @@ test("pretty mode starts from the vision start screen like the 3D view, with its
   assert.ok(RAW_SERVICES.includes("carrotMan") && NAVI_SERVICES.includes("carrotNavi") && NAVI_SERVICES.includes("longitudinalPlan") && NAVI_SERVICES.includes("peripheralState") && !RAW_SERVICES.includes("carrotNavi"));
   // only a view that draws the route asks for carrotNavi (it carries the whole polyline); the 3D view does not
   const pretty = new TraverseLiveLink({}, { navi: true }), plain = new TraverseLiveLink({});
-  assert.deepEqual([pretty.path("viz"), plain.path("viz")], ["/ws/viz?navi=1", "/ws/viz"]);
+  assert.deepEqual([pretty.path("viz"), plain.path("viz")], ["/ws/viz?navi=1&cars=1", "/ws/viz"]);
   assert.ok(pretty.path("raw").endsWith(",carrotMan,carrotNavi,longitudinalPlan,peripheralState,navInstructionCarrot") && plain.path("raw").endsWith(",carrotMan"));
   assert.equal(resolveTraversePrettyBundleUrl({}), "/js/generated/traverse-pretty.js");
   assert.equal(resolveTraversePrettyBundleUrl({ CarrotAssetUrl: { resolve: (id) => `/x/${id}` } }), `/x/${TRAVERSE_PRETTY_BUNDLE_ID}`);
@@ -1201,4 +1201,24 @@ test("path accel gradient colour: teal accelerating, amber -1, red -2.2", () => 
   assert.equal(M.pathAccelAt(profile, 30), -1);
   assert.equal(M.pathAccelAt(profile, 90), -2);
   assert.equal(M.pathAccelAt([], 10), null);
+});
+
+test("what the comma's own cameras see is drawn: a motorcycle in the next lane, nothing twice", () => {
+  const st = new LiveState(), t = 500;
+  st.onCarState({ vEgo: 10, gearShifter: "drive" }, t);
+  const xs = Array.from({ length: 33 }, (_, i) => i * 3), flat = (y) => ({ x: xs, y: xs.map(() => y) });
+  st.onModel({ laneLines: [flat(-5.4), flat(-1.8), flat(1.8), flat(5.4)], laneLineProbs: [0.9, 0.9, 0.9, 0.9],
+    roadEdges: [flat(-7), flat(7)], position: flat(0), leadsV3: [{ prob: 0.9, x: 31.52, y: 0, v: 10 }] }, t);
+  const one = (id, kind, x, y, speed = 10) => ({ id, kind, x, y, speed, across: 0, faces: kind === "ped" ? 0 : 1 });
+  const link = new TraverseLiveLink({ raw: (svc, d, at) => { assert.equal(svc, "aroundCars"); st.onAroundCars(d, at); } }, { base: "", navi: true });
+  const body = new TextEncoder().encode("\x0aaroundCars" + JSON.stringify({ lead: null, cars: [one(1, "moto", 16.52, 3.4, 12), one(2, "car", 33, 0.4),
+    one(3, "ped", 21.52, 6), one(4, "moto", 31.52, 1.4), { id: 5, kind: "moto" }, null] }));
+  link.onRaw(body, t);
+  const drawn = (at) => prettyInput(st, at, [0, 0, 0, 0], 0).cars.filter((c) => c.key.startsWith("A"));
+  assert.deepEqual(drawn(t).map((c) => [c.key, c.kind, c.forward, c.lateral]), [["A1", "moto", 15, 3.4], ["A3", "ped", 20, 6], ["A4", "moto", 30, 1.4]]);
+  assert.ok(near(drawn(t + 0.5)[0].forward, 16), "moves on between two messages");
+  assert.equal(drawn(t + 1).length, 0, "stale");
+  link.onRaw(body, t + 1);
+  st.onCanFrames([{ bus: 1, addr: 0x420, age: 0, d: new Uint8Array(8) }], t + 1);
+  assert.equal(drawn(t + 1).length, 0, "the car's own camera tells of them");
 });

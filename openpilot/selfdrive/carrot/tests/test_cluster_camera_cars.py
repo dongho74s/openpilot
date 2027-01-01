@@ -236,3 +236,31 @@ def test_the_wide_cameras_cars_go_when_we_drive_off():
   assert len(cars.update(None, 13 * S, 2.0)) == 1
   cars.update({**record(14), "camera": "road"}, 14 * S, 9.0)
   assert cars.update({**record(15), "camera": "road"}, 15 * S, 9.0) == ()
+
+
+@pytest.mark.parametrize("ego,speed,period,kind", [(14, 14, 1.3, "moto"), (14, 10, 0.5, "moto"), (8, 8, 2.4, "moto"), (14, 0, 1.3, "ped"),
+                                                   (14, 1.5, 0.5, "ped"), (25, 0, 0.5, "ped"), (0, 1.5, 1.3, "ped"), (5, 1.5, 1.3, "ped")])
+def test_who_keeps_up_with_us_is_no_pedestrian(ego, speed, period, kind):
+  cars, shown, n = CameraCars(), set(), 0
+  last, latest = None, None
+  for i in range(int(8 / 0.05)):
+    t = 100 + i * 0.05
+    x = (20 if speed else 75) + (speed - ego) * (t - 100) + (20 if speed < ego else 0)
+    if x < 6:
+      break
+    if last is None or t - last >= period:
+      last, n = t, n + 1
+      latest = record(t - 0.0, (1, "ped", x * (1.08 if n % 2 else 0.92), 3.0))      # far off by some metres, as an estimate is
+    shown = {c.kind for c in cars.update(latest, int((t + 0.02) * S), ego)} or shown
+  assert shown == {kind}
+
+
+def test_a_person_at_a_fast_leads_place_rides():
+  from cluster_scene import detected_vehicles_with_shadow_kinds
+  from cluster_models import VehicleClassDetection
+  seen = (VehicleClassDetection("ped", 0.5, 0.6 / 15 * 2648 / 1928, 0.8),)
+  for kph, kind in ((40.0, "moto"), (3.0, "ped")):
+    lead = DetectedVehicle("L1", 15.0, 0.0, source="radarState", primary=True, absolute_speed_kph=kph)
+    assert detected_vehicles_with_shadow_kinds((lead,), seen)[0].kind == kind
+    state = base_state(speed_kph=40.0, detected_vehicles=(lead,), radar_points=(), camera_objects=(), vehicle_class_detections=seen)
+    assert {c.kind for c in L2.car_candidates(state)} == {kind}

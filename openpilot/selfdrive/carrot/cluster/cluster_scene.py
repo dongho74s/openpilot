@@ -58,7 +58,7 @@ from cluster_models import (
     radar_position_is_zero,
 )
 from cluster_utils import clamp, darken, lighten, smoothstep
-from cluster_vehicle_class import vehicle_class_kind
+from cluster_vehicle_class import moving_kind, vehicle_class_kind
 
 
 Color = tuple[int, int, int, int]
@@ -2619,7 +2619,9 @@ def detected_vehicles_with_shadow_kinds(
     for vehicle in vehicles:
         kind = vehicle.kind
         if kind == "car":
-            kind = vehicle_class_kind(shadow_detections, vehicle.longitudinal_m, vehicle.lateral_m) or kind
+            speed_kph = vehicle.absolute_speed_kph
+            kind = moving_kind(vehicle_class_kind(shadow_detections, vehicle.longitudinal_m, vehicle.lateral_m),
+                               None if speed_kph is None else speed_kph / 3.6) or kind
         out.append(vehicle if kind == vehicle.kind else replace(vehicle, kind=kind))
     return tuple(out)
 

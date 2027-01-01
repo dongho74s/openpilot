@@ -195,3 +195,23 @@ def test_worker_takes_the_cameras_in_turn(tmp_path, monkeypatch):
   SubMaster.speed, Client.has_wide = 0.0, False
   V.run(tmp_path, 0.2)
   assert len({r['frame_id'] for r in taken if r['camera'] == 'road'}) > 2, "no wide camera: the road camera goes on"
+
+
+def test_a_rider_and_the_motorcycle_are_one():
+  rider, machine = (200, 200, 30, 60), (200, 230, 26, 50)
+  for boxes in ([(0, 0.8, *rider), (3, 0.6, *machine)], [(0, 0.8, *rider), (3, 0.2, *machine)], [(0, 0.5, *rider), (1, 0.7, *machine)]):
+    dets = decode_yolox(raw_output(boxes), 1928, 1208)
+    assert [d['kind'] for d in dets] == ['moto']
+    assert abs(dets[0]['bottom'] - 255 / (416 / 1928) / 1208) < 0.01, "down to the wheels"
+  same = raw_output([(0, 0.8, *rider)])
+  same[same[:, 5] > 0, 5 + 3] = 0.3         # both in one box
+  assert [d['kind'] for d in decode_yolox(same, 1928, 1208)] == ['moto']
+
+
+def test_people_stay_people():
+  person = (0, 0.8, 200, 200, 24, 60)
+  for other in ((3, 0.1, 200, 230, 26, 50),        # hardly anything
+                (3, 0.7, 240, 205, 30, 50),        # beside it
+                (3, 0.7, 203, 190, 26, 30),        # a parked one farther off, behind them
+                (2, 0.7, 205, 215, 70, 50)):       # a car
+    assert 'ped' in {d['kind'] for d in decode_yolox(raw_output([person, other]), 1928, 1208)}, other

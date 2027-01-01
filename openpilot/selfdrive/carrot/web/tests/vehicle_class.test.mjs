@@ -27,3 +27,11 @@ test("stale shadow data draws cars again", () => {
   st.onVehicleClass([{ kind: "spaceship", cx: 0.5, w: 0.1 }], 103);
   assert.equal(st.kindFor(30, 0, 103), null);
 });
+
+test("a person at the place of a moving vehicle rides a motorcycle", () => {
+  const st = new LiveState();
+  st.onVehicleClass([det("ped", 15, 0, 0.6)], 100);
+  assert.equal(st.kindFor(15, 0, 100, 12), "moto");
+  assert.equal(st.kindFor(15, 0, 100, 1), "ped");
+  assert.equal(st.kindFor(15, 0, 100), "ped");
+});

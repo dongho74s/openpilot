@@ -60,6 +60,14 @@ def decode_vehicle_class(record, now_ns: int) -> tuple[VehicleClassDetection, ..
   return dets
 
 
+RIDES_MPS = 4.0   # no pedestrian is this fast
+
+
+def moving_kind(kind: str | None, speed_mps: float | None) -> str | None:
+  """The kind of a vehicle with that speed over the ground: the "person" seen there rides a motorcycle."""
+  return "moto" if kind == "ped" and speed_mps is not None and abs(speed_mps) > RIDES_MPS else kind
+
+
 def vehicle_class_kind(dets, forward_m: float, lateral_m: float) -> str | None:
   """Kind for a drawn vehicle at (forward m, right-positive lateral m), or None."""
   if not dets or not 1.0 < forward_m <= 90.0:

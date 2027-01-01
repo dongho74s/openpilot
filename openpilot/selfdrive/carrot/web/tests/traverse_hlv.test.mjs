@@ -63,7 +63,7 @@ test("the blind spot of the B1 board and the navigation's light", () => {
 });
 test("only HLV mode asks for the cars; nonsense is not read", () => {
   assert.equal(new TraverseLiveLink({}, { base: "", navi: true }).path("viz"), "/ws/viz?navi=1&cars=1");
-  assert.equal(new PrettyLink({}, { base: "", navi: true }).path("viz"), "/ws/viz?navi=1");
+  assert.equal(new PrettyLink({}, { base: "", navi: true }).path("viz"), "/ws/viz?navi=1&cars=1");
   assert.equal(readAround(null), null); assert.equal(readAround({ cars: 3 }), null);
   assert.deepEqual(readAround({ cars: [one({ x: "no" }), one({ kind: "ufo" })], lead: { x: -4, y: 0 } }), { cars: [], lead: null });
 });

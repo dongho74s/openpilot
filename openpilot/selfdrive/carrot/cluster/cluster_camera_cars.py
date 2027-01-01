@@ -35,6 +35,8 @@ MAX_CLOSING_MPS = 45.0
 MAX_ACROSS_MPS = 3.0
 ONCOMING_MPS = 4.0            # over the ground, toward us
 ONCOMING_SIGHTINGS = 3
+RIDES_MPS, RIDES_SHARE, RIDES_S = 5.0, 0.5, 2.0   # a "person" who came along with us, faster than this and than that share
+                                                 # of our speed for that long, rides a motorcycle
 SAME_BEARING = 0.03
 SAME_RANGE = 1.8              # an estimate up to this factor off is still the car already drawn
 ID_OFFSET, WIDE_ID_OFFSET = 1000, 1_000_000
@@ -57,6 +59,8 @@ class Track:
   sightings: int = 1
   missed: int = 0
   cut: bool = False         # the last box ended at the picture's side
+  since: tuple[int, float, float] = (0, 0.0, 0.0)   # first sighting: its time, how far ahead, how far we had driven
+  rides: bool = False
 
   def at(self, t_ns: int) -> tuple[float, float]:
     dt = max(0.0, (t_ns - self.t_ns) / 1e9)
@@ -88,10 +92,46 @@ class CameraCars:
     self.both = False
     self.frame_ns: int | None = None
     self.slow = False
+    self.driven, self.driven_ns = 0.0, None
+    self.ways: list[tuple[int, float]] = []       # (time, how far we had driven), the last seconds
 
   def clear(self) -> None:
     self.tracks.clear()
     self.frame_ns = None
+    self.driven_ns = None
+    self.ways.clear()
+
+  def _drive(self, now_ns: int, ego_mps: float) -> None:
+    if self.driven_ns is not None and 0 <= now_ns - self.driven_ns <= 2_000_000_000:
+      self.driven += ego_mps * (now_ns - self.driven_ns) / 1e9
+    else:             # not told for a while: nobody's way over the ground is known any more
+      self.ways.clear()
+      for track in self.tracks.values():
+        track.since = (0, 0.0, 0.0)
+    self.driven_ns = now_ns
+    self.ways.append((now_ns, self.driven))
+    while len(self.ways) > 2 and now_ns - self.ways[1][0] > KEEP_NS:
+      self.ways.pop(0)
+
+  def _driven_at(self, t_ns: int) -> float | None:
+    """How far we had driven when that picture was taken, or None."""
+    if not self.ways or t_ns < self.ways[0][0]:
+      return None
+    at, way = next(((t, d) for t, d in reversed(self.ways) if t <= t_ns))
+    return way + (self.driven - way) * (t_ns - at) / max(1, self.ways[-1][0] - at)
+
+  def _rides(self, track: Track, t_ns: int, forward: float) -> None:
+    driven = self._driven_at(t_ns)
+    if driven is None:
+      return
+    if not track.since[0]:
+      track.since = (t_ns, forward, driven)
+      return
+    span = (t_ns - track.since[0]) / 1e9
+    if span >= RIDES_S and track.sightings >= 3:
+      way = driven - track.since[2]
+      if (way + forward - track.since[1]) / span > max(RIDES_MPS, RIDES_SHARE * way / span):
+        track.rides = True
 
   def update(self, record, now_ns: int, ego_mps: float, vehicles=()) -> tuple[CameraObject, ...]:
     """record: vehicle_class_shadow's latest.json (None when there is none), read again at any rate."""
@@ -99,6 +139,7 @@ class CameraCars:
 
   def around(self, record, now_ns: int, ego_mps: float, vehicles=()):
     """(cars to add, the vehicles with a camera-only lead put right while we hardly move)."""
+    self._drive(now_ns, ego_mps)
     self._feed(record, now_ns)
     self.tracks = {k: t for k, t in self.tracks.items() if 0 <= now_ns - t.t_ns <= (KEEP_BOTH_NS if self.both else KEEP_NS)}
     self.slow = ego_mps < (SLOW_OFF_MPS if self.slow else SLOW_ON_MPS)
@@ -180,7 +221,8 @@ class CameraCars:
       dt = (t_ns - track.t_ns) / 1e9 if track is not None else 0.0
       cut = bool(d.get("cut"))
       if track is None or dt <= 0.0:
-        self.tracks[key] = Track(forward, lateral, t_ns, kind, cut=cut)
+        track = self.tracks[key] = Track(forward, lateral, t_ns, kind, cut=cut)
+        self._rides(track, t_ns, forward)
         continue
       guess_f, guess_l = track.at(t_ns)
       off_f, off_l = forward - guess_f, lateral - guess_l
@@ -189,5 +231,7 @@ class CameraCars:
       track.forward_v = _limit(track.forward_v + gain_v * off_f / dt, MAX_CLOSING_MPS)
       track.lateral_v = _limit(track.lateral_v + gain_v * off_l / dt, MAX_ACROSS_MPS)
       track.cut = cut
-      track.t_ns, track.kind, track.sightings, track.missed = t_ns, kind, track.sightings + 1, 0
+      track.t_ns, track.sightings, track.missed = t_ns, track.sightings + 1, 0
+      self._rides(track, t_ns, forward)
+      track.kind = "moto" if kind == "ped" and track.rides else kind
     self.tracks = {k: t for k, t in self.tracks.items() if t.missed < MISSED}
