@@ -72,6 +72,11 @@ _b1_tires_saved = {}
 B1_RAW_MARKER = "/data/b1-raw-record.on"
 B1_RAW_LOG = "/data/b1-raw-capture.jsonl"
 _b1_raw_seq = 0
+# rx24 keeps frames while the link stalls and sends a failed batch again: "now" (board clock) tells how old each frame
+# is, "batch" names the batch so one whose answer got lost is not counted twice. Older boards send neither.
+LATE_MAX_S, LIVE_MAX_S = 60, 5   # older than LIVE_MAX_S is recorded, but is not the car's state now
+_b1_last_batch = None
+_b1_board = {}
 
 # Drive log (2026-12-27, from leehyuk1108): while the ignition is on, every
 # frame the board POSTs also goes into the rlog (b1_log.Tape), unfiltered.
@@ -121,15 +126,15 @@ def _record_raw_frames(frames, now, dropped=None):
   global _b1_raw_seq
   if not os.path.exists(B1_RAW_MARKER):
     return 0
-  wall = time.time()
   lines = []
   for f in frames:
+    wall, at = time.time() - f.get('age', 0), now - f.get('age', 0)
     _b1_raw_seq += 1
     # 'dropped' is the board's cumulative queue-overflow counter at POST
     # time; recording it per frame makes capture gaps attributable after
     # the fact instead of silently looking like a quiet bus.
     lines.append(json.dumps({'seq': _b1_raw_seq, 'wall': round(wall, 3),
-                             'mono': round(now, 3), 'id': f['id'],
+                             'mono': round(at, 3), 'id': f['id'],
                              'board_t': f.get('t'), 'data': f['data'],
                              'dropped': dropped}))
   try:
@@ -264,7 +269,7 @@ async def frames_post(request):
   dropped = body.get('dropped')
   if dropped is not None and not (type(dropped) is int and dropped >= 0):
     raise web.HTTPBadRequest(text='dropped must be a non-negative integer') from None
-  now = time.monotonic()
+  now, board_now, batch = time.monotonic(), body.get('now'), body.get('batch')
   for f in frames:
     if not isinstance(f, dict):
       raise web.HTTPBadRequest(text='frame must be an object') from None
@@ -276,6 +281,17 @@ async def frames_post(request):
       raise web.HTTPBadRequest(text='data must be 1..8 bytes') from None
     if f.get('t') is not None and type(f['t']) not in (int, float):
       raise web.HTTPBadRequest(text='t must be a number') from None
+  global _b1_last_batch
+  if type(batch) is str and batch == _b1_last_batch:
+    return web.json_response({'ok': True, 'stored': 0, 'recorded': 0, 'repeated': True})
+  _b1_last_batch = batch if type(batch) is str else None
+  _b1_board.update({'at': now, 'dropped': dropped, 'vbat': body.get('vbat')})
+  for f in frames:
+    late = board_now - f['t'] if type(board_now) in (int, float) and f.get('t') is not None else 0
+    f['age'] = late if 0 <= late <= LATE_MAX_S else 0
+    if f['age'] > LIVE_MAX_S:
+      continue
+    fid, data = f['id'], f['data']
     decoded = _decode_b1_car(fid, data)
     # an empty or invalid pressure frame (the car waking up) must not push the last good one out
     if decoded is not None or fid & 0x03FFFF00 != TPMS_ID or fid & ~0xFF not in _b1_frames:
@@ -304,7 +320,8 @@ async def frames_get(request):
   now = time.monotonic()
   return web.json_response({'frames': [
     {'id': f['id'], 'data': f['data'], 'age': round(now - f['at'], 3)}
-    for f in _b1_frames.values()]})
+    for f in _b1_frames.values()],
+    'board': {**_b1_board, 'at': None, 'age': round(now - _b1_board['at'], 3)} if _b1_board else None})
 
 
 def create_port80_app(monitor):

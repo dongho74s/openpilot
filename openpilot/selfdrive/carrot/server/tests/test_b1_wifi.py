@@ -311,3 +311,27 @@ def test_frames_go_to_the_drive_log_only_while_onroad(b1_wifi, monkeypatch):
         {'id': 0x123, 'data': [4]}]})
   asyncio.run(run())
   assert got == [([(0x1020C040, b'\x03', True, 2000), (0x123, b'\x04', False, got[0][0][1][3])], False)]
+
+
+def test_late_and_repeated_batches(b1_wifi, monkeypatch, tmp_path):
+  # rx24 sends again what did not get through: late frames keep their own time, a repeated batch counts once.
+  (tmp_path / 'on').touch()
+  log = tmp_path / 'log'
+  monkeypatch.setattr(b1_wifi, 'B1_RAW_MARKER', str(tmp_path / 'on'))
+  monkeypatch.setattr(b1_wifi, 'B1_RAW_LOG', str(log))
+  monkeypatch.setattr(b1_wifi, '_b1_last_batch', None)
+  b1_wifi._b1_frames.clear()
+  sent = {'now': 100.0, 'batch': 'a-1', 'frames': [{'id': 0x10414040, 't': 80.0, 'data': [1]}, {'id': 0x10630040, 't': 99.0, 'data': [2]}]}
+
+  async def run():
+    async with TestClient(TestServer(_app(b1_wifi))) as client:
+      before = b1_wifi.time.time()
+      assert (await (await client.post('/api/b1/frames', json=sent)).json())['recorded'] == 2
+      assert (await (await client.post('/api/b1/frames', json=sent)).json())['recorded'] == 0
+      assert (await (await client.post('/api/b1/frames', json={**sent, 'batch': 'a-2'})).json())['recorded'] == 2
+      lines = [json.loads(x) for x in log.read_text().splitlines()]
+      assert len(lines) == 4
+      assert -21 < lines[0]['wall'] - before < -19 and -2 < lines[1]['wall'] - before < 0
+      live = (await (await client.get('/api/b1/frames')).json())['frames']
+      assert [f['id'] for f in live] == [0x10630000] or [f['id'] for f in live] == [0x10630040]   # 20 s old is not now
+  asyncio.run(run())
