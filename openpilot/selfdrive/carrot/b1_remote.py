@@ -1549,9 +1549,9 @@ class Remote:
           writer.write((json.dumps(answer, ensure_ascii=False) + '\n').encode())
           await writer.drain()
           return
-        elif m['ask'] == 'car':   # ChevyCar 로컬 웹의 문 잠금·해제 버튼. 실차 확인된 잠금·해제만, 시동·끄기는 여기로 받지 않는다
+        elif m['ask'] == 'car':   # ChevyCar 로컬 웹의 문·원격시동 버튼. 시동 비밀번호는 웹 서버(lowcan)가 본다. 시동은 이 콤마에서 확인한 차에서만(allowed)
           command = m.get('command')
-          if command not in ('DOOR_LOCK', 'DOOR_UNLOCK'):
+          if command not in ('DOOR_LOCK', 'DOOR_UNLOCK', 'VEHICLE_START', 'VEHICLE_STOP'):
             answer = {'status': 'failed', 'message': '모르는 명령이라 보내지 않았습니다'}
           elif not self.allowed(command):
             answer = {'status': 'failed', 'message': self.blocked_why()}

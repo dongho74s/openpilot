@@ -10,6 +10,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
+from openpilot.selfdrive.carrot import b1_pin
 from openpilot.selfdrive.carrot.server.features import lowcan as api
 
 b1, bt = api.b1, api.bluetooth
@@ -295,6 +296,29 @@ def test_the_app_lock_button_asks_the_daemon(rig, monkeypatch, operation, comman
   assert heard == [{"ask": "car", "command": command}]   # 확정된 잠금·해제만 넘긴다
 
 
-def test_remote_start_has_no_web_route(rig):
-  api.save_key(OLD)   # 보드가 등록돼 있어도 시동·끄기는 웹 라우트 자체가 없다
-  assert play(rig, ("start", {}))[0][0] == 404 and play(rig, ("stop", {}))[0][0] == 404
+def test_remote_start_needs_the_owners_number(rig, monkeypatch):
+  asked = []
+
+  async def ask(message, wait):
+    asked.append(message["command"])
+    return {"status": "done", "message": "됨"}
+  monkeypatch.setattr(api, "ask_full", ask)
+  assert play(rig, ("start", {"pin": "246810"}))[0] == (409, {"ok": False, "error": "changed"})   # 등록한 보드가 없다
+  api.save_key(OLD)
+  code, body = play(rig, ("start", {"pin": "246810"}))[0]
+  assert code == 403 and body["error"] == "pin_unset" and asked == []                            # 정하지 않으면 닫혀 있다
+  b1_pin.save("246810", b1.HOME)
+  got = play(rig, ("start", {}), ("start", {"pin": "111112"}), ("start", {"pin": 246810}), ("start", {"pin": "246810"}), ("stop", {}))
+  assert [c for c, _ in got] == [403, 403, 403, 200, 200] and asked == ["VEHICLE_START", "VEHICLE_STOP"]
+  got = play(rig, *[("start", {"pin": "0"})] * 5, ("start", {"pin": "246810"}), ("stop", {}))
+  assert got[5][1]["error"] == "pin_wait" and got[6][0] == 200 and asked == ["VEHICLE_START", "VEHICLE_STOP", "VEHICLE_STOP"]
+
+
+def test_remote_start_from_another_page_is_refused(rig):
+  api.save_key(OLD)
+  b1_pin.save("246810", b1.HOME)
+
+  async def go():
+    async with serve(rig) as c:
+      return [(await c.post(f"{URL}/{o}", json={"pin": "246810"}, headers={"Origin": "http://evil.example"})).status for o in ("start", "stop")]
+  assert asyncio.run(go()) == [403, 403]

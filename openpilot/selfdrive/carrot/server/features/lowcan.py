@@ -1,7 +1,7 @@
 """당근웹 설정 → 외부 연결 기기: Carrot-B1 보드(차의 저속 CAN에 물린 ESP32)를 이 콤마에 등록하고 상태를 보여 준다.
 
-로컬 접속에서, GM 차에서만 바꿀 수 있다. 차 문이나 시동 명령은 여기에 두지 않는다. 당근웹은 로그인이 없어서 같은 와이파이의
-누구나 열 수 있기 때문이다. 같은 까닭으로 보드의 등록 창을 여는 명령도 두지 않는다(맥 앱 Carrot CAN에서 연다).
+로컬 접속에서, GM 차에서만 바꿀 수 있다. 당근웹은 로그인이 없어서 같은 와이파이의 누구나 열 수 있다.
+그래서 앱의 원격시동은 콤마 터미널에서 정한 비밀번호(b1_pin)가 맞아야 하고, 정하지 않으면 닫혀 있다. 같은 까닭으로 보드의 등록 창을 여는 명령도 두지 않는다(맥 앱 Carrot CAN에서 연다).
 
 보드는 b1_alerts가 쥐고 있고, 그 프로그램은 키 파일이 있을 때만 돈다. 그래서 등록은 키가 없을 때만 한다.
 해제하면 키를 key.last로 옮겨 둔다. 보드는 그 키를 계속 기억하므로 같은 보드는 등록 창 없이 다시 붙일 수 있다.
@@ -21,6 +21,7 @@ from aiohttp import web
 from openpilot.selfdrive.carrot import b1_alerts as b1
 from openpilot.selfdrive.carrot import obd_control as oc
 from openpilot.selfdrive.carrot.b1_can import Board
+from openpilot.selfdrive.carrot.b1_pin import Gate
 from openpilot.selfdrive.carrot.b1_remote import COMFORT, SOCKET
 from openpilot.selfdrive.carrot.bluetooth.model import atomic_json, read_json
 
@@ -29,6 +30,9 @@ from . import bluetooth
 SCAN_S, RESULT_TTL, REGISTER_S, ANSWER_S = 8, 90, 80, 20   # 화면은 90초까지 기다린다
 FOUND = web.AppKey("lowcan_found", dict)
 TESTING = web.AppKey("lowcan_testing", asyncio.Lock)
+GATE = web.AppKey("lowcan_start_gate", Gate)
+PIN_WHY = {"pin_unset": "콤마에 원격시동 비밀번호가 없어 보내지 않았습니다", "pin": "원격시동 비밀번호가 달라 보내지 않았습니다",
+           "pin_wait": "비밀번호를 여러 번 틀려 10분 동안 받지 않습니다"}
 LAMPS_S = oc.CHECK_WAIT_S + oc.CHECK_MAX_S + 5   # 바깥 등의 답을 기다리는 시간
 
 
@@ -248,6 +252,16 @@ async def mutate(request):
         return response({"ok": False, "error": "car_" + answer.get("status", "failed"),
                          "message": answer.get("message", "")}, 409)
       return response({"ok": True, "message": answer.get("message", "")})
+    if operation in ("start", "stop"):   # 앱의 원격시동(차 주인 요청 2027-01-01). b1_bench로 켜기·끄기를 확인한 콤마에서만 b1_remote가 보낸다
+      if saved_key() is None:
+        raise Rejected("changed")
+      if operation == "start" and (why := app[GATE].check(body.get("pin"), b1.HOME)):
+        return response({"ok": False, "error": why, "message": PIN_WHY[why]}, 403)
+      answer = await ask_full({"ask": "car", "command": "VEHICLE_" + operation.upper()}, 85)   # 붙기 40초 + 잠금 20초 + 시동 20초
+      if answer.get("status") != "done":
+        return response({"ok": False, "error": "car_" + answer.get("status", "failed"),
+                         "message": answer.get("message", "")}, 409)
+      return response({"ok": True, "message": answer.get("message", "")})
     if operation in ("find", "signal", "update"):
       if saved_key() is None:
         raise Rejected("changed")
@@ -300,5 +314,6 @@ async def mutate(request):
 def register(app):
   app[FOUND] = {}
   app[TESTING] = asyncio.Lock()
+  app[GATE] = Gate()
   app.router.add_get("/api/lowcan/board", status)
-  app.router.add_post("/api/lowcan/board/{operation:scan|register|forget|find|signal|update|comfort|lock|unlock}", mutate)
+  app.router.add_post("/api/lowcan/board/{operation:scan|register|forget|find|signal|update|comfort|lock|unlock|start|stop}", mutate)

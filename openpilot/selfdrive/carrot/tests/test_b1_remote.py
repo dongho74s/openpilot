@@ -1177,10 +1177,24 @@ def test_web_car_lock_over_the_socket(tmp_path, command, code, tag):
 
 
 @pytest.mark.parametrize('command', ['VEHICLE_START', 'VEHICLE_STOP', 'TRUNK_OPEN', 'open', None])
-def test_web_car_sends_nothing_but_lock_unlock(tmp_path, command):
+def test_web_car_sends_nothing_unconfirmed(tmp_path, command):
   r, sent = frameapp(tmp_path, '')
   out, sent = _socket_car(tmp_path, r, sent, {'ask': 'car', 'command': command})
-  assert out['status'] == 'failed' and sent == []   # 시동·트렁크·엉뚱한 명령은 웹 car 통로로 안 나간다
+  assert out['status'] == 'failed' and sent == []   # 확인하지 않은 차의 시동, 트렁크·엉뚱한 명령은 웹 car 통로로 안 나간다
+
+
+def test_web_car_start_after_the_owner_confirmed_it(tmp_path):
+  for command, codes in (('VEHICLE_START', [1, 3]), ('VEHICLE_STOP', [4])):
+    r, sent = trail(tmp_path)
+    for c in ('VEHICLE_START', 'VEHICLE_STOP'):
+      r.verified.add('CHEVROLET_TRAILBLAZER', c)
+
+    async def send(op, body=b'', r=r, sent=sent):
+      sent.append(body[-1])
+      r.reply(op, 0, '[tx] ARMED 15s' if op == b1.CAR else {1: LOCKS, 3: STARTS, 4: '[tx] RSOFF OK bcm=yes'}[body[1]])
+    r.board.send = send
+    out, sent = _socket_car(tmp_path, r, sent, {'ask': 'car', 'command': command})
+    assert out['status'] == 'done' and [c for c in sent if c != 0x80] == codes
 
 
 def test_app_lock_refusal_reads_the_board_reason(tmp_path):
