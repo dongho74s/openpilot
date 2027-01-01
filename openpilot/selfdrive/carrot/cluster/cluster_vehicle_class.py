@@ -25,6 +25,7 @@ except ModuleNotFoundError:
 VEHICLE_CLASS_PATH = "/data/vehicle-class-shadow/latest.json"
 VEHICLE_CLASS_MAX_AGE_NS = 1_500_000_000
 VEHICLE_CLASS_READ_S = 0.25
+VEHICLE_CLASS_READ_GPU_S = 0.1      # found on the GPU, five times a second (vehicle_class_gpu.py)
 KINDS = {"car", "truck", "moto", "ped"}
 # Road camera (ar_ox): focal 2648 px on 1928 width, as in vehicle_class_shadow.
 FOCAL_FRAC = 2648.0 / 1928.0
@@ -105,7 +106,7 @@ class VehicleClassReader:
   def read(self) -> tuple[VehicleClassDetection, ...]:
     now = self.mono()
     if now >= self.next_read:
-      self.next_read = now + VEHICLE_CLASS_READ_S
+      self.next_read = now + (VEHICLE_CLASS_READ_GPU_S if (self.record or {}).get("backend") == "gpu" else VEHICLE_CLASS_READ_S)
       try:
         mtime_ns = os.stat(self.path).st_mtime_ns
         if mtime_ns != self.mtime_ns:

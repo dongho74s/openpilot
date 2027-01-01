@@ -14,7 +14,8 @@ Safety / load rules (same pattern as signal_color_shadow):
 - Opt-in only: /data/vehicle-class-shadow/enabled == '1' AND a hash-pinned
   model artifact installed beside it. Default off, absent model = no process.
 - Little cores only, nice 19, one OpenCV thread, <=2 Hz and <=33% of one CPU
-  average duty (next_delay). A slow frame never queues catch-up work.
+  average duty (next_delay). A slow frame never queues catch-up work. While a USB eGPU drives the comma's own GPU may
+  do it at 5 Hz instead, once turned on after a test: vehicle_class_gpu.py.
 - Output is latest.json (atomic replace) + a rate-limited cloudlog event.
   The web server serves latest.json read-only; stale data draws as 'car'.
 
@@ -301,6 +302,9 @@ def calibration(sm):
   return rpy, height[0] if height and 0.8 < height[0] < 2.5 else None, wide
 
 
+SIGHTING_S = 0.4      # sightings closer together are one: on the GPU five come in a second
+
+
 class KindTracker:
   """Stable ids + kind voting so sprites do not flicker frame to frame.
 
@@ -351,7 +355,10 @@ class KindTracker:
         self.tracks[best] = {'kind': 'car', 'pending': None, 'pending_n': 0, 'seen': [], 'sure': False}
       used.add(best)
       tr = self.tracks[best]
-      tr['seen'] = [*tr['seen'][-3:], d]
+      if now - tr.get('kept', -math.inf) < SIGHTING_S and len(tr['seen']) > 1:
+        tr['seen'][-1] = d          # many pictures a second: the last four sightings still tell of more than a moment
+      else:
+        tr['seen'], tr['kept'] = [*tr['seen'][-3:], d], now
       tr['sure'] = tr['sure'] or d['kind'] != 'ped' or d['conf'] >= SURE_PERSON
       if self.rides(tr['seen']):
         tr['kind'], tr['pending'], tr['pending_n'] = 'moto', None, 0
@@ -359,10 +366,10 @@ class KindTracker:
         tr['pending'], tr['pending_n'] = None, 0
       elif d['kind'] == tr['pending']:
         tr['pending_n'] += 1
-        if tr['pending_n'] >= 2:
+        if tr['pending_n'] >= 2 and now - tr['pending_at'] >= SIGHTING_S:
           tr['kind'], tr['pending'], tr['pending_n'] = d['kind'], None, 0
       else:
-        tr['pending'], tr['pending_n'] = d['kind'], 1
+        tr['pending'], tr['pending_n'], tr['pending_at'] = d['kind'], 1, now
       tr.update(cx=d['cx'], bottom=d['bottom'], last=now, conf=d['conf'])
       out.append({**d, 'id': best, 'voted_kind': tr['kind'], 'sure': tr['sure']})
     return out
@@ -448,7 +455,8 @@ def detect(net, small, img_w, img_h):
   return [d for d in found if d['kind'] != 'ped' or not is_post(d, small, img_w, img_h)]
 
 
-def run(directory=DIRECTORY, duration=None):
+def run(directory=DIRECTORY, duration=None, backend='cpu', until=None):
+  """until: stops when that says so. backend 'gpu': in vehicle_class_gpu's worker process only."""
   import fcntl
   directory = Path(directory)
   if not requested(directory):
@@ -469,17 +477,22 @@ def run(directory=DIRECTORY, duration=None):
     from openpilot.cereal import messaging
     from openpilot.common.swaglog import cloudlog
     sm = messaging.SubMaster(['liveCalibration', 'carState'])
-    net = cv2.dnn.readNetFromONNX(str(validate_artifact(directory)))
-    net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
-    net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+    path = validate_artifact(directory)
+    if backend == 'gpu':
+      from openpilot.selfdrive.carrot.vehicle_class_gpu import GpuNet, delay
+      net = GpuNet(directory)
+    else:
+      net = cv2.dnn.readNetFromONNX(str(path))
+      net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+      net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
     clients = {'road': VisionIpcClient('camerad', VisionStreamType.VISION_STREAM_ROAD, True),
                'wide': VisionIpcClient('camerad', VisionStreamType.VISION_STREAM_WIDE_ROAD, True)}
     trackers = {name: KindTracker() for name in clients}
     start, previous, last_log = time.monotonic(), {}, dict.fromkeys(clients, 0.0)
     slow, camera = False, 'road'
-    cloudlog.event('vehicleClassShadowLoaded', model_sha256=MODEL_SHA256, max_hz=2,
+    cloudlog.event('vehicleClassShadowLoaded', model_sha256=MODEL_SHA256, max_hz=5 if backend == 'gpu' else 2, backend=backend,
                    target_cpu_duty=0.33, stream='road+wide', display_only=True)
-    while requested(directory) and (duration is None or time.monotonic() - start < duration):
+    while requested(directory) and (duration is None or time.monotonic() - start < duration) and not (until and until()):
       sm.update(0)
       slow = is_slow(slow, sm['carState'].vEgo) if sm.seen['carState'] else False
       if not slow:
@@ -520,7 +533,8 @@ def run(directory=DIRECTORY, duration=None):
                 'focal_frac': (WIDE_FOCAL_FRACS if wide else FOCAL_FRACS).get(frame.width, FOCAL_FRAC),
                 'camera': camera, 'both_cameras': slow,
                 'recorded_monotonic_ns': time.monotonic_ns(),
-                'work_ms': elapsed * 1000, 'cpu_ms': cpu * 1000,
+                'work_ms': elapsed * 1000, 'cpu_ms': cpu * 1000, 'backend': backend,
+                **({'gpu_ms': net.busy_s * 1000} if backend == 'gpu' else {}),
                 'detections': [{k: (round(v, 4) if isinstance(v, float) else v)
                                 for k, v in d.items()} for d in dets]}
       temporary = directory / 'latest.tmp'
@@ -531,12 +545,18 @@ def run(directory=DIRECTORY, duration=None):
         cloudlog.event('vehicleClassShadow', **record)
       if slow:
         camera = 'road' if wide else 'wide'
-      time.sleep(next_delay(elapsed, cpu))
+      time.sleep(delay(elapsed, cpu, net.busy_s) if backend == 'gpu' else next_delay(elapsed, cpu))
 
 
 def main():
+  from openpilot.selfdrive.carrot.vehicle_class_gpu import supervise, wanted
   try:
-    run()
+    while requested():
+      if wanted():
+        supervise()
+      else:
+        run(until=wanted)
+      time.sleep(0.5)
   except Exception:
     from openpilot.common.swaglog import cloudlog
     cloudlog.exception('vehicleClassShadowDisabled; display unchanged')

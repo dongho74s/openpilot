@@ -28,13 +28,18 @@ MAX_LATERAL_M = 9.0
 KEEP_NS = 3_500_000_000       # followed this long after it was last seen: a comma takes 1 to 3 s from picture to picture
 KEEP_BOTH_NS = 6_000_000_000  # the same with two cameras in turn, standing or driving slowly
 MISSED = 2                    # and gone at once when this many pictures in a row of its camera are without it
+MISSED_NS = 700_000_000       # for that long: on the GPU five pictures come in a second
 GAIN_PLACE = 0.55
 GAIN_SPEED = 0.25
+CALM_DT_S, CALM_SIGHTINGS, CALM_PLACE, CALM_SPEED = 0.45, 5, 0.35, 0.1     # the same when pictures come faster than that, once it
+                              # is known: each estimate's error would shake the speed
 FIRST_SPEED = 0.4             # share of the first two sightings' speed that is believed
 MAX_CLOSING_MPS = 45.0
 MAX_ACROSS_MPS = 3.0
 ONCOMING_MPS = 4.0            # over the ground, toward us
 ONCOMING_SIGHTINGS = 3
+ONCOMING_M, ONCOMING_SHARE = 3.0, 0.14    # and so much nearer over the ground since it was first seen, or that share of how far it was:
+                              # the estimates far away are off by more
 RIDES_MPS, RIDES_SHARE, RIDES_S = 5.0, 0.5, 2.0   # a "person" who came along with us, faster than this and than that share
                                                  # of our speed for that long, rides a motorcycle
 SAME_BEARING = 0.03
@@ -149,6 +154,11 @@ class CameraCars:
     at, way = next(((t, d) for t, d in reversed(self.ways) if t <= t_ns))
     return way + (self.driven - way) * (t_ns - at) / max(1, self.ways[-1][0] - at)
 
+  def _came(self, track: Track) -> bool:
+    """Whether it came nearer over the ground since it was first seen; yes when that is not known."""
+    driven = self._driven_at(track.t_ns) if track.since[0] else None
+    return driven is None or track.forward - track.since[1] + driven - track.since[2] < -max(ONCOMING_M, ONCOMING_SHARE * track.since[1])
+
   def _rides(self, track: Track, t_ns: int, forward: float) -> None:
     driven = self._driven_at(t_ns)
     if driven is None:
@@ -185,7 +195,7 @@ class CameraCars:
         continue
       if any(_same(forward, lateral, track.kind, o.forward_m, o.lateral_m) for o in out):
         continue   # the other camera's
-      oncoming = track.sightings >= ONCOMING_SIGHTINGS and ego_mps + track.forward_v < -ONCOMING_MPS
+      oncoming = track.sightings >= ONCOMING_SIGHTINGS and ego_mps + track.forward_v < -ONCOMING_MPS and self._came(track)
       one = CameraObject((WIDE_ID_OFFSET if camera == "wide" else ID_OFFSET) + key, forward, lateral, KINDS[track.kind], track.kind, oncoming, True)
       if any((o.object_id >= WIDE_ID_OFFSET) != (camera == "wide") and _into(one, o) for o in out):
         continue   # the other camera's as well, placed a little beside it
@@ -258,12 +268,14 @@ class CameraCars:
         continue
       guess_f, guess_l = track.at(t_ns)
       off_f, off_l = forward - guess_f, lateral - guess_l
-      gain_v = FIRST_SPEED if track.sightings == 1 else GAIN_SPEED
-      track.forward, track.lateral = guess_f + GAIN_PLACE * off_f, guess_l + GAIN_PLACE * off_l
+      calm = dt < CALM_DT_S and track.sightings >= CALM_SIGHTINGS
+      gain_p = CALM_PLACE if calm else GAIN_PLACE
+      gain_v = FIRST_SPEED if track.sightings == 1 else CALM_SPEED if calm else GAIN_SPEED
+      track.forward, track.lateral = guess_f + gain_p * off_f, guess_l + gain_p * off_l
       track.forward_v = _limit(track.forward_v + gain_v * off_f / dt, MAX_CLOSING_MPS)
       track.lateral_v = _limit(track.lateral_v + gain_v * off_l / dt, MAX_ACROSS_MPS)
       track.cut = cut
       track.t_ns, track.sightings, track.missed = t_ns, track.sightings + 1, 0
       self._rides(track, t_ns, forward)
       track.kind = "moto" if kind == "ped" and track.rides else kind
-    self.tracks = {k: t for k, t in self.tracks.items() if t.missed < MISSED}
+    self.tracks = {k: t for k, t in self.tracks.items() if t.missed < MISSED or t_ns - t.t_ns < MISSED_NS}
