@@ -528,7 +528,7 @@ def mock_search(*, payload=None, status=200, error=None, block=None):
   async def get(url, **kwargs):
     assert url == 'https://api.mapbox.com/search/geocode/v6/forward'
     assert kwargs['params']['access_token'] == 'pk.test-private'
-    assert kwargs['params']['permanent'] == 'true'
+    assert kwargs['params']['permanent'] == 'false'
     assert kwargs['timeout'].total == 8
     assert not kwargs['allow_redirects']
     if block:

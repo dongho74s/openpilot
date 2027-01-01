@@ -105,7 +105,7 @@ async def search(request):
   async with state.lock:
     state.next_request = time.monotonic() + 1.
     try:
-      params = {'q': query, 'access_token': token, 'limit': '5', 'autocomplete': 'false', 'permanent': 'true'}
+      params = {'q': query, 'access_token': token, 'limit': '5', 'autocomplete': 'false', 'permanent': 'false'}
       async with request.app['http'].get(
         'https://api.mapbox.com/search/geocode/v6/forward', params=params,
         timeout=aiohttp.ClientTimeout(total=8), allow_redirects=False,
