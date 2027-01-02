@@ -838,8 +838,9 @@ class CarController(CarControllerBase):
             # The 2-bit 0x2CB index went 3 -> 0, and the comma pedal drops a frame whose 4-bit counter does not step by
             # one: a release could wait a command (Codex review 2026-12-13 R1)
             self.pedal_counter = (self.pedal_counter + 1) % 16
-            # Only the tap ever presses this pedal, with its own channel layout (E, D = 2 E; traverse_pedal.py)
-            can_sends.append(create_traverse_pedal_command(*traverse_pedal_cmd, self.pedal_counter))
+            # Only the tap ever presses this pedal, with its own channel layout (E, D = 2 E; the Trailblazer D, E; traverse_pedal.py)
+            can_sends.append(create_traverse_pedal_command(*traverse_pedal_cmd, self.pedal_counter,
+                                                           high_first=self.trailblazer_pedal))
           else:
             can_sends.append(create_gas_interceptor_command(self.packer_pt, interceptor_gas_cmd, pedal_idx))
           if self.CP.carFingerprint in CC_REGEN_PADDLE_CAR and press_regen_paddle:

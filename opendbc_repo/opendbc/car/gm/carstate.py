@@ -12,7 +12,7 @@ from opendbc.car.gm.cluster_speed import gm_bolt_cluster_ratio, gm_bolt_cluster_
   MALIBU_CLUSTER_RATIO
 from opendbc.car.gm.values import BOLT_CLUSTER_CAR, MALIBU_CLUSTER_CAR
 from opendbc.car.gm.traverse_pedal import GAS_PRESSED_THRESHOLD as TRAVERSE_PEDAL_GAS_THRESHOLD, PEDAL_SENSOR_LEN, \
-  REST_ALPHA as TRAVERSE_PEDAL_REST_ALPHA
+  REST_ALPHA as TRAVERSE_PEDAL_REST_ALPHA, sensor_d
 from opendbc.car.gm.manual_auto_hold import ManualAutoHold, manual_hold_supported
 from opendbc.car.gm.lateral_sensors import EBCM_VEHICLE_DYNAMIC_ADDR, LateralSensorsWatch
 from opendbc.car.gm.stock_fcw import StockFcw, stock_fcw_replay_supported, stock_fcw_supported
@@ -347,10 +347,15 @@ class CarState(CarStateBase):
         self.traverse_pedal_ts_nanos = pt_cp.ts_nanos["GAS_SENSOR"]["STATE"]
         if full and self.traverse_pedal_state == 0 and not ret.gasPressed:
           # the tap presses from here (traverse_pedal.tap_command); the sensor report never includes the pedal's own press
-          _, (scale2, offset2) = INTERCEPTOR_GAS_SCALE
-          d = round((pt_cp.vl["GAS_SENSOR"]["INTERCEPTOR_GAS2"] - offset2) / scale2)
+          (scale1, offset1), (scale2, offset2) = INTERCEPTOR_GAS_SCALE
+          d = sensor_d(round((pt_cp.vl["GAS_SENSOR"]["INTERCEPTOR_GAS"] - offset1) / scale1),
+                       round((pt_cp.vl["GAS_SENSOR"]["INTERCEPTOR_GAS2"] - offset2) / scale2),
+                       high_first=self.CP.carFingerprint == CAR.CHEVROLET_TRAILBLAZER)
           rest = self.traverse_pedal_rest_d
-          self.traverse_pedal_rest_d = float(d) if rest is None else rest + (d - rest) * TRAVERSE_PEDAL_REST_ALPHA
+          if d is None:
+            self.traverse_pedal_rest_d = None  # not the calibrated pedal's order: no tap
+          else:
+            self.traverse_pedal_rest_d = float(d) if rest is None else rest + (d - rest) * TRAVERSE_PEDAL_REST_ALPHA
     else:
       ret.gas = pt_cp.vl["AcceleratorPedal2"]["AcceleratorPedal2"] / 254.
       ret.gasPressed = ret.gas > 1e-5

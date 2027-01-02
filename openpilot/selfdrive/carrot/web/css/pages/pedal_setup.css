@@ -1,0 +1,12 @@
+/* Tools › Comma pedal: the card and its opened panel. Taken from upstream jetson_setup.css, which this branch does not carry. */
+#pageTools #pedalSetup [hidden], #pageTools #pedalSetup[hidden] { display: none !important; }
+#pageTools #pedalSetup .tools-list > .jetson-setup__row.btn { padding-top: 14px; padding-bottom: 14px; }
+#pageTools #pedalSetup .tools-list > .jetson-setup__row.btn[aria-expanded="true"]::after { transform: rotate(135deg); }
+#pedalSetup .jetson-setup { display: grid; gap: 12px; justify-items: start; padding: 2px 18px 18px; color: var(--tl-ink2); font-size: 14px; line-height: 1.5; letter-spacing: -0.01em; }
+#pedalSetup .jetson-setup p { margin: 0; overflow-wrap: anywhere; }
+#pedalSetup .jetson-setup strong { color: var(--tl-ink); font-size: 15px; font-weight: 650; }
+#pedalSetup .jetson-setup .jetson-setup__title--error { color: var(--tl-danger); }
+#pedalSetup .jetson-setup__progress { width: 100%; height: 8px; accent-color: var(--md-primary); }
+#pedalSetup .jetson-setup__steps { margin: 0; padding-left: 20px; }
+#pedalSetup .jetson-setup__steps li + li { margin-top: 4px; }
+#pedalSetup .jetson-setup .btn { width: auto; min-height: 42px; margin-top: 4px; padding: 0 16px; border-radius: 999px; }

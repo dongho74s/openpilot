@@ -1,6 +1,7 @@
 """The pedal flasher against a small model of the pedal's bootloader. The real bootloaders were run in an emulator (docs)."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import random
 import signal
 import struct
@@ -167,9 +168,50 @@ def test_half_a_vin_is_none(vin):
 def test_flash(key):
   pedal, code, order = Pedal(), pedal_flash.load(key), []
   pedal.car = lambda: car(vin=BOLT_EUV if key == 'bolt-2022' else TRAVERSE)
-  tracks = pedal_flash.flash(pedal, key, lambda stage, percent=None: order.append(stage), lambda state: order.append((state, pedal.app)))
-  assert pedal.app == code and tracks == [617, 305] and pedal.erased == [1]
+  found = pedal_flash.flash(pedal, key, lambda stage, percent=None: order.append(stage), lambda state: order.append((state, pedal.app)))
+  assert pedal.app == code and found['tracks'] == [617, 305] and found['heard'] and pedal.erased == [1]
   assert list(dict.fromkeys(order)) == ['find', ('unfinished', OLD), 'write', 'check', ('done', code)]
+
+
+@pytest.mark.parametrize('key', ('measure', 'traverse-2022'))
+@pytest.mark.parametrize('seconds', (0., 1.5, 2.65))
+@pytest.mark.parametrize('after', (1, 8, 76))
+def test_it_says_when_it_heard_the_pedal_last(monkeypatch, tmp_path, clock, key, seconds, after):
+  """And that it did not, when the pedal was off since its new firmware began: before its first word, or later. A calibration asks
+  about that, but nothing comes after a verified one: that is not done then."""
+  vin, _, _ = session(monkeypatch, tmp_path)
+  class Off(Pedal):
+    reads, last = 0, 0.
+    def can_recv(self):
+      if self.erased and not self.loader:
+        self.reads += 1
+        if self.reads == after:
+          clock.now += seconds
+          self.index -= after > 1    # the count goes on as if nothing had been
+          self.inputs = lambda: (640, 320)
+        self.last = clock.now
+      return super().can_recv()
+  pedal = Off()
+  pedal.car = (lambda: car(vin=vin)) if key == 'measure' else pedal.car
+  status, record = run(pedal, key)
+  if seconds > 2. and key != 'measure':
+    assert (status['state'], status['code'], record['state']) == ('error', 'silent', 'unfinished')
+    return
+  assert (status['state'], record['state']) == ('done', 'done')
+  assert status['heard'] == (0. if seconds > 2. else pytest.approx(pedal.last, abs=.01))
+  assert status['tracks'] == ([640, 320] if seconds > 2. or after < 60 else [617, 305])      # what is there now
+
+
+def test_a_request_that_could_not_be_written_is_not_waited_for(monkeypatch):
+  write = pedal_flash.write
+  def full(path, *args, **more):
+    if path == pedal_flash.REQUEST:
+      raise OSError(28, 'full')
+    write(path, *args, **more)
+  monkeypatch.setattr(pedal_flash, 'write', full)
+  with pytest.raises(OSError):
+    pedal_flash.ask('traverse-2022')
+  assert pedal_flash.read(pedal_flash.STATUS) is None and pedal_flash.request() is None
 
 
 def test_a_pedal_that_waits_in_its_bootloader_is_flashed_too():
@@ -270,8 +312,8 @@ def test_messages_that_are_not_the_pedal_do_not_count():
     pedal_flash.Link(Frozen()).sensors()
 
 
-def run(pedal):
-  pedal_flash.ask('traverse-2022')
+def run(pedal, key='traverse-2022'):
+  pedal_flash.ask(key)
   pedal_flash.run(pedal_flash.request(), ['serial'], lambda serial: pedal)
   return pedal_flash.read(pedal_flash.STATUS), pedal_flash.read(pedal_flash.RECORD)
 
@@ -653,7 +695,7 @@ def test_a_calibration_needs_the_pedal_on_the_accelerator(monkeypatch, tmp_path)
 def test_a_verified_one_goes_only_into_the_car_it_was_asked_for(monkeypatch, tmp_path):
   _, _, _ = session(monkeypatch, tmp_path)
   mine, his = (pedal_cal.car_mark({pedal_flash.VIN[0]: (0., vin[:8]), pedal_flash.VIN[1]: (0., vin[8:])}) for vin in (TRAVERSE, b'GNEV0000P0000001'))
-  trial = {'car': mine, 'touched': True, 'trial': True}
+  begun = {'car': mine, 'touched': True}
 
   def flash(of, inputs=(617, 305)):
     pedal = Pedal()
@@ -666,22 +708,22 @@ def test_a_verified_one_goes_only_into_the_car_it_was_asked_for(monkeypatch, tmp
 
   pedal, status, record = flash(his)
   assert status['code'] == 'car' and not pedal.erased and record is None
-  pedal, status, record = flash(mine, (25, 57))       # allowed on the harness box alone, but that does not end a trial
-  assert status['state'] == 'done' and record['loose'] and pedal_flash.unfit(trial, record) and not pedal_flash.unfit({}, record)
+  pedal, status, record = flash(mine, (25, 57))       # allowed on the harness box alone, but that does not end a calibration
+  assert status['state'] == 'done' and record['loose'] and pedal_flash.unfit(begun, record) and not pedal_flash.unfit({}, record)
   pedal, status, record = flash(mine)
-  assert status['state'] == 'done' and 'loose' not in record and not pedal_flash.unfit(trial, record)
+  assert status['state'] == 'done' and 'loose' not in record and not pedal_flash.unfit(begun, record)
   pedal, status, record = flash(None)
-  assert status['state'] == 'done' and pedal_flash.unfit(trial, record)       # nobody knows whose it was
+  assert status['state'] == 'done' and pedal_flash.unfit(begun, record)       # nobody knows whose it was
 
 
 def test_the_warning_never_ends_in_between(monkeypatch, tmp_path):
   _, _, _ = session(monkeypatch, tmp_path)
   mine = pedal_cal.car_mark({pedal_flash.VIN[0]: (0., TRAVERSE[:8]), pedal_flash.VIN[1]: (0., TRAVERSE[8:])})
-  trial, seen, write = {'car': mine, 'touched': True, 'trial': True}, [], pedal_flash.write
+  begun, seen, write = {'car': mine, 'touched': True}, [], pedal_flash.write
   def noted(path, value, *args, **kwargs):
     write(path, value, *args, **kwargs)
     if path == pedal_flash.RECORD:
-      seen.append(pedal_flash.unfit(trial, pedal_flash.read(path)))
+      seen.append(pedal_flash.unfit(begun, pedal_flash.read(path)))
   monkeypatch.setattr(pedal_flash, 'write', noted)
   pedal = Pedal()
   pedal.car, pedal.inputs = car, lambda: (25, 57)
@@ -694,8 +736,11 @@ def test_the_warning_never_ends_in_between(monkeypatch, tmp_path):
 
 
 def test_the_finished_one_goes_only_onto_a_pedal_that_runs(monkeypatch, tmp_path):
-  vin, _, _ = session(monkeypatch, tmp_path)
-  for key, state in (('fitted', 'error'), ('measure', 'done')):       # only the bootloader is left: it may be any pedal
+  vin, _, save = session(monkeypatch, tmp_path)
+  measured = {'rest': {'x': [309, 601]}}
+  # Only the bootloader is left: it may be any pedal. One that is put back was not measured just now, and is compared afterwards.
+  for key, state, raw in (('fitted', 'error', measured), ('measure', 'done', measured), ('fitted', 'done', {})):
+    save(raw=raw)
     pedal = Pedal(loader=True)
     pedal.car = lambda: car(vin=vin)
     assert pedal_flash.ask(key)
@@ -752,7 +797,14 @@ def test_the_finished_one_goes_only_onto_the_pedal_that_was_measured(monkeypatch
   for silent in (.3, .8, 1.2):   # time nobody saw is no time it was the same
     assert one(lambda t, silent=silent: None if t % (silent + .1) < silent else other) == ('other_pedal', [])
   assert one(lambda t: None if t % .5 < .3 else same)[1] == []   # never long enough in one piece
-  assert one(lambda t: other if t % .4 < .02 else same) == ('other_pedal', [])
+  assert one(lambda t: other if t % .4 < .08 else same) == ('other_pedal', [])
+  for begins in (.4, .54, .56, .58):           # up to the frame it would have been enough with
+    for now in ((341, 690), (305, 690), (25, 57), other):
+      assert one(lambda t, begins=begins, now=now: now if t >= begins else same)[1] == []
+    assert one(lambda t, begins=begins: (3100, 617) if t >= begins else same)[1] == []
+  for now in ((305, 690), (3100, 617), (500, 617), (150, 617)):
+    assert one(lambda t, now=now: now if t % .4 < .02 else same) == ('other_pedal', [])
+  assert one(lambda t: (305, 617) if t % .1 < .06 else (341, 617) if t % .1 < .08 else (284, 599)) == (None, [1])   # as a Traverse's spikes
   look = pedal_flash.blocked
   for stall, erased in ((0., [1]), (.32, [])):   # right before it starts, and nobody knows what the pedal gives by now
     def late(car, now, stall=stall):
@@ -778,6 +830,130 @@ def test_the_end_of_the_output_shows_in_the_pedals_own_counts():
   check['full']['most'] = check['full']['high'] / out
   check['full']['high'] -= .8
   assert not pedal_cal.judge(stock, check) and pedal_cal.judge(stock, check, made).keys() == {'deep'}
+
+
+def pressed(stock, made, inputs, frames, bent=None, size=.065, phase=.5, noise=0., chance=None):
+  """What a finished pedal says at 50 a second: twice to the floor and once halfway, each in and out within so many frames. Its high
+  input reads more around bent than when it was made."""
+  span, said = inputs(1.)[1] - inputs(0.)[1], []
+  for top in (1., 1., .5):
+    ways = [min(top, (frame + phase) / frames) for frame in range(int(frames * top) + 1)]
+    for way in ways + [top - way for way in ways]:
+      low, high = inputs(way)
+      if bent and abs(way - bent) < .12:
+        high += span * size * math.cos(math.pi * (way - bent) / .24) ** 2
+      pair = [value + (chance.gauss(0., noise) if noise else 0.) for value in put_out(made, (low, high), 1.).values()]
+      if not said or abs(max(pair) - max(said[-1])) >= 4:
+        said.append(pair)
+  try:
+    return pedal_cal.aside(stock, stock, made, said)
+  except pedal_cal.CalError as error:
+    assert error.code == 'slower'
+
+
+# What a Traverse's low output was off in one frame, each as often as it was seen: at rest, and at the floor
+SPIKES = (-21, -4, -2, -1, -1, -1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 7, 13, 20, 24, 36), (-61, -14, -2, -1, -1, -1, 0, 0, 0, 1, 2, 9, 16, 26)
+
+
+def traverse():
+  """What the one that was recorded gives at rest and at the floor, what that is in steps, and the stock pedal."""
+  rest, full, scale = (287, 566), (1268, 2536), 255 / 5000
+  made = {'out': {'high': (1.608 * scale, 29.3 * scale, 0, 0), 'low': (1.6123 * scale, -10.4 * scale, 0, 0)}}
+  highs = [1.608 * scale * value + 29.3 * scale for value in (rest[1], full[1])]
+  stock = {name: {'high': high, 'low': .4969 * high + .17} for name, high in (('rest', highs[0]), ('half', sum(highs) / 2), ('full', highs[1]))}
+  return rest, full, made, stock
+
+
+@pytest.mark.parametrize('frames', (8, 12, 30, 200))
+def test_an_output_that_is_gone_in_one_frame_shows_wherever_the_foot_is(frames):
+  (rest, full, made, stock), chance = traverse(), random.Random(5)
+  ways = [0.] * 9 + [frame / frames for frame in range(frames + 1)] + [1.] * 9
+  said = []
+  for way in ways + ways[::-1]:
+    low, high = (a + way * (b - a) for a, b in zip(rest, full, strict=True))
+    said.append((round(low + chance.choice(SPIKES[way == 1.])), round(high + chance.gauss(0., 1.5))))
+  for at in range(4, len(said)):
+    near, (low, high) = said[at - 4:at], said[at]
+    assert not pedal_cal.broke(stock, made, [*near, (low, high)])
+    for now in ((0, high), (low, 0), (25, 57), (3350, high), (low, 3350), (low - 230, high), (low + 230, high),
+                (low, high + 450), (low, high - 450)):
+      assert pedal_cal.broke(stock, made, [*near, now]), (at, now, near)
+      assert pedal_cal.broke(stock, made, [*(pair[::-1] for pair in near), now[::-1]])
+    for share in (.6, 1.3) if frames == 200 else (.6,):   # both outputs. Up, while the foot goes there fast, it may have been the foot.
+      for some in range(1, 1 + min(2, frames // 12)):
+        jumped = [tuple(value * share for value in pair) for pair in said[at:at + some]]
+        after = said[at + some:at + some + 1]
+        assert not after or pedal_cal.broke(stock, made, [*said[at - 2:at], *jumped, *after]), (at, share, some)
+  assert not pedal_cal.broke(stock, made, [(low + 300, high) for low, high in said[:5]])     # always the same: judge() says what that is
+  there = [(low + 60 * at, high + 120 * at) for low, high in said[:1] for at in (0, 1, 0)]
+  assert pedal_cal.broke(stock, made, there) and not pedal_cal.broke(stock, made, there, 1)   # with frames missing it may have been the foot
+  for bad in range(5):                                                                    # and it shows once the others are there
+    assert pedal_cal.broke(stock, made, [(3350, high) if at == bad else (low, high) for at, (low, high) in enumerate(said[:5])])
+
+
+def test_an_output_that_spikes_is_neither_bent_nor_measured_wrong():
+  """At rest and held halfway or at the floor there are far more spikes than frames on the way."""
+  (rest, full, made, stock), chance = traverse(), random.Random(4)
+  for frames in (30, 50):
+    for half in (.36, .42, .5, .58, .64):
+      ways = [0.] * 50
+      for top in (1., 1., half):
+        up = [top * (frame + chance.random()) / frames for frame in range(frames)]
+        ways += up + [top] * 150 + up[::-1] + [0.] * 150
+      near, said = [], []
+      for way in ways:
+        low, high = (a + way * (b - a) for a, b in zip(rest, full, strict=True))
+        near = [*near, (low + chance.choice(SPIKES[way == 1.]), high + chance.gauss(0., 1.5))][-pedal_cal.NEAR:]
+        seen = pedal_cal.settled(near)
+        if not said or abs(max(seen) - max(said[-1])) >= 4:
+          said.append(seen)
+      assert abs(pedal_cal.aside(stock, stock, made, said)) < pedal_cal.ASIDE
+      assert len(pedal_cal.curve(said, (rest[0], full[0]), (rest[1], full[1]))) > 8
+
+
+def test_a_bend_on_the_way_shows_wherever_it_is():
+  stock, raw, inputs, _ = synthetic(47.94, 171.36, 412., -19.)
+  made, chance = pedal_cal.fit(stock, raw), random.Random(3)
+  for frames in (15, 20, 30, 50):
+    for phase in (.1, .5, .9):
+      assert abs(pressed(stock, made, inputs, frames, phase=phase, noise=5., chance=chance)) < pedal_cal.ASIDE / 2
+      for bent in range(12, 89, 3):
+        for size in (-.065, .065):
+          found = pressed(stock, made, inputs, frames, bent / 100, size, phase, 5., chance)
+          assert frames == 15 and found is None or abs(found) > pedal_cal.ASIDE, (frames, bent, size)
+  for frames in (6, 8, 10):                    # too fast for either
+    for bent in (None, .21, .25):
+      assert pressed(stock, made, inputs, frames, bent) is None
+
+
+@pytest.mark.parametrize('off, loose', ((0, False), (2, False), (3, True), (5, True)))
+def test_what_the_last_frames_say_counts(monkeypatch, off, loose):
+  """It came off the accelerator while the new firmware was looked at."""
+  class Off(Pedal):
+    def can_recv(self):
+      if self.erased and not self.loader:
+        self.reads = getattr(self, 'reads', 0) + 1
+        self.inputs = (lambda: (57, 25)) if self.reads > 81 - off else (lambda: (617, 305))
+      return super().can_recv()
+  status, record = run(Off())
+  assert status['state'] == record['state'] == 'done' and record.get('loose', False) == loose
+  assert status['tracks'] == ([57, 25] if loose else [617, 305])
+
+
+def test_far_behind_where_the_output_was_seen_a_step_counts_for_less():
+  stock, raw, inputs, out = synthetic(47.94, 171.36, 412., -19., (0., 1., 0., .965))
+  made = pedal_cal.fit(stock, raw)
+  check = {name: put_out(made, inputs(way), out) for name, way in (('rest', 0.), ('half', .5), ('full', 1.))}
+  for value in check.values():
+    value |= {'x': [(value[name] - made['out'][name][1]) / made['out'][name][0] for name in ('low', 'high')], 'most': 0}
+  per_count, zero, first, last = made['out']['high']
+  assert last < max(check['full']['x'])
+  for name, off in (('full', {'out_high'}), ('half', {'half_high'})):
+    x = max(check[name]['x'])
+    line = per_count * x + zero + pedal_cal.MATCH + max(0., x - last) / (last - first) / 2
+    for more, found in ((-.05, set()), (.05, off)):
+      now = {**check, name: {**check[name], 'high': line + more}}
+      assert {key for key in pedal_cal.judge(stock, now, made) if key.endswith('_high')} == found
 
 
 def test_pressed_to_the_floor_at_the_end_no_board_is_much_stronger():

@@ -411,8 +411,11 @@ static bool gm_tx_hook(const CANPacket_t *to_send) {
       // The tap commands APP D (bytes 2-3) at most 450 counts over a resting D the host learns below a track average
       // of 480 (D < ~650), and E (bytes 0-1) = D / 2: never more than ~1100 / 550, about a quarter of the pedal
       const int GM_SDGM_PEDAL_MAX_D = 1100;
-      const int pedal_e = (GET_BYTE(to_send, 0) << 8) | GET_BYTE(to_send, 1);
-      const int pedal_d = (GET_BYTE(to_send, 2) << 8) | GET_BYTE(to_send, 3);
+      // The calibrated Trailblazer pedal has them the other way round: D in bytes 0-1, E in bytes 2-3
+      const int pedal_first = (GET_BYTE(to_send, 0) << 8) | GET_BYTE(to_send, 1);
+      const int pedal_second = (GET_BYTE(to_send, 2) << 8) | GET_BYTE(to_send, 3);
+      const int pedal_e = gm_trailblazer_pedal ? pedal_second : pedal_first;
+      const int pedal_d = gm_trailblazer_pedal ? pedal_first : pedal_second;
       const bool too_deep = (pedal_d > GM_SDGM_PEDAL_MAX_D) || ((2 * pedal_e) > GM_SDGM_PEDAL_MAX_D);
       if (!enable_gas_interceptor ||
           (press && (!get_longitudinal_allowed() || brake_pressed_prev || !gm_pedal_fresh(250000U) || too_deep))) {

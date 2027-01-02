@@ -64,16 +64,26 @@ AT_REST = (-3., 2.)       # steps the board makes of the pedal at rest, over wha
 VOLT = 255 / 5            # steps
 ABOVE = 3.                # steps over the stock pedal's most, where the output stops, whatever comes in
 AT_FLOOR = -10., 3.       # steps the finished pedal may be off the stock one there
+BACK = 1.5                # steps more that it puts out at rest than when it was made: not the pedal it was made for
 DEEP = 2.5                # and that much the pedal itself may put out more. Where its output stops nobody knows how much stronger it
                           # is on the way: an unknown board, or it was not pressed as far when it was measured.
 # Only the low sensor goes further when it is shorted (255 steps, 2.3 times its most), and has to pass on as one: no press reads
 # like that. The high one has no such room (1.16 times), and a normal press must never be taken for it. Shorted alone it does not
 # fit the low one, unless the pedal is at the floor, where it would read the same anyway.
 SHORTED_LOW = 1.7
+# One in five frames of a Traverse's pedal at rest had the low output off by up to 36 of 287 counts, and by 60 at the floor, mostly
+# alone. Of five the middle one was within 3% but once in 300.
+NEAR = 5
 BINS = 12
 # How far the high sensor's input may be off a straight line against the low one's, as a share of the way. In a Bolt EUV's pedal the
 # low input sags by 7% towards the floor. The other way round it would be the high one, and halfway the car would see too much.
 BENT = (-0.12, 0.03)
+# How far the finished pedal's low output may be off its high one on the way, in steps: the middle of what one part of the way gave.
+# It was 1.4 in a Traverse's, tuned by hand. In a third of a part it was 4.5: so narrow a bend looks like a good pedal that moves.
+ASIDE = 3.
+SKIP = 12.                # and in one frame, against those around it. There it was 4.9 at most, in 7177 of them.
+BLIP = 8.                 # steps that one frame or two may be past those before and after them. There that was 2.3.
+SUNK = 0.12               # of what it gives at rest: so far below it no foot brings it. There it was 0.035.
 DEAD = 110                # counts of a pedal that is powered but not on the accelerator, at most 57. On it the low sensor gives 170 or more.
 
 
@@ -194,16 +204,24 @@ def check_stock(stock):
   return gain, offset
 
 
+def middle(values):
+  return sorted(values)[len(values) // 2]
+
+
+def settled(frames):
+  """What the pedal says, from its newest NEAR frames: the middle of each output. In between it follows the foot like one frame does."""
+  return tuple(middle(values) for values in zip(*frames, strict=True))
+
+
 def curve(pairs, low, high):
   """What the high sensor reads at each reading of the low one: [(low, high)], rising, from rest to full. pairs: what the pedal
   saw on the way. low and high: (rest, full)."""
   width = (low[1] - low[0]) / BINS
   bins = [[] for _ in range(BINS)]
   for a, b in pairs:
-    index = int((a - low[0]) // width)
-    if 0 <= index < BINS:
-      bins[index].append((a, b))
+    bins[min(BINS - 1, max(0, int((a - low[0]) // width)))].append((a, b))   # also what is past the ends, or only spikes were left there
   points = [(low[0], high[0])]
+  slope = (high[1] - high[0]) / (low[1] - low[0])
   missed = 0
   for index, found in enumerate(bins):
     if len(found) < 3:
@@ -212,11 +230,11 @@ def curve(pairs, low, high):
         raise CalError('slower', f'nothing seen around {low[0] + index * width:.0f}')
       continue
     missed = 0
-    x, y = (sorted(value[axis] for value in found)[len(found) // 2] for axis in (0, 1))
-    if x > points[-1][0] + width / 4 and x < low[1] - width / 4:
+    x = middle([a for a, _ in found])
+    y = slope * x + middle([b - slope * a for a, b in found])   # each by itself: a spike of one sensor would pair with another frame
+    if x > points[-1][0] + width / 2 and x < low[1] - width / 2:   # closer, what the two say is off by counts for more than the way
       points.append((x, y))
   points.append((low[1], high[1]))
-  slope = (high[1] - high[0]) / (low[1] - low[0])
   for a, b in points:
     if not inside((b - high[0] - slope * (a - low[0])) / (high[1] - high[0]), BENT):
       raise CalError('curve', f'{a:.0f}, {b:.0f} is off the line')
@@ -269,6 +287,7 @@ def fit(stock, raw, high_first=True):
     out[name] = line(points)
     if not inside(out[name][0], GAIN) or abs(out[name][1]) > OFFSET or any(abs(out[name][0] * x + out[name][1] - y) > MATCH for x, y in points):
       raise CalError('output', f'{name} = {out[name][0]:.4f} * out + {out[name][1]:.1f}')
+    out[name] = (*out[name], points[0][0], points[-1][0])   # and where on that line it was seen
   highs, lows = ((rest['x'][track], full['x'][track]) for track in (high, low))
   if full['high'] > READ:   # it goes on where nobody sees it
     raise CalError('output', f"{full['high']:.0f} steps at the floor")
@@ -277,7 +296,7 @@ def fit(stock, raw, high_first=True):
   targets = {high: ([(x, volts(x)) for x in highs], out['high']), low: ([(x, gain * volts(y) + offset) for x, y in seen], out['low'])}
   tables = []
   for track in (0, 1):
-    points, (per_count, zero) = targets[track]
+    points, (per_count, zero, *_) = targets[track]
     counts = [(x, (y - zero) / per_count) for x, y in points]
     slope = (counts[-1][1] - counts[0][1]) / (counts[-1][0] - counts[0][0])
     if not inside(slope, SLOPE):
@@ -291,13 +310,59 @@ def fit(stock, raw, high_first=True):
   top = (stock['full']['high'] + DEEP - out['high'][1]) / out['high'][0]
   if tables[high][-2] <= top:   # nor may the input's converter end before that, or judge() could not see a pedal that is pressed deeper
     raise CalError('output', f'{highs[1]:.0f} counts at the floor')
-  return {'tables': tables, 'swap': (high == 0) != high_first, 'high': high, 'input': round(per_volt, 1), 'known': known, 'top': round(top, 1),
+  return {'tables': tables, 'swap': (high == 0) != high_first, 'high': high, 'input': round(per_volt, 1), 'known': known, 'top': round(top, 1), 'out': out,
           'gain': round((volts(highs[1]) - volts(highs[0])) / (highs[1] - highs[0]) / out['high'][0], 3)}
+
+
+def apart(stock, made, high, low):
+  """What the finished pedal's high output is in steps, and how far its low one is off that, in its own."""
+  gain, offset = check_stock(stock)
+  (high_count, high_zero, *_), (low_count, low_zero, *_) = (made['out'][name] for name in ('high', 'low'))
+  high = high_count * high + high_zero
+  return high, low_count * low + low_zero - gain * high - offset
+
+
+def broke(stock, made, near, row=NEAR):
+  """Whether these frames of the finished pedal, NEAR or less of them, have one without an output, one where they are far off each
+  other, or one or two that jump and come back. In the middle of them that would not show, and a sensor that breaks off at one place
+  of the way does so only for as long as the foot passes it. row: how many of the newest follow each other without one missing."""
+  first, second = settled(near)   # by that, and not by each frame: the high one may fall below the low one
+  highs, off = zip(*(apart(stock, made, *(pair if first > second else pair[::-1])) for pair in near), strict=True)
+  if min(near[-1]) <= DEAD or len(near) == NEAR and max(abs(miss - middle(off)) for miss in off) > SKIP:
+    return True
+  for some in (1, 2):   # a foot may have been there and back while none came
+    if min(row, len(highs)) > some + 1:
+      jumped, ends = highs[-1 - some:-1], (highs[-2 - some], highs[-1])
+      if max(min(jumped) - max(ends), min(ends) - max(jumped)) > BLIP:
+        return True
+  return False
+
+
+def aside(stock, now, made, pairs):
+  """How far the finished pedal's low output is off its high one on the way, in steps, where that is most. now: its 'rest' and
+  'full', like stock. pairs: what it said it put out. Both are in one frame: however fast the foot was, it did not move in between,
+  as it does while the dongle asks."""
+  gain, _ = check_stock(stock)
+  rest, full = now['rest']['high'], now['full']['high']
+  seen = []
+  for pair in pairs:
+    high, miss = apart(stock, made, max(pair), min(pair))
+    at = (high + miss / gain / 2 - rest) / (full - rest)   # where both say it was, whichever is off
+    seen.append((4 * BINS * min(1., max(0., at)), miss))
+  worst = 0.
+  for start in range(4 * BINS - 3):   # as wide as a part, but one begins in each quarter of it: nothing is split between two
+    found = [miss for at, miss in seen if start <= at <= start + 4]
+    if len(found) < 3:
+      raise CalError('slower', f'too little seen around {25 * start / BINS:.0f}%')
+    worst = max(worst, middle(found), key=abs)
+  return worst
 
 
 def judge(stock, now, made=None):
   """The finished pedal against the stock one, from 'rest', 'half' and 'full'. {} when it fits, else what is off and by how much.
-  made: what fit() made of it, to see in the pedal's own counts ('most') whether it ever got to where the output stops."""
+  made: what fit() made of it, to see in the pedal's own counts ('most') whether it ever got to where the output stops, and that it
+  still makes the same of them: another pedal would only show at the floor, and nobody sees whether it was pressed that far. 'rest'
+  in it is what it gave of those when it was finished, for one that is put back."""
   gain, offset = check_stock(stock)
   off = {}
   for name, limits in (('rest', AT_REST), ('full', AT_FLOOR)):
@@ -306,6 +371,15 @@ def judge(stock, now, made=None):
       off[name] = round(miss, 1)
   if made and (over := now['full']['most'] - made['top']) > 0:
     off['deep'] = round(over)
+  if made and 'rest' in made and (over := (max(now['rest']['x']) - made['rest']) * made['out']['high'][0]) > BACK:
+    off['rest'] = round(over, 1)
+  for name, (per_count, zero, first, last) in (made or {}).get('out', {}).items():
+    for place in ('rest', 'half', 'full'):
+      if 'x' in now[place]:
+        x = (max if name == 'high' else min)(now[place]['x'])
+        miss = now[place][name] - per_count * x - zero
+        if abs(miss) > MATCH + max(0., x - last) / (last - first) / 2:   # half a step at the end of the line is more behind it
+          off[f"{'half' if place == 'half' else 'out'}_{name}"] = round(miss, 1)   # halfway the foot may have moved between two answers
   worst = max((now[name]['low'] - (gain * now[name]['high'] + offset) for name in ('rest', 'half', 'full')), key=abs)
   if abs(worst) > MATCH:
     off['pair'] = round(worst, 1)

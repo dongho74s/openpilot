@@ -8,6 +8,7 @@ Carrot Web writes a request into shared memory. hardwared goes offroad while it 
 which owns the panda, flashes and starts it again. The accelerator does nothing meanwhile, so the car has to be in P with the
 engine off: read from the car itself right before the pedal enters its bootloader, and again right before the erase.
 """
+from collections import deque
 from contextlib import contextmanager, suppress
 import fcntl
 from functools import partial
@@ -38,6 +39,8 @@ STATUS = _SHM / 'hl-pedal-status.json'
 LOCK = _SHM / 'hl-pedal.lock'
 BUSY = _SHM / 'hl-pedal-busy.lock'     # held while a flash runs, gone with its process
 RECORD = Path('/data/hl-pedal.json')   # what this comma flashed last, and whether that is still to be finished
+KEPT = Path('/data/hl-pedal-backup')   # what it made and compared: a pedal does not tell what is on it, so nothing else can be put back
+KEEP = 5                               # of each car
 
 OFFROAD_WAIT_S = 15.
 START_S = 20.         # a request that pandad has not taken by then is void
@@ -49,9 +52,11 @@ VIN = (0x514, 0x4e1)          # GM: characters 2 to 9 and 10 to 17, once a secon
 MIN_MV = 11000        # power for the pedal has to last, and nobody is to be left with an empty battery
 FRESH_S = 0.5         # they come 40 and 80 times a second
 REST_S = 3.           # until the foot is off the pedal
-REST_HOLD_S = 0.6     # that long, in every frame: right after the power came, any pedal passes there on its way up
+REST_HOLD_S = 0.6     # that long, all the time: right after the power came, any pedal passes there on its way up
 REST_GAP_S = 0.2      # and nobody knows what it gave in a longer silence
+QUIET_S = 2.          # nor whether it is still the same one, when it was that long silent after the flash
 SAME_REST = 0.06      # of what the pedal gives at rest: more off, and it is another one
+SPIKE = 0.25          # what its low output may be off in one frame. A Traverse's was by 0.12 at most, a shorted sensor by ten times that.
 ENGINE_RPM = 100
 BL_IN, BL_OUT = 1, 2
 ENTER = bytes.fromhex('cefaadde1e0bb00a')
@@ -148,6 +153,70 @@ def unfit(session, record, car=None):
   return bool(session.get('touched') and of in (None, car) or car and car in session.get('left', ()))
 
 
+def digest(made):
+  """The name of what was kept: of everything in it that is flashed or compared."""
+  return hashlib.sha256(json.dumps([made[name] for name in ('car', 'fit', 'stock', 'low_first')], sort_keys=True).encode()).hexdigest()[:16]
+
+
+def sound(value, name):
+  """Whether the kept one of this name is as it was written, with all it takes to compare it again."""
+  try:
+    return value['version'] == 1 and type(value['at']) is int and value['name'] == name == digest(value) and {'out', 'rest'} <= value['fit'].keys()
+  except (KeyError, TypeError):
+    return False
+
+
+def kept(car=None):
+  """The finished calibrations of this car, or of all, the newest first."""
+  found = [value for path in KEPT.glob('*.json') if sound(value := read(path), path.stem) and car in (None, value['car'])]
+  return sorted(found, key=lambda value: value['at'], reverse=True)
+
+
+def keep(session):
+  """Notes a finished calibration, so that its firmware can be put back later. Returns its name, and whether it was not there yet."""
+  value = {'car': session['car'], 'fit': {**session['fit'], 'rest': max(session['check']['rest']['x'])}, 'stock': session['stock'],
+           'low_first': bool(session.get('low_first'))}
+  value |= {'version': 1, 'name': digest(value), 'at': int(time.time())}  # noqa: TID251 - shown as a date
+  KEPT.mkdir(parents=True, exist_ok=True)
+  path, there, new = KEPT / f"{value['name']}.json", None, False
+  try:
+    there = json.loads(path.read_text())   # what cannot be read is not written over
+  except FileNotFoundError:
+    new = True
+  except ValueError:
+    pass
+  if not sound(there, value['name']):
+    write(path, value, sync=True)
+  return value['name'], new
+
+
+def compared(was, name, session):
+  """Notes that the pedal gives what the stock one does. was: the record of the flash it was compared after, which has to be the last
+  one still. name: of the kept one that it was, or None for a new one, which is kept from now on. Returns its name, or None."""
+  with locked():
+    if request() or busy() or read(RECORD) != was:
+      return None
+    new = False
+    if not name and was.get('kept') in [value['name'] for value in kept()]:
+      name = was['kept']   # that flash was compared before
+    if not name:
+      name, new = keep(session)
+    try:
+      write(RECORD, {**was, 'checked': True, 'kept': name}, sync=True)
+    except OSError:
+      if new:   # it is not done
+        (KEPT / f'{name}.json').unlink(missing_ok=True)
+      raise
+  return name
+
+
+def prune(car, name):
+  """Only the last few stay next to the one of that name, once everything about it is noted."""
+  with suppress(OSError), locked():
+    for old in [value for value in kept(car) if value['name'] != name][KEEP - 1:]:   # the clock may be wrong
+      (KEPT / f"{old['name']}.json").unlink(missing_ok=True)
+
+
 def load(key, session=None):
   if key in pedal_cal.IMAGES:
     try:
@@ -202,13 +271,17 @@ def ask(key, car=None):
   if key in pedal_cal.IMAGES:
     car = session.get('car')
   if key == pedal_cal.FITTED:
-    rest = session.get('raw', {}).get('rest', {}).get('x')   # of the pedal it was made for, without a foot
+    rest = session.get('raw', {}).get('rest', {}).get('x')   # of the pedal it was made for, without a foot. None when it is put back.
   with locked():
     if request() or busy():
       return False
     report('waiting', image=key)
     job = {'id': secrets.token_hex(8), 't': time.monotonic(), 'image': key, 'sha256': hashlib.sha256(code).hexdigest()}
-    write(REQUEST, {**job, **({'car': car} if car else {}), **({'rest': rest} if rest else {})})
+    try:
+      write(REQUEST, {**job, **({'car': car} if car else {}), **({'rest': rest} if rest else {})})
+    except OSError:
+      STATUS.unlink(missing_ok=True)   # nobody will do it
+      raise
   return True
 
 
@@ -243,17 +316,26 @@ def other_rest(now, then):
   return any(abs(a - b) > SAME_REST * b for a, b in zip(now, then, strict=True))
 
 
+def resting(near, then):
+  """Whether the pedal's newest frames give what it gives at rest. Only the low output may spike, and not far: a fault that just
+  began, or comes and goes, would hide behind the frames around it."""
+  now, limit = near[-1], [SAME_REST if value == max(then) else SPIKE for value in then]
+  return (min(now) > pedal_cal.DEAD and all(abs(a - b) <= most * b for a, b, most in zip(now, then, limit, strict=True)) and
+          not other_rest(pedal_cal.settled(near), then))
+
+
 # ***** the bootloader *****
 
 class Link:
   def __init__(self, panda, bus=0):
     self.panda, self.bus = panda, bus
-    self.beat = 0.
+    self.beat = self.heard = 0.
     self.empty = float('-inf')         # what the panda still has came after this
     self.queue = []
     self.car = {}
     self.of = None                     # fits()
     self.inputs = float('-inf'), (0, 0)     # not older than this, the newest the pedal said
+    self.near = deque(maxlen=pedal_cal.NEAR)
     self.rest = None                   # what it has to give without a foot
     self.calm = None                   # from when to when it did, up to its newest frame
     self.entered = False               # the bootloader
@@ -280,11 +362,12 @@ class Link:
         self.queue.append((address, data))
         if address == SENSOR:
           self.inputs = since, struct.unpack('>HH', data[:4])
+          self.near.append(self.inputs[1])
           if self.rest:
-            if other_rest(self.inputs[1], self.rest):
-              self.calm = None
-            else:
+            if resting(self.near, self.rest):
               self.calm = self.calm[0] if self.calm and read - self.calm[1] <= REST_GAP_S else read, since
+            else:
+              self.calm = None
       elif bus == self.bus and address in (GEAR, ENGINE, *VIN) and len(data) == 8:
         self.car[address] = (since, data)
 
@@ -402,14 +485,21 @@ class Link:
 
   def sensors(self, skip=60, count=20, timeout=8.):
     """Both tracks as the restarted pedal reports them, past its averaging. Its state is not 0 while nobody commands it."""
-    end = time.monotonic() + timeout
+    self.heard, quiet = time.monotonic(), False   # it was just told to start
+    end = self.heard + timeout
     values, last = [], None
     while len(values) < skip + count:
       data = self.frame(SENSOR, max(0., end - time.monotonic()))
+      if time.monotonic() - self.heard > QUIET_S:
+        quiet, values, last = True, [], None   # what counts is what is there now
+      self.heard = time.monotonic()
       if last is not None and data[4] & 15 == (last + 1) & 15:   # counts up while the app really runs
         values.append(struct.unpack('>HH', data[:4]))
       last = data[4] & 15
-    return [sorted(value[track] for value in values[skip:])[count // 2] for track in (0, 1)]
+    if quiet:
+      self.heard = 0.
+    tracks, now = ([pedal_cal.middle([value[track] for value in found]) for track in (0, 1)] for found in (values[skip:], values[-5:]))
+    return now if min(now) <= pedal_cal.DEAD else tracks   # it came off the accelerator just now
 
 
 def silence(panda):
@@ -427,9 +517,9 @@ def silence(panda):
 
 
 def flash(panda, key, tell=lambda stage, percent=None: None, mark=lambda state: None, late=float('inf'), job=None):
-  """Returns the two tracks after the flash. mark() gets 'unfinished' before the pedal is touched, '' when the old app runs
-  again after all, and once the new one runs 'done', or 'loose' without the accelerator on it. After the time late no flash
-  begins any more. job: what was asked for."""
+  """Returns the two 'tracks' after the flash, and when the pedal was 'heard' last, 0 if it was silent in between. mark() gets
+  'unfinished' before the pedal is touched, '' when the old app runs again after all, and once the new one runs 'done', or 'loose'
+  without the accelerator on it. After the time late no flash begins any more. job: what was asked for."""
   code, job = load(key), job or {}
   if job.get('sha256') not in (None, hashlib.sha256(code).hexdigest()):
     raise PedalError('image', 'not the one that was asked for')
@@ -464,7 +554,7 @@ def _flash(panda, key, code, tell, mark, late, of, rest):
       link.frame(SENSOR, 1.5)
   except LinkLost:
     link.entered = link.wait_flasher(1.)
-    if not link.entered or key == pedal_cal.FITTED:   # that one is only for the pedal that was just measured, and it ran
+    if not link.entered or key == pedal_cal.FITTED and rest:   # that one is only for the pedal that was just measured, and it ran
       raise PedalError('absent') from None
 
   def look():
@@ -501,7 +591,7 @@ def _flash(panda, key, code, tell, mark, late, of, rest):
           end = time.monotonic() + REST_S + REST_HOLD_S
           while not link.rested():
             if time.monotonic() > end:
-              raise PedalError('other_pedal', f'{link.inputs[1]} instead of {rest}')
+              raise PedalError('other_pedal', f'{pedal_cal.settled(link.near)} instead of {rest}')
             link.frame(SENSOR, 1.5)
       look()
       link.entered = True
@@ -538,10 +628,12 @@ def _flash(panda, key, code, tell, mark, late, of, rest):
     tracks = link.sensors()
   except LinkLost:
     raise PedalError('rejected' if link.wait_flasher(1.) else 'silent') from None
+  if not link.heard and key not in pedal_cal.IMAGES:   # it may be another one by now. After a calibration's the driver is asked, but this is the end
+    raise PedalError('silent', 'it was off in between')
   mark('done' if min(tracks) > pedal_cal.DEAD else 'loose')
   if loose(tracks):
     raise PedalError('absent', 'not on the accelerator any more')
-  return tracks
+  return {'tracks': tracks, 'heard': link.heard}
 
 
 # ***** pandad *****
@@ -588,7 +680,7 @@ def _run(job, serials, open_panda):
     for serial in serials:
       panda = open_panda(serial)
       try:
-        finish(job, 'done', tracks=flash(panda, key, tell, mark, job['t'] + ERASE_S, job))
+        finish(job, 'done', **flash(panda, key, tell, mark, job['t'] + ERASE_S, job))
         return
       except PedalError as found:
         if begun or found.code not in looked:

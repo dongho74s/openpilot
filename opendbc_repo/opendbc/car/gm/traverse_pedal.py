@@ -47,6 +47,7 @@ REST_ALPHA = 1. / 16  # carstate's resting-D filter, per 100 Hz frame, only whil
 TAP_START_COUNTS = 50  # D counts above rest where the ECM's AcceleratorPedal2 is about to leave 0
 TAP_COUNTS_PER_STEP = 6.5  # D counts per AcceleratorPedal2 step (1.608 mV per count, ~0.15 step per count)
 TAP_MAX_ABOVE_REST = 450  # never more than this above the resting D (the setting's maximum 60 gives 440)
+HIGH_LOW_RATIO = (1.6, 2.4)  # APP D over E at rest, 2 in GM's accelerators (283 / 566 in the Traverse)
 PANDA_MAX_D = 1100  # safety_gm.h GM_SDGM_PEDAL_MAX_D: the panda refuses a deeper tap (D, or 2 E)
 
 
@@ -83,14 +84,25 @@ def tap_command(rest_d, strength: int) -> tuple[int, int]:
   return d // 2, d
 
 
-def create_traverse_pedal_command(raw_e: int, raw_d: int, idx: int):
-  """GAS_COMMAND (0x200) with raw counts: bytes 0-1 E, 2-3 D, ENABLE with any press, the 4-bit counter, CRC8 (0xD5).
+def sensor_d(first: int, second: int, high_first: bool) -> int | None:
+  """APP D from a GAS_SENSOR frame's two raw counts. The Traverse's firmware has E first. The pedal calibration gives every
+  other GM the high sensor first (pandad/pedal_cal.py LOW_FIRST), on 0x200 as well, so the Trailblazer has D first: there
+  a pair that is not 2:1 that way round is another firmware, and None keeps the tap off."""
+  if not high_first:
+    return second
+  return first if second > 0 and HIGH_LOW_RATIO[0] <= first / second <= HIGH_LOW_RATIO[1] else None
+
+
+def create_traverse_pedal_command(raw_e: int, raw_d: int, idx: int, high_first: bool = False):
+  """GAS_COMMAND (0x200) with raw counts: bytes 0-1 E, 2-3 D (high_first: the other way round, see sensor_d), ENABLE with
+  any press, the 4-bit counter, CRC8 (0xD5).
   A release is all zero but the counter and checksum, as create_gas_interceptor_command(0) sends."""
   enable = raw_d > 0
   dat = bytearray(6)
   if enable:
-    dat[0:2] = int(raw_e).to_bytes(2, "big")
-    dat[2:4] = int(raw_d).to_bytes(2, "big")
+    first, second = (raw_d, raw_e) if high_first else (raw_e, raw_d)
+    dat[0:2] = int(first).to_bytes(2, "big")
+    dat[2:4] = int(second).to_bytes(2, "big")
   dat[4] = (0x80 if enable else 0) | (idx & 0xF)
   dat[5] = crc8_pedal(dat[:5])
   return 0x200, bytes(dat), 0

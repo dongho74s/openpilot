@@ -401,6 +401,69 @@ notice for physical validation limits of each installation path.
 - `Change log` (git log): inspect commits and choose a commit or branch.
 - `Change branch`: choose a local or remote branch.
 
+### Flash the comma pedal
+
+In a car with a comma pedal, **Tools → Comma pedal** says whether there is firmware made for that car, with a button to flash it and one to calibrate the pedal. Tap the card to see whether the two sensors agree. There is no need to take the pedal out, and no DFU key or computer: the comma flashes it over the car's CAN. Cars without a pedal do not show this item.
+
+So far only the Bolt EUV 2022-23 and the Traverse 2022-23 can be flashed. The Bolt EUV was only checked as sold in Korea; the North American one cannot be flashed yet. The firmware is picked from the model and year the car itself reports, so there is nothing to choose. While the car is off, the card names the firmware for the model driven last and adds **VIN not checked yet**. The year is checked once the car is on, and the flash button does not work before that. A car of the same model from another year, such as an older Bolt EV, loses that name then. Other cars show **There is no verified firmware for this car** and no flash button. Those can be fitted with **Calibrate the comma pedal** below. In a car with a verified firmware you can choose either.
+
+1. In P, turn the car's power on without starting the engine. With the car off the pedal has no power and cannot be flashed.
+2. Press **Flash the firmware** and confirm. Keep your foot off the accelerator. In a Traverse it took a little over 10 seconds.
+3. When it is done, turn the car off and on again. In P, press the accelerator slowly to the end.
+4. If the engine warning light is on, read the codes with an OBD scanner. **P2122 and P2127** (accelerator sensor voltage low) can be left from the flash, when the pedal signal was gone. Clear them, turn the power off and on, and press the accelerator to the end: the light has to stay off. If it comes back, or with any other code, do not drive.
+
+Good to know:
+
+- The comma cannot read the firmware that is on the pedal. What the pedal came with is therefore not kept, and going back to it takes the original file and a DFU flash. The verified firmware and the ones made by the calibration can be flashed again here at any time.
+- While it flashes, the accelerator does nothing and openpilot stops and starts again. The car may store this as a pedal fault and turn on the engine warning light, which does not go off right away when you turn the car off and on. A Traverse kept P2122 and P2127, and the light went off once they were cleared.
+- If the flash is cut off, the pedal's bootloader is still there and the same page can flash it again. The accelerator does nothing until that is finished.
+- It does not flash out of P, with the engine running, with the battery below 11 V, or when the model and year do not fit. The comma checks all of this in the car before flashing, and P, engine and battery once more right before erasing.
+- A pedal whose bootloader does not take this firmware is left alone: it stops before erasing.
+- Above 10% difference between the two sensors the car may report a pedal fault.
+
+### Calibrate the comma pedal
+
+> This is new and has not been tried in a real car yet, only with a simulated car and pedal. When it is done, do not go straight onto the road: try it slowly on level ground without other cars, ready to brake. If the car moves off with your foot off the pedal, the pedal is much stronger than before, or the engine light comes on, take the comma pedal out and go back to the car's own connector.
+
+In a Chevrolet with a comma pedal, the pedal card shows **Calibrate the pedal** at the bottom. It measures the car's own accelerator through the OBD scanner, then builds and flashes firmware that makes the comma pedal give the same voltages. The page leads you through 20 steps, one at a time. It takes about 10 minutes.
+
+A car with a verified firmware, such as the Bolt EUV and the Traverse, shows both **Flash the firmware** and the calibration. Try the flash first: it takes about 10 seconds, and that firmware was checked in a real car. If the engine light still comes on or the pedal feels different from the car's own, calibrate it.
+
+It works with a comma pedal of any make. You need an OBD scanner that is set up in Carrot Web. Park on level ground in P. The engine stays off all the way, only the power is turned on.
+
+1. **Getting ready**: turn the car off and take the comma pedal out completely: the connector coming from the car, the connector on the accelerator and the cable to the harness box. Then plug the connector coming from the car straight into the accelerator.
+2. **Measuring the car's own pedal**: turn only the power on. It measures with your foot off, pressed to the floor and pressed halfway.
+3. **Connecting the comma pedal**: turn the power off and put the comma pedal back on all three connectors. With the power on, firmware for measuring is flashed.
+4. **Measuring the comma pedal**: press the same positions again.
+5. **Flashing**: the firmware for this car is built and flashed.
+6. **Checking the result**: trouble codes that came from the pedal are cleared by themselves, then you press the same positions once more. If it differs from the car's own accelerator it is fitted again, otherwise the two readings are shown next to each other. It also checks that the presses bring no trouble codes back and that the pedal returns when you let go.
+
+Good to know:
+
+- **Do not drive** between the first flash and the end. The page and the pedal card keep saying so. If you stop in the middle, you can go on from there. If the comma pedal goes off and on during the check, the page asks whether it is still the one that was just flashed. If you put in another one, press **Start over**.
+- When it asks you to press all the way, keep the mat clear and press **to the floor**. Measured short of that, the readings of the two pedals do not fit together and it asks you to measure again. Press to the floor in the last check too: a wrong measurement before it mostly shows there. Press and let up slowly then. Too fast, and it cannot see what is in between and asks you to press again.
+- When it asks you to take your foot off, take it off completely. A mat or a foot that rests on the pedal shifts the result by that much, so it asks you to measure again.
+- If the power goes off or the pedal falls silent while the comma pedal is measured or flashed, the measuring firmware is flashed again first, since it might be another pedal by then.
+- In cars where the comma goes off with the power, the page shows the rest of the steps at once and goes on by itself when the power is back. Do not close the page meanwhile.
+- If the car's own accelerator reads almost the same as it did with the comma pedal, you are asked once whether the comma pedal is really off.
+- If the two measurements do not fit together, nothing is flashed and you are asked to measure again.
+- For BearTech's pedals for the Bolt and the Traverse the board was measured before, which makes up for a slightly short press. A pedal seen for the first time is fitted only from what is measured now. It is therefore measured once more and has to give the same values before anything is built, and pressing to the floor each time matters more.
+- Some pedals cannot be fitted. If the bootloader does not take custom firmware, it stops before anything is erased. If its readings cannot be told from a short press of one of those two pedals, or it cannot reach the voltages this car needs, the fitted firmware is not flashed.
+- It has not been tried yet with a pedal that is not BearTech's. On a board with other parts than comma's published pedal design, it may show only after the original firmware was erased that the measuring firmware does not run. Check before you start that you can get that pedal's original firmware file. If it does not run, take the comma pedal out, go back to the car's own connector, and flash its original firmware file by DFU before using it again.
+- If the comma pedal is not completely out, the car's connector is not in, or the engine is running, that step stops and says what to do. If the accelerator's sensors are not like those of other Chevrolets, it ends before the pedal is touched.
+- If there are trouble codes that have nothing to do with the pedal, it asks once before clearing.
+- Other features that use the OBD scanner, such as the turn signals, pause meanwhile.
+- The firmware can only be flashed in the car it was made for.
+- To give up a calibration in a car with a verified firmware, flash that one again with **Flash the firmware** on the pedal card.
+
+**Keeping the fitted firmware and putting it back**
+
+- Firmware that passed the last check is kept on the comma by itself. The opened pedal card lists it with its date, up to the last 5 for each car. Resetting the comma erases it too.
+- **Put back** flashes it again and has you press the accelerator to see that it still matches the car's own. The comma pedal stays in, and it takes 6 steps. The first page says when the firmware was made and that what is on the pedal now is erased, and only **Flash** there flashes it. You need the OBD scanner. Do not drive until the check is done.
+- Use it only for the pedal it was made for. With another pedal the last check says that it differs, and you can go on to measure and fit that one. The check needs a press to the floor: short of that, another pedal may not show and can end up a little stronger than the car's own.
+- **Flashed last** means the firmware this comma flashed most recently. The comma cannot tell whether the pedal was changed after that.
+- Firmware whose saved data is damaged is not listed.
+
 ### Device
 
 - `Screen recording`: a switch that starts and stops screen recording; the elapsed time is shown while recording.
