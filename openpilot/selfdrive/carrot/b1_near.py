@@ -1,9 +1,11 @@
 """폰 근접 열림: 세워 둔 차에 고른 폰이 다가오면 문 잠금을 푼다. 버튼은 누르지 않는다(차 주인 지시, 2027-01-01).
 
 - 처음에는 꺼져 있다. 켜고 끄는 것은 콤마 터미널에서만 한다: python b1_near.py on S24 | log S24 | off | 그냥 부르면 지금 상태
-- 30초 넘게 안 잡히던 폰이 다시 잡히고 세기가 기준을 넘을 때 한 번만 연다. 차 곁이나 차 안에 계속 있는 폰으로는 열지 않는다.
+- 3분 넘게 안 잡히거나 약하게만 잡히던 폰이 4초 내내 기준보다 셀 때 한 번만 연다. 차 곁이나 차 안에 계속 있는 폰으로는 열지 않는다.
 - 45초 안에 문도 트렁크도 안 열리면 다시 잠근다. 세 번 잇따라 그러면 차를 쓸 때까지 쉰다.
 - 세기로는 거리를 정확히 모른다. 2027-01-01 이 차에서 주머니 속 1m가 -16, 손에 든 10m가 -17이었다.
+  2027-01-02에는 차 앞 -1~-10, 7걸음 -15, 14걸음 -20, 25~30m 떨어진 3층 집 안 -25~-36(창문을 열면 잠깐 -15)이었다.
+  집에서도 연결이 끊기지 않으므로, 안 잡히는 것만 떠난 것으로 보면 집에서 나와도 열리지 않는다.
 - 실제 송신은 b1_remote가 한다. 허용 목록과 차량 명령 스위치(LowCanCommands)를 똑같이 거친다.
 """
 import asyncio
@@ -18,9 +20,12 @@ import time
 
 CONFIG, JOURNAL = '/data/carrot-b1/near.json', '/data/carrot-b1/near.log'
 NAVI_PHONE = '/data/navdy/phone.json'   # 차에 두는 내비 폰. 열쇠로 고르지 못하게 한다
-LEVELS = {'near': -8, 'mid': -20, 'far': -30}
-AWAY_S = 30       # 이만큼 안 잡혀야 떠난 것으로 본다
-AWAY_GAP_S = 25   # '없음' 사이가 이보다 벌어지면 그동안은 모르는 것이다
+LEVELS = {'near': -10, 'mid': -14, 'far': -20}
+WEAK, HOLD = -24, 4   # 이보다 약하면 멀리 있는 것으로 친다. 세기는 2초쯤 같은 값이 나오므로 네 번(4초)은 이어져야 믿는다
+TELL_S = 1800         # 기준을 맞출 수 있게 이만큼마다 들은 세기를 적는다
+AWAY_S = 180      # 이만큼 안 잡혀야 떠난 것으로 본다. 30초일 때는 차 바로 위 3층 집에서 70초·100초 끊긴 것을 다가온 것으로 알았다(2027-01-01)
+AWAY_GAP_S = 40   # '없음' 사이가 이보다 벌어지면 그동안은 모르는 것이다. 못 잰 때가 한 번 끼어도 이어진다
+HERE = ('[Errno 111]', '[Errno 103]')   # 폰이 거절했거나 붙어 있다 끊긴 것. 폰은 곁에 있다
 RELOCK_S = 45
 GHOSTS = 3        # 아무도 안 탄 열림이 이만큼 잇따르면 쉰다
 OPENINGS = ('doorFrontLeft', 'doorFrontRight', 'doorRearLeft', 'doorRearRight', 'trunk')
@@ -56,18 +61,22 @@ class Approach:
   def take(self, line, now):
     """이제 열 때면 참."""
     word, _, rest = line.partition(' ')
-    if word == 'away':
+    if word == 'away' or word == 'rssi' and int(rest) <= WEAK:
       if self.last is None or now - self.last > AWAY_GAP_S:
         self.gone = now
       self.last, self.recent = now, []
       if now - self.gone >= AWAY_S:
         self.armed = True
       return False
-    self.gone = self.last = None
-    if word != 'rssi':
+    if word != 'rssi':   # 못 잰 것은 있는 것도 없는 것도 아니다. 길어지면 AWAY_GAP_S가 거른다
+      if any(x in line for x in HERE):
+        self.gone = self.last = None
       return False
-    self.recent = [*self.recent, int(rest)][-3:]
-    if self.armed and sum(x >= self.floor for x in self.recent) >= 2:   # 한 번 튄 값으로는 열지 않는다
+    self.recent = [*self.recent, int(rest)][-HOLD:]
+    if len(self.recent) < HOLD:   # 잠깐 튄 값은 온 것도 아니고 떠난 것을 지우지도 않는다
+      return False
+    self.gone = self.last = None
+    if self.armed and min(self.recent) >= self.floor:
       self.armed = False
       return True
     return False
@@ -78,6 +87,7 @@ class Near:
     """places: 문·트렁크 이름마다 그 소식의 ID(b1_remote.FIELDS)."""
     self.remote, self.log, self.clock, self.sleep, self.config, self.journal = remote, log, clock, sleep, config, journal
     self.places, self.ghosts, self.rested, self.trouble = places, 0, 0., None
+    self.heard_since, self.levels = None, []
 
   def say(self, text):
     self.log(f'b1_near: {text}')
@@ -124,6 +134,13 @@ class Near:
       self.trouble = line
     else:
       self.trouble = None
+    if line.startswith('rssi'):
+      self.levels.append(int(line[5:]))
+    if self.heard_since is None or self.clock() - self.heard_since >= TELL_S:
+      if self.levels:
+        levels = sorted(self.levels)
+        self.say(f'지난 30분 세기: 보통 {levels[len(levels) // 2]}, 가장 셈 {levels[-1]}')
+      self.heard_since, self.levels = self.clock(), []
     armed = approach.armed
     near = approach.take(line, self.clock())
     if approach.armed and not armed:

@@ -17,32 +17,69 @@ def feed(approach, *steps):
   return [approach.take(line, t) for t, line in steps]
 
 
-def gone(start=0, until=45):
+def gone(start=0, until=200):
   return [(t, 'away') for t in range(start, until, 9)]
 
 
 def test_a_phone_that_left_and_comes_close_opens_once():
   a = near.Approach(-20)
   assert not any(feed(a, *gone()))
-  assert feed(a, (50, 'rssi -28'), (51, 'rssi -19'), (52, 'rssi -15'), (53, 'rssi -3'), (54, 'rssi -3')) == [False, False, True, False, False]
+  assert feed(a, *[(210 + i, f'rssi {v}') for i, v in enumerate((-28, -19, -15, -3, -3, -3, -3, -3))]) == [False] * 4 + [True] + [False] * 3
+
+
+def test_a_missed_reading_does_not_hide_that_the_phone_left():
+  a = near.Approach(-20)
+  feed(a, *[(t, 'error [Errno 115] Operation now in progress' if t % 90 == 81 else 'away') for t in range(0, 200, 9)])
+  assert a.armed
 
 
 @pytest.mark.parametrize("before", [
   [],                                                   # the phone was at the car when this started
   gone(until=20),                                       # one or two missed calls
-  [(0, 'away'), (9, 'away'), (60, 'away')],             # nothing was measured in between
-  [*gone(until=25), (25, 'error x'), (30, 'away'), (39, 'away')],   # a Bluetooth fault is not absence
+  gone(until=110),                                      # the flat above the car, 2027-01-01 19:08 and 21:00
+  [(0, 'away'), (9, 'away'), (200, 'away')],            # nothing was measured in between
+  [*gone(until=100), (150, 'error x'), (200, 'away')],  # a Bluetooth fault is not absence
+  [*gone(until=100), (105, 'error [Errno 111] Connection refused'), *gone(110, 200)],   # it answered, so it is here
+  [*gone(until=100), (105, 'error [Errno 103] Software caused connection abort'), *gone(110, 200)],
 ])
 def test_a_phone_that_did_not_leave_does_not_open(before):
   a = near.Approach(-20)
   feed(a, *before)
-  assert not any(feed(a, (70, 'rssi 0'), (71, 'rssi 0'), (72, 'rssi 0')))
+  assert not any(feed(a, *[(270 + i, 'rssi 0') for i in range(9)]))
 
 
 def test_one_jump_is_not_enough():
   a = near.Approach(-20)
   feed(a, *gone())
-  assert not any(feed(a, *[(50 + i, f'rssi {v}') for i, v in enumerate((-28, -5, -28, -28, -5, -28))]))
+  assert a.armed
+  assert not any(feed(a, *[(210 + i, f'rssi {v}') for i, v in enumerate((-28, -5, -5, -28, -28, -5, -5, -5, -28))]))
+
+
+# 2027-01-02 22:29 실측: 차 앞에서 25~30m 떨어진 3층 집까지 걸어간 1초마다의 세기 (값, 몇 번)
+WALK = [(-6, 4), (-8, 2), (-6, 8), (-8, 5), (-18, 1), (-23, 3), (-17, 3), (-15, 2), (-16, 4), (-15, 2), (-24, 2), (-27, 2), (-25, 3), (-27, 2),
+        (-20, 3), (-19, 3), (-20, 3), (-17, 4), (-25, 2), (-21, 2), (-15, 2), (-17, 2), (-19, 4), (-28, 3), (-32, 3), (-33, 2), (-34, 3),
+        (-33, 2), (-31, 2), (-28, 2), (-27, 2), (-26, 2), (-33, 2), (-34, 2), (-38, 2), (-34, 3), (-25, 2), (-21, 2), (-15, 2), (-28, 6),
+        (-29, 3), (-20, 2), (-25, 2), (-29, 2), (-27, 3), (-29, 1), (-20, 2), (-27, 2), (-30, 3), (-32, 5), (-34, 1), (-32, 2), (-35, 3),
+        (-33, 2), (-32, 4), (-36, 3), (-32, 2), (-36, 5), (-35, 3), (-34, 1), (-32, 2), (-33, 3), (-34, 2), (-31, 3), (-34, 2)]
+
+
+def walk(pairs, start=0):
+  return [(start + i, f'rssi {v}') for i, v in enumerate(v for v, n in pairs for _ in range(n))]
+
+
+def test_walking_from_the_car_to_the_flat_and_staying_there_opens_nothing():
+  a = near.Approach(near.LEVELS['mid'])
+  assert not any(feed(a, *walk(WALK), *walk(WALK[46:] * 20, 1000)))
+  assert a.armed                                        # the link never broke, yet the phone left
+
+
+def test_coming_back_from_the_flat_opens_once_at_the_car():
+  a = near.Approach(near.LEVELS['mid'])
+  feed(a, *walk(WALK[46:] * 6))
+  assert a.armed
+  back = walk(WALK[::-1], 1000)
+  opened = [i for i, x in enumerate(feed(a, *back)) if x]
+  assert len(opened) == 1 and len(back) - opened[0] <= 19   # within the last seconds, at the door
 
 
 class Car:
@@ -86,7 +123,7 @@ class Car:
     a.armed = True
 
     async def go():
-      for line in ('rssi -5', 'rssi -5'):
+      for line in ('rssi -5',) * near.HOLD:
         await self.near.heard(line, a, mode)
     asyncio.run(go())
 
@@ -171,8 +208,8 @@ def test_settings(tmp_path, monkeypatch, capsys):
   (tmp_path / 'phone.json').write_text('{"peer": "11:22:33:44:55:66"}')
   assert near.load() is None
   assert near.main(['on', 'Ultra']) == 1 and near.main(['on', 's21']) == 1 and near.load() is None
-  assert near.main(['log', 'S24']) == 0 and near.load() == (MAC, 'log', -20)
-  assert near.main(['on', 'S24', 'near']) == 0 and near.load() == (MAC, 'open', -8)
+  assert near.main(['log', 'S24']) == 0 and near.load() == (MAC, 'log', -14)
+  assert near.main(['on', 'S24', 'near']) == 0 and near.load() == (MAC, 'open', -10)
   near.note('x')
   assert near.main([]) == 0 and ' x' in capsys.readouterr().out
   assert near.main(['off']) == 0 and near.load() is None
