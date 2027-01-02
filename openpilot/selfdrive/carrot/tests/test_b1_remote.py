@@ -1020,6 +1020,83 @@ def test_trailblazer_comfort_and_confirmed_locks():
   assert b1.COMFORT['FRONT_DEFROST_ON'][:3] == (8, 1, 0) and b1.COMFORT['REAR_DEFROST_OFF'][:3] == (9, 0, 0)
 
 
+class Seats:
+  """The car's own seat module: reacts to the button edge like the Trailblazer did on 2027-01-02."""
+  def __init__(self, r, modes=(0, 0), levels=(0, 0), dead=False, drop=0):
+    self.r, self.modes, self.levels, self.dead, self.drop = r, list(modes), list(levels), dead, drop
+    self.down, self.sent, self.pressed = 0, [], []
+    r.board.send = self.send
+
+  def state(self):
+    return bytes([*self.modes, *({3: 0x3C, 2: 0x2C, 1: 0x24, 0: 0}[n] for n in self.levels)])
+
+  async def send(self, op, body=b''):
+    r = self.r
+    if op == b1.SNAPSHOT:
+      r.frames([NS(address=0x10722040, data=self.state(), extended=True, remote=False, board_ms=int((r.uptime + r.clock() - r.uptime_at) * 1000))], True)
+    elif op == b1.CAR:
+      r.reply(op, 0, '[tx] ARMED 15s')
+    else:
+      assert len(body) == 11 and body[0] == 0x7F and body[1:5] == (0x10724099).to_bytes(4, 'little') and body[5] == 1 and body[7:] == b'\1\0\0\0'
+      bit = body[6]
+      if bit == 0 and self.drop:
+        self.drop -= 1
+        return r.reply(op, 1, '[tx] RAW REFUSED cooldown id=0x10724099 len=1 sent=0')
+      self.sent.append(bit)
+      if bit and not self.down and not self.dead:
+        seat, mode = {1: (0, 12), 4: (0, 9), 8: (1, 12), 0x20: (1, 9)}[bit]
+        self.levels[seat] = 3 if self.modes[seat] != mode else self.levels[seat] - 1
+        self.modes[seat] = mode if self.levels[seat] else 0
+      self.down = bit
+      r.reply(op, 0, '[tx] RAW OK req=ack id=0x10724099 len=1 sent=1')
+
+
+def seats(tmp_path, **k):
+  r = make(tmp_path, onroad=True)
+  r.car_name, r.board.firmware = lambda: 'CHEVROLET_TRAILBLAZER', 'rx27-20270101'
+  return r, Seats(r, **k)
+
+
+@pytest.mark.parametrize('command, modes, levels, presses, after', [
+  ('DRIVER_HEAT_3', (0, 0), (0, 0), [1], ([12, 0], [3, 0])),
+  ('DRIVER_HEAT_1', (0, 0), (0, 0), [1, 1, 1], ([12, 0], [1, 0])),
+  ('DRIVER_VENT_3', (12, 9), (1, 2), [4], ([9, 9], [3, 2])),
+  ('DRIVER_HEAT_3', (12, 0), (2, 0), [1, 1, 1], ([12, 0], [3, 0])),
+  ('PASSENGER_HEAT_2', (0, 0), (0, 0), [8, 8], ([0, 12], [0, 2])),
+  ('PASSENGER_VENT_2', (0, 9), (0, 2), [], ([0, 9], [0, 2])),
+  ('PASSENGER_SEAT_OFF', (12, 9), (3, 3), [0x20] * 3, ([12, 0], [3, 0])),
+  ('DRIVER_SEAT_OFF', (12, 0), (1, 0), [1], ([0, 0], [0, 0])),
+  ('DRIVER_SEAT_OFF', (0, 0), (0, 0), [], ([0, 0], [0, 0]))])
+def test_seat_buttons_are_pressed_until_the_car_says_so(tmp_path, command, modes, levels, presses, after):
+  r, c = seats(tmp_path, modes=modes, levels=levels)
+  assert asyncio.run(r.outcome(command))[0] == 'done'
+  assert c.sent == [x for p in presses for x in (p, 0)] and (c.modes, c.levels) == after and c.down == 0
+
+
+def test_a_seat_that_does_not_react_is_not_called_done(tmp_path):
+  r, c = seats(tmp_path, dead=True)
+  status, message = asyncio.run(r.outcome('DRIVER_HEAT_3'))
+  assert status == 'unknown' and '반응하지' in message and c.sent == [1, 0]
+
+
+def test_the_button_is_let_go_even_when_refused_at_first(tmp_path):
+  r, c = seats(tmp_path, drop=2)
+  assert asyncio.run(r.outcome('DRIVER_HEAT_3'))[0] == 'done' and c.sent == [1, 0]
+  r, c = seats(tmp_path, drop=9)
+  status, message = asyncio.run(r.outcome('DRIVER_HEAT_3'))
+  assert status == 'unknown' and '직접 한 번 눌러' in message
+
+
+def test_seats_are_not_sent_to_an_older_board_or_without_a_state(tmp_path):
+  r, c = seats(tmp_path)
+  r.board.firmware = 'rx26-20270101'
+  status, message = asyncio.run(r.outcome('DRIVER_HEAT_3'))
+  assert status == 'failed' and 'rx27' in message and c.sent == []
+  r, c = seats(tmp_path)
+  r.uptime = None
+  assert asyncio.run(r.outcome('DRIVER_HEAT_3'))[0] == 'failed' and c.sent == []
+
+
 def test_comfort_command_goes_to_rx14_board(tmp_path):
   r = make(tmp_path)
   r.car_name = lambda: 'CHEVROLET_TRAILBLAZER'
@@ -1030,13 +1107,12 @@ def test_comfort_command_goes_to_rx14_board(tmp_path):
     if op == b1.CAR:
       r.reply(op, 0, '[tx] ARMED 15s')
     elif op == b1.OP_COMFORT:
-      r.reply(op, 0, '[tx] SEAT_LEVEL OK req=ack id=0x10722040 len=4 sent=1')
+      r.reply(op, 0, '[tx] REAR_DEFROST OK req=ack id=0x10380099 len=1 sent=1')
   r.board.send = send
-  status, message = asyncio.run(r.outcome('DRIVER_HEAT_2'))
-  assert status == 'done' and '운전석 열선 2단' in message
-  assert sent == [(b1.CAR, b'\x80'), (b1.OP_COMFORT, bytes([2, 0, 2]))]
+  status, message = asyncio.run(r.outcome('REAR_DEFROST_ON'))
+  assert status == 'done' and sent == [(b1.CAR, b'\x80'), (b1.OP_COMFORT, bytes([9, 1, 0]))]
   r.board.firmware = 'rx13-20261225'
-  status, message = asyncio.run(r.outcome('DRIVER_HEAT_2'))
+  status, message = asyncio.run(r.outcome('REAR_DEFROST_ON'))
   assert status == 'failed' and 'rx14' in message and len(sent) == 2   # 옛 보드에는 안 보낸다
 
 
@@ -1406,9 +1482,8 @@ def test_trunk_is_not_sent_to_a_board_that_does_not_know_it(tmp_path, name):
 
 
 def test_bench_comfort_goes_the_way_of_the_app(tmp_path):
-  r, sent = trail(tmp_path, '[tx] SEAT_LEVEL OK id=0x10722040 len=4 sent=1')
-  r.onroad = True
-  assert asyncio.run(r.bench('driver_heat'))[0] == 'done' and sent[-1] == (b1.OP_COMFORT, bytes([2, 0, 1]))
+  r, c = seats(tmp_path)
+  assert asyncio.run(r.bench('driver_heat'))[0] == 'done' and c.levels == [1, 0]
   assert r.confirm('driver_heat')[0] == 'failed'
 
 

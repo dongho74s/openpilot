@@ -56,6 +56,11 @@ COMFORT.update({'FRONT_DEFROST_ON': (8, 1, 0, 'FRONT_DEFROST', '앞유리 송풍
                 'FRONT_DEFROST_OFF': (8, 0, 0, 'FRONT_DEFROST', '앞유리 송풍을 껐습니다'),
                 'REAR_DEFROST_ON': (9, 1, 0, 'REAR_DEFROST', '뒤 열선을 켰습니다'),
                 'REAR_DEFROST_OFF': (9, 0, 0, 'REAR_DEFROST', '뒤 열선을 껐습니다')})
+# 앞좌석 열선·통풍 단추(Front_Seat_Heat_Cool_Switches_LS, 2027-01-02 이 차에서 들음). 누르면 비트가 켜지고 떼면 0이다. 누를 때마다 3→2→1→꺼짐.
+# 전에 보내던 0x10722040은 차가 표시등에 알리는 값이라 불만 켜지고 열선은 돌지 않았다.
+SEAT_BUTTON, SEAT_STATE, RAW_OP, SEAT_RX = 0x10724099, 0x722000, 0x7F, 27
+SEAT_BITS = {(0, 'heat'): 0x01, (0, 'vent'): 0x04, (1, 'heat'): 0x08, (1, 'vent'): 0x20}
+SEAT_PRESSES, SEAT_HOLD_S = 4, 1.1   # 보드는 이런 신호를 1초에 한 번만 내보낸다. 그래서 누름과 뗌 사이가 1초다
 # 차종별 허용 명령. 주차 시험으로 확인한 차·명령만 넣는다. 없는 차종은 빈 목록(명령 0건)이고 읽기는 된다.
 # 트레일블레이저는 캡처 확정된 열선·통풍·앞뒤 열선과, 실차 확인된 문 잠금·해제를 연다(2026-12-25·2026-12-27). 나머지는 b1_bench로 시험하고 사람이 본 것만 그 콤마에서 열린다(Verified).
 ALLOWED_BY_CAR = {'CHEVROLET_TRAVERSE': frozenset((*CAR_COMMANDS, *MOVES, 'LOCK_FOLDING_ON', 'LOCK_FOLDING_OFF')),
@@ -709,6 +714,7 @@ class Remote:
     self.tasks, self.replies, self.kick = set(), asyncio.Queue(), asyncio.Event()
     self.board_lock, self.dongle_lock = asyncio.Lock(), asyncio.Lock()
     self.sent, self.sent_at, self.streaming, self.poll_at = None, 0., None, 0.
+    self.seats_read = 0   # 보드에서 앞좌석 상태를 읽은 횟수
     self.sent_quick, self.roof_at, self.linked_at, self.missed = None, 0., 0., False   # missed: 마지막 올리기가 안 됐다
     self.reversing, self.rear, self.handle = False, RearPark(), Handle()
     self.beats, self.started_at, self.stops = [], None, 0   # 보드 소식이 온 때들, 시동을 시킨 때, 시동 끄기를 시킨 횟수
@@ -733,6 +739,8 @@ class Remote:
       return
     now, was_locked = self.clock(), self.locked()
     self.car.take(frames, snapshot, now, None if self.uptime is None else self.uptime + now - self.uptime_at)
+    if snapshot and self.uptime is not None and any(f.address & 0x03FFFF00 == SEAT_STATE for f in frames):
+      self.seats_read += 1
     self.handle.take(frames, snapshot, was_locked, self.locked())
     if self.mirrors.take(frames, snapshot, self.age, self.onroad) and self.folding_allowed() and not self.turning:
       self.begin(self.turn_mirrors())
@@ -1002,6 +1010,10 @@ class Remote:
       if not m or int(m[1]) < 14:
         raise NotSent('보드 펌웨어가 rx14가 아니라 보내지 않았습니다. rx14를 올려 주세요')
       code, arg0, arg1, tag, done = COMFORT[command]
+      if code == 2:
+        if int(m[1]) < SEAT_RX:
+          raise NotSent(f'보드 펌웨어가 rx{SEAT_RX}보다 낮아 보내지 않았습니다')
+        return await self.set_seat(arg0, arg1)
       while not self.replies.empty():
         self.replies.get_nowait()
       try:
@@ -1022,6 +1034,69 @@ class Remote:
       if 'REFUSED' in text:
         raise NotSent(reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다')
       raise Unknown('차가 받았다는 신호가 없습니다. 차 상태를 확인하세요')
+
+  async def set_seat(self, seat, want):
+    """want: 0 끄기, 1~3 열선, 4~6 통풍. 차의 단추를 누른 것처럼 보내고, 차가 알리는 단수를 보며 맞을 때까지 누른다. board_lock을 쥐고 부른다."""
+    name, side = ('운전석', '조수석')[seat], ('frontLeft', 'frontRight')[seat]
+    target = {'mode': 'heat' if want < 4 else 'vent', 'level': (want - 1) % 3 + 1} if want else {'level': 0}
+    now = await self.read_seat(side)
+    if now is None:
+      raise NotSent('좌석의 지금 상태를 몰라 보내지 않았습니다. 시동을 켠 뒤 다시 하세요')
+    for _ in range(SEAT_PRESSES):
+      if now == target:
+        break
+      await self.press_seat(SEAT_BITS[seat, target.get('mode') or now['mode']])
+      before, now = now, await self.read_seat(side, now)
+      if now in (None, before):
+        raise Unknown(f'{name} 단추 신호를 보냈지만 차가 반응하지 않았습니다. 시동이 켜져 있는지 보세요')
+    if now != target:
+      raise Unknown(f'{name} 단수가 맞지 않습니다. 차의 표시등을 보세요')
+    return f"{name} {'열선' if want < 4 else '통풍'} {target['level']}단을 켰습니다" if want else f'{name} 열선·통풍을 껐습니다'
+
+  async def read_seat(self, side, old=None):
+    """보드가 마지막으로 들은 좌석 상태. old를 주면 그것과 달라질 때까지 잠깐 기다린다."""
+    now = None
+    for _ in range(3):
+      count = self.seats_read
+      with suppress(Exception):
+        await self.board.send(SNAPSHOT)
+      for _ in range(10):
+        if self.seats_read != count:
+          now = self.car.seats(False).get(side)
+          break
+        await self.sleep(.1)
+      if now is not None and now != old:
+        break
+      await self.sleep(.3)
+    return now
+
+  async def press_seat(self, bit):
+    """한 번 누르고 꼭 뗀다."""
+    await self.raw_frame(SEAT_BUTTON, bytes([bit]))
+    for _ in range(4):
+      await self.sleep(SEAT_HOLD_S)
+      with suppress(NotSent, Unknown):
+        return await self.raw_frame(SEAT_BUTTON, b'\0')
+    raise Unknown('단추를 뗐다는 신호를 못 보냈습니다. 차의 좌석 단추를 직접 한 번 눌러 주세요')
+
+  async def raw_frame(self, ident, data):
+    """실차에서 들은 신호 하나를 그대로 보낸다. 보드도 정해 둔 ID만 받는다(B1Tx.h kRawCandidateBases)."""
+    while not self.replies.empty():
+      self.replies.get_nowait()
+    try:
+      await self.board.send(CAR, b'\x80')
+    except Exception:
+      raise NotSent('보드와 연결이 끊겨 보내지 않았습니다') from None
+    while 'ARMED' not in await self.text(5, sent=False):
+      pass
+    try:   # 끝의 1은 횟수, 0 둘은 간격, 마지막 0은 보드가 길이를 한 칸 길게 재서 채운다
+      await self.board.send(OP_COMFORT, bytes([RAW_OP, *ident.to_bytes(4, 'little'), len(data), *data, 1, 0, 0, 0]))
+    except Exception:
+      raise Unknown('보드와 연결이 끊겨 결과를 모릅니다. 차 상태를 확인하세요') from None
+    while '] RAW ' not in (text := await self.text(5, sent=True)):
+      pass
+    if '] RAW OK ' not in text:
+      raise NotSent(reason(text, WHY | REFUSED) or '보드가 거절해 보내지 않았습니다')
 
   async def frame_command(self, command, long=False):
     """실차 확인된 텔레매틱스 프레임(0x7E)으로 보드에 명령 하나를 보내고 보드 답 한 줄을 돌려준다.
